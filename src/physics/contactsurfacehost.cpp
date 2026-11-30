@@ -1409,6 +1409,7 @@ static void FixedCordValues(CordFixed::Part &p, const RubberObjectSettings &s)
    p.refHz = s.bandRefHz;
    p.stretchLaw.alpha = s.bandStretchAlpha;
    p.twistLoss = s.bandTwistLoss;
+   p.takeBent = s.bandTakeBent;
    p.twistScale = s.bandTwistScale;
    p.ringRp = s.ToParams();
    p.SetPatchLaw(p.ringRp);
@@ -1450,7 +1451,7 @@ void ContactSurfaceHost::Reload() const
    if (m_cord != nullptr)
    {
       FixedCordValues(*m_cord->fixed, m_set);
-      PLOGI << "Band " << m_name << ": values now: stretch alpha " << m_set.bandStretchAlpha << " s/m, twist scale " << m_set.bandTwistScale << ", twist loss " << (m_set.bandTwistLoss ? 1 : 0) << ", mu " << m_set.mu << ", tan delta " << m_set.tanDelta << " (geometry takes the next play)";
+      PLOGI << "Band " << m_name << ": values now: stretch alpha " << m_set.bandStretchAlpha << " s/m, twist scale " << m_set.bandTwistScale << ", twist loss " << (m_set.bandTwistLoss ? 1 : 0) << ", take bent " << (m_set.bandTakeBent ? 1 : 0) << ", mu " << m_set.mu << ", tan delta " << m_set.tanDelta << " (geometry takes the next play)";
    }
 }
 
@@ -2671,7 +2672,7 @@ void ContactSurfaceHost::CordEnsure()
       p.SetNShapes();
       p.Setup(0);
       p.SetupRest();
-      PLOGI << "Band " << m_name << ": values at load: stretch alpha " << p.stretchLaw.alpha << " s/m, twist scale " << p.twistScale << ", twist loss " << (p.twistLoss ? 1 : 0) << ", mu " << p.mu << ", tan delta " << p.tanD << ", roll smooth " << ContactSettings::Get().rollSmoothRadS << " rad/s, section " << 2e3 * rc << " mm" << (m_set.bandSectionMm > 0.0 ? " (band_section_mm)" : " (the rubber's thickness)") << ", ring " << ringIn << " in" << (m_set.bandRingIn > 0.0 ? " (band_ring_in)" : " (automatic)") << ", tension " << p.T0 << " N";
+      PLOGI << "Band " << m_name << ": values at load: stretch alpha " << p.stretchLaw.alpha << " s/m, twist scale " << p.twistScale << ", twist loss " << (p.twistLoss ? 1 : 0) << ", take bent " << (p.takeBent ? 1 : 0) << ", mu " << p.mu << ", tan delta " << p.tanD << ", roll smooth " << ContactSettings::Get().rollSmoothRadS << " rad/s, section " << 2e3 * rc << " mm" << (m_set.bandSectionMm > 0.0 ? " (band_section_mm)" : " (the rubber's thickness)") << ", ring " << ringIn << " in" << (m_set.bandRingIn > 0.0 ? " (band_ring_in)" : " (automatic)") << ", tension " << p.T0 << " N";
       for (int j = 0; j < np; j++)
          if (p.span[j].bent)
             PLOGI << "Band " << m_name << ": a stop holds span " << j << " " << p.span[j].bendMost * 1e3 << " mm off its straight line at rest: the cord's centre lifts " << p.span[j].restLift * 1e3 << " mm, the rest is squash; tension " << p.span[j].restT << " N, " << p.T0 << " N straight";

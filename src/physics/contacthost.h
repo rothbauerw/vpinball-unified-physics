@@ -52,6 +52,7 @@ struct RubberObjectSettings
    double bandStretchAlpha = 0.09; // Hunt-Crossley on the cord's stretch, s/m: half the ring's 0.18, for half its drop-off with speed. Fitted to the user's best guess (about 0.8 at 3 m/s), not measured
    double bandTwistScale = 1.0;    // the twist spring against its calculated stiffness (kT / 6)
    bool bandTwistLoss = true;      // the twist spring takes the rubber's tan_delta
+   bool bandTakeBent = true;       // band_take_bent: 1 = a ball is taken by the band when its travel reaches the cord as it is bent now (by its stops and the sling's plate); 0 = the span's straight rest line less its largest bend at rest (the old test)
    double bandRefHz = 20.0;       // frequency at which tan_delta (the rubber's own loss tangent, shared with the rings) applies to the stretch
    double bandCurveRadiusMm = 40.0; // a centreline vertex whose local bend radius is below this belongs to a post wrap
    double bandMinSpanMm = 20.0;   // a straight run shorter than this between two posts is not a free span
