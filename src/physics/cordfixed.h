@@ -142,7 +142,6 @@ public:
    GroupStep::Item stretchLaw;   // the cord's stretch loss: only its Hunt-Crossley coefficient is set
    double bkStretch = 0.0, bkTwist = 0.0;
    bool twistLoss = true;   // the twist spring takes the rubber's tan_delta
-   bool takeBent = true;    // band_take_bent: 1 = the take test (QueryGap) measures each span from the cord as BaseY places it now (bent by its stops and the plate); 0 = from the span's straight rest line less |bendMost| (the old test)
    bool patchShear = true;  // the ball's patch in series with the grip, on the ring's sideways stiffness, friction limit and tan_delta
    GroupStep::Item patchLaw;
    double patchKH = 0.0, patchBeta = 0.0;
@@ -1100,8 +1099,8 @@ public:
       return gap;
    }
    // (paper_P7.md 2) how far a ball (centre c, radius R) is from where this cord can be in the coming cycle, on the cord's own geometry: each span's cord as BaseY places it now
-   // (its stops' bends and the plate at its angle now, at the ball's own station, the law's), with radius rc, less that span's move D_j (takeBent; off: the span's straight
-   // rest line, less D_j + its largest bend at rest |bendMost|, runs/2026-11-30-sling-return/design_take.md); each post's cord circle (PostShape's distance; a twin is never met), less the largest
+   // (its stops' bends and the plate at its angle now, at the ball's own station, the law's), with radius rc, less that span's move D_j (the straight rest line missed a held
+   // sling's bend: runs/2026-11-30-sling-return/design_take.md); each post's cord circle (PostShape's distance; a twin is never met), less the largest
    // move of the spans that end on it; and the plate's face where it is now (PlateTube's segment), less plateMove. D_j, per span (the span's ends are fixed on their posts, so a push
    // moves only its own span): the deepest deflection now on that span by its held balls (dNow[j]) plus the largest move of what can push that span in the cycle, the held balls whose
    // travel reaches it (push[j], SpanPush) and, on the plate's span, plateMove. A span with no ball and no plate on it: D_j 0. Empty dNow / push: no held ball. Read before the cord's
@@ -1110,16 +1109,12 @@ public:
    {
       double gap = 1e30;
       const auto D = [&](const int j) { return (j < (int)dNow.size() ? dNow[j] : 0.0) + std::max(j < (int)push.size() ? push[j] : 0.0, geo.hasPlate && pl.on && j == pl.span ? plateMove : 0.0); };
-      if (takeBent)
-         phiQ = phi;
+      phiQ = phi;
       for (int j = 0; j < ns; j++)
       {
          const Span &sp = span[j];
          const double u = std::min(std::max((c - sp.A).Dot(sp.t), 0.0), sp.len);
-         if (takeBent)
-            gap = std::min(gap, (c - (sp.A + sp.t * u + sp.yh * BaseY(sp, u).y)).Length() - rc - R - D(j));
-         else
-            gap = std::min(gap, (c - (sp.A + sp.t * u)).Length() - rc - R - D(j) - std::fabs(sp.bendMost));
+         gap = std::min(gap, (c - (sp.A + sp.t * u + sp.yh * BaseY(sp, u).y)).Length() - rc - R - D(j));
       }
       for (const Circle &q : circles)
          if (!q.twin)
