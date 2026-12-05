@@ -12,9 +12,12 @@ G3. No stock in converted objects (stock_routes.md).
 G4. Contact system runs once per 1 ms cycle, not per stock sub-interval.
 
 ## Now
+Core (1.55): EngineDesign 8 approved; pieces 1 (law, contactlaw.h) and 2 (surfaces at load, coresurfaces.h) built in wt-bench, uncommitted. P6Design reviewed.
+Core next: piece 2 accepted (to 2e; uncommitted); KeepDesign review, cut to what piece 3 needs; piece 3 (ring takes today's 5-15 deg edge fade).
 Touch prediction (1.52): design 3.8 + ball touches on the go-back pushed (6988fb3e1; a9ee0bd50 comment pushed with bca6c9925); Gorgar load clean. Worst Gorgar cycle = BottomJet ring kick on its contact clock, on and off (1.40, parked by the user).
+Bands (3.5): Part C and piece 1 not taken (user 12-05: no ball squash). Part D (BandDesign.md D1-D8) reviewed 12-05; D8 step 2 accepted 12-05 (runs/2026-12-05-band-path). Next: paper check of step 3's laws, then D8 step 3.
 Open (lead 14): BodyAxis held energy vs step (stops lead).
-Jet skirt (1.40): rebuild simpler (user 11-23): pivot at the top centre, centre up-stop, playfield stop (runs/2026-11-23-lead19/skirt). Waits on the user's bumper test: centre spring force, two balls, ring on a ball at the body.
+Jet skirt (1.40): massless skirt, JetBumperDesign 2.2R, in wt-bench-3 (not merged): wiring in, 3d2b-4 checks, then bench. Log runs/2026-12-04-lead-bumper.
 Step halvings (1.42, 1.50): averaged push (push_average, bca6c9925) cleared stress v2 76690 and 249784 (tested on 2df841ee4, not on 6988fb3e1). Snapshot test and cost not run. Rest: 1.50 below. runs/2026-11-23-lead19/log.md.
 Drop targets: branch drop-axis (wt-drop-axis, not merged). PAUSED (user 11-22): hits 15-30x over 30 us. To be rewritten on the shared path to ModelStandards; drop-axis code not reused (user 11-22). DropTargetDesign 6 STATUS.
 N7. Stress v2 bench: ball travel energy +2 % at 57 ms; spin not counted. Check total energy in the saved run (no new run).
@@ -41,7 +44,9 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 52. Stop search -> event prediction: one predictor for part stops and every ball touch on the shared path (runs/2026-11-22-touch-predict). Design of 11-21 reused, drop-axis code not.
 54. Playfield and turntable damp the bounce by their own alpha law (contacthost.cpp LoadPlayfieldSettings, TurntableSettings); every other hard surface uses the viscoelastic law: use the shared one (user 2026-11-21). Needs a playfield restitution (see 9.7).
 53. One 'on the stop' rule for the engine (design 1.52 Q7): 35 checks and 5+ nearness constants decide it today (runs/2026-11-21-onstop-read/onstop.md). Paper first.
+57. Jet ring geometry (user 2026-12-02): measured OD 62.23, ID 46.99, rise 7.87 mm (45.9 deg; PartData 3); the code has mesh values 63.5 / 45 / 7.7 (39.8 deg, contactbumper.h:182-183). Set the measured values.
 56. Jet ring stops (user 11-23): pinned dead or bounce? Today elasticity 0.4 rest / 0.3 coil stop, code defaults, not measured (contactbumper.h:58). Kept on the bounce rule (piece 3, design 3.2d rule 1) until investigated.
+58. Rolling resistance on every hard surface (user 12-05): only the playfield has the 0.003 floor (contacthost.h:44).
 55. Cost of a ball: 21 us/cycle on the bench (stock 2.5), ~90 in play; worst-cycle steps: bounces 49 %, seats 21 % (1.40), approach 17 % (1.52), steady 11 % (step-inventory). Bounce: one impulse at touch. Evaluations per object per cycle up to 598 (Hgo2_19, time3).
 
 ## 2. Flippers
@@ -60,6 +65,10 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 ## 3. Bands and slings
 2. One Switch event instead of SwitchClosed/Opened.
 3. SlingTrigger to the jet bumper Solenoid form (check).
+5. Band law above the cord: a ball from the side with its centre above the cord meets a wall, never lifted (cordfixed.h:199-205, Touch::top); replace with the round cord's push along the centres' line for every ball (user 12-02). Parked: trace the paper overflow (paper/report.md case 5).
+6. Faults in the committed band (0d7d26faa) found during the new-design work (12-02 to 12-04): list them, check each against the code (user 12-05).
+7. Cost work of 12-04: can it apply to the committed band, and what would it save (user 12-05).
+8. Band Part D: no step halvings at the plate edges (user 12-05: every band model so far had them). Paper check first, then engine shots.
 
 ## 5. Gates and spinners
 1. Cases not covered: gate_hold, gap_back, overlap, spinner switches on a table, two-way and plate gates.

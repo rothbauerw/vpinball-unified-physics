@@ -152,6 +152,30 @@ e. Every test run writes its pass/fail report to disk the day it runs.
 - A noise threshold sized by a value that cancels to zero: a gap row's Gonzalez mismatch was ignored below 16 eps |g|, but on the stop g's terms cancel (g ~ 1e-19 m of ~1e-2 m terms),
   so their rounding read as a mismatch and became a false force: a resting skirt took 298 halvings and 12 energy steps. Size it by the terms (runs/2026-11-22-stops/b1_results.md 5).
   Catches it: a resting case on the offline test part (halvings and work faults per step).
+- A shape test run on a touch's read at gap 0: the read lists no pieces yet, so a faceted mesh passed as one flat face and a local hit gained 883 uJ
+  (runs/2026-12-04-localhit/build1). Catches it: the energy book per hit; the test reads every face within the ball's reach.
+- A linear (SAV) step whose helper q was reset to the true energy every step: the reset breaks the method's guarantee and it blew up (runs/2026-12-04-core,
+  check 1). Catches it: none yet (read a method's guarantee before testing it).
+- A hit's fine steps ended when the struck contact opened while the rest of a pile still carried the wave: pile balls 64-88 mm/s against 4-12
+  (runs/2026-12-04-core/chk5_*). Catches it: a hit into a pile against 1 us.
+- A slow last touch not counted as a hit: left on 1 ms steps, the ball rang for 136 ms (runs/2026-12-04-core/rest_*). Catches it: drops of 2-20 mm against 1 us.
+- A brief that left out the design's core rule (a local step runs only the law on plain data): two builds used the engine's machinery and showed no gain
+  (runs/2026-12-04-localhit/build1-2). Catches it: the design's core rule stated as a pass condition in every brief.
+- A chord slope (F(d1) - fe) / dd taken on a short move cancels to noise (FD 1.9e-6), and a 1e-13 m mid-force branch jumped (FD 9e-7): the law's slopes looked
+  right in every hit test (runs/2026-12-04-core/piece1, piece1b.md item 4). Catches it: the law's functions against finite differences over short moves.
+- An energy series cut to its first terms lost up to 2.2e-7 of the stored energy just above its switch point (W at s 0.01; out_w_series.txt). Catches it:
+  the series against an exact reference across its switch.
+- A layer law's force-to-depth inverse that stops converging past f ~ kH hL^1.5: a test rubber at 87 N got 1.94x the depth (F(d)/f - 1 up to 1.0); every
+  hit test was below that force (runs/2026-12-04-core/piece1/piece1d.md item 4). Catches it: the inverse against the law F(DepthOfForce(f)) = f over the
+  whole force range.
+- A round rim as a polygon never converges: its sides sit inside the circle (the ball rests too high), and past ~4,000 sides the ridge term joins them into one
+  contact whose support softens and whose damping grows with every refinement (runs/2026-12-05-ring). Catches it: a ball resting in a hole as the polygon refines.
+- A massless coordinate solved as an unknown with almost no stiffness of its own: at a soft spring's bound (a skirt's rim first touching the playfield, both contacts at
+  zero depth; its return to flat through a threshold kink) Newton has nothing to hold on to (condition 1e10) and hits its round cap. Catches it: paper 1 of the massless
+  skirt (runs/2026-12-04-skirt-paper); its fix: the coordinate as a direct balance of the balls' positions (a dependent coordinate), bounds as the ends of a bracket.
+- A step rule taken from a contact's own stiffness on a part that gives way: the ball feels the part's soft resistance, not the contact, so the rule took 7 steps/ms
+  everywhere and still missed the one stiff moment (the rim landing): 2.4 mm off. Catches it: steps per ms and path against 1 us (paper 5 d); the rule from the
+  stiffness the ball feels (the Hessian of its potential).
 Each trap names the test that now catches it ("none yet" until one exists); the older entries above get theirs as they are reviewed.
 
 

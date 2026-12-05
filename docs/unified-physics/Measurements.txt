@@ -1,0 +1,266 @@
+MEASUREMENTS - what the ENGINE (and its paper models) measured, by ID
+=====================================================================
+Purpose: one durable record, committed with the repo, of every measured number the design docs use. It holds what the engine does
+(cost, counts, outcomes, faults, paper-model results). Real hardware data (part sizes, masses, elasticities) lives in PartData.txt, not here.
+Rules:
+- Designs cite the ID, never the number: "(M3)". A number in a design is either an ID, a requirement, a setting, or marked INFERRED.
+- A new measurement supersedes, never overwrites: the old entry stays and is marked "superseded by Mn".
+- Measured only. INFERRED values (arithmetic, estimates) get no entry; a measured input to an INFERRED figure does.
+- "paper" = measured on a paper model (a script, not the engine); "engine" = measured in a VPX / bench build.
+Entry: Mn  <what it measures>, against <what>; why it matters | value(s) | build/exe or commit + key settings | drive/table + how to reproduce | date | source file
+Drives: MB = drive_multi (12 balls), FG = drive_FG (moving parts, 1 ball), BC = bumper cut shot. Run folders are under C:\Pinball\VPX-Physics\runs (R/ below).
+Started 2026-12-04 (lead 20) from EngineDesign.md sections 0-7 and HitCostDesign.md. "as cited" = source taken from the design's own citation, not re-opened.
+
+1. ENGINE COST TODAY (group step, cycle, per ball)
+--------------------------------------------------
+M1  Group step cost, timers out, us per step MB / FG / BC; the unit all step costs scale by | 8.55 / 7.04 / 7.10 | wt-bench at hitF build 2 + evalprof(2).patch,
+    hit_event 0, lasting_rule on (lasting1e.ini); physics unchanged (balls.csv md5) | runp.ps1 / runp2.ps1 | 2026-12-03 | R/2026-12-03-evalprof/table.md 4, table2.md 6
+M2  Counts per group step MB / FG / BC; what multiplies the per-Eval cost | Newton rounds 3.41 / 3.19 / 3.29; Evals 3.51 / 3.66 / 3.39 (with Jacobian 2.69 / 2.72);
+    linear solves 2.63 / 2.71 / -; attempts 1.00 / 1.10 / -; stop-search entries 0.00 / 0.19; items per Eval out of reach 0.36 / 0.38 / 0.59, probed not touching
+    0.20 / 0.24 / 0.59, touching 0.89 / 0.58 / 0.29 | as M1 | as M1 | 2026-12-03 | evalprof/table.md 4, ana.txt, table2.md 6
+M3  Step boxes outside Eval, us per step MB / FG / BC | ChooseStep 0.88 / 0.65 / 0.73; BeginAttempt 0.33 / 0.30 / 0.31; Solve's own code 0.43 / 0.42 / 0.40;
+    SolveLinear 0.23 / 0.16 / 0.21; Accept + afterStep 0.12 / 0.10 / 0.09; end checks 0.05 / 0.11 / 0.22; Step pre + attempt loop 0.02 / 0.04 / 0.07;
+    stop search 0 / 0.005; capStep 0.004 | as M1 | as M1 | 2026-12-03 | evalprof/table.md 5, ana.txt, table2.md 7
+M4  Eval split, us per step MB / FG / BC; where a step's time goes | whole Eval 6.49 / 5.24 / - (1.85 / 1.43 us per Eval); ProbeMove 2.20 / 1.60 / 1.10;
+    touching law + rows 3.04 / 2.02 / -; of that patch groups 0.98 / 0.52 / 0.19, Jacobian rows 0.74 / 0.55 / 0.32, rolling + twist 0.37 / 0.24 / 0.08,
+    tangential 0.32 / 0.23 / 0.11, Elastic 0.14 / 0.12 / 0.04, damping 0.14 / 0.11 / 0.04; parts' own Eval 0.51 / 0.99 / 2.41 (34 % of a BC step);
+    pre-loop 0.43 / 0.35 / 0.35; item head 0.13 / 0.12 / 0.14; residual rows 0.12 / 0.12 / 0.13 | as M1 | as M1 | 2026-12-03 | evalprof/table.md 6, 10; table2.md 7
+M5  One touching contact per Eval, us MB / FG; the per-contact unit | total 0.98 / 0.96; patch groups 0.31 / 0.25; Jacobian rows 0.24 / 0.26; rolling + twist
+    0.12 / 0.11; tangential 0.10 / 0.11; Elastic (Hertz) 0.045 / 0.055; damping 0.044 / 0.050; probe per probed item 0.58 / 0.53 | as M1 | as M1 | 2026-12-03 | evalprof/table.md 7
+M6  Inside one static geometry read (MB) | reads per step static 3.47 end + 3.47 mid, part 0.34 + 0.34; per read end / mid total 0.252 / 0.213 us: near lookup
+    0.110 / 0.093 (44 %), patch build 0.055 / 0.044 (21 %), face distance 0.030 / 0.027 (12 %); ProbeMove's own lap 0.19 us per pair (content INFERRED);
+    98 % of reads return one face or none; 1.49 faces visited per read | as M1 + evalprof2.patch | drive_multi, runp2.ps1 | 2026-12-03 | evalprof/table2.md 2-4
+M7  Many balls: group steps and linear solve | M12 (12 balls): 309,312 group steps in 15,204 cycles over 6-12 islands, 295,484 of them in 1-ball groups,
+    largest group 4 balls; worst cycle 1,196 us, 63 steps (one ball 35); M6 (6 balls): worst cycle 3,009 us, 112 steps; linear solve 0.10 / 0.36 / 0.94 us
+    per solve at 1 / 2-3 / 4-6 balls, 3-10 % of a step; 7+ ball groups never formed | bench exe of 2026-12-01 | drive_multi.txt / drive_multi6.txt, runone.ps1,
+    analyze2.py (order join, INFERRED mapping) | 2026-12-01 | R/2026-12-01-newton-share/results.txt
+M8  Cycle cost by lap, us per 1 ms cycle C1 (MB) / C2 (FG) / C3 (BC) | contact system 218.0 / 21.8 / 11.2 (per ball-cycle 23.0 / 33.0); group steps
+    129.6 / 12.2 (59 / 56 %); gather lap 42.0 / 4.08 / 0.57 (19 %; FindIslands 14.15 / 1.07, Regather 14.6 / 1.29, unassigned ~20 / ~1.6); island lap beyond
+    the steps 34.0 / 1.2 (16 / 5 %); parts stepped alone 9.1 / 3.2 / 3.1; SaveStart 2.0 / 0.63 / 0.15; EngageNear 0.51 / 0.03 / 0.03; Magnets::Step
+    0.23 / 0.08 / 0.07; overlap replays 0 in all three | as M1, VPX_EVAL_PROF on | runcyc.ps1, ana_cycle.py | 2026-12-03 | R/2026-12-03-macro/cycle.md 1-5, 8
+M9  Cost of a ball against stock, us per 1 ms cycle | 21 on the bench (stock 2.5), ~90 in play | as cited | step-inventory runs | 2026-11 | TODO.md item 55
+    (run source not re-opened)
+M10 Lasting rule (a lasting contact sets no step by its own clock) against rule off, wt-bench | total steps -8 / -13 / -18 % (the three drives); hits moved
+    <= 0.0104 mm | wt-bench lasting2.patch | as cited | 2026-12-03 | R/2026-12-03-macro/state.md 4 (original results file not found)
+M11 Ball-time and steps by contact mode (threshold 0.1 m/s), N1 FG 203 s / N2 MB 15 s / N3 BC 0.4 s, ball-ms % | steps %: free 18.6|25.3, 16.1|25.9,
+    63.5|48.1; playfield only 66.0|55.6, 80.8|68.4, 17.5|17.2; playfield + 1 static 6.8|6.2, 1.2|1.7, 0|0; part, no hit 4.3|7.7, 1.0|1.6, 6.1|22.5; hit in
+    progress 1.2|2.9, 0.7|1.2, 12.9|12.2; several 3.1|2.3, 0.0|0.1, 0|0; ball-ball 0.0|0.0, 0.2|1.1, 0|0. Steps per ball-ms: playfield 1.27 / 1.24 / 6.1;
+    part 2.7 / 2.4 / 23; hit 3.7 / 2.6 / 5.9; ball-ball 9.1 (N2). Free ball-ms within 0.5 U of the playfield 71 / 91 / 54 % (so playfield ~80 / ~95 % of
+    ball-time, INFERRED). Playfield-only speed median 0.28 / 0.41 m/s | logs of the M1 / M8 runs (names, TOUCH_LOG) | modes.py | 2026-12-03 |
+    R/2026-12-03-macro/modes.md 1-5
+M12 The contact law alone, standalone in a fixed frame (frozen.cpp), us per residual; the law's floor without engine rows or data movement | 0.015 |
+    standalone frozen.cpp | as in frozen.md | 2026-12-01 | R/2026-12-01-newton-share/frozen/frozen.md 4
+M13 Compact contact (one flat face read once per step, patch work skipped) against off | 0 misses in 524k checked reads; 750-hit bench max 7e-6 mm; -1 to -5 %
+    per step; 28-39 % of contacts qualified | wt-bench + compact.patch, cp0.ini / cp1.ini | runc.ps1 | 2026-12-03 | R/2026-12-03-compact/results.md
+M14 Hit points per event, hit_event 1, hit_points 10 | mean 6.4 FG / 6.9 MB / 9.3 cut; about half the events carried across a cycle end (MB 9,805 of 20,386)
+    | hitF build 2 | hitF b2 runs | 2026-12-02 | R/2026-12-02-hitF/b2/results2.md 3, 13; b2/stats_MB1.txt
+M15 Newton work per event point, hit_event 1, before newton_energy_tol | rounds 2.98-3.12, Evals 3.06-3.27 per point | hitF build 2 | P_MB1 | 2026-12-02 |
+    R/2026-12-02-hitF/b3/results3.md 8 (via R/2026-12-04-hitcost/codemap.md item 2). Superseded for today's engine by M17.
+M17 Newton work per event point with the 1 uJ stop (newton_energy_lim_uj 1), hit_event 1, keys hit_law_end / squash_first 0; why: the floor is 2 (the end
+    evaluation the energy book needs) | Evals 2.101, rounds 2.062 per point; 132,036 points, 10,084 events | VPXBench_hitcost.exe (hitcost.patch) | MB cost drive
+    as MB0c, hc0.ini | 2026-12-04 | R/2026-12-04-hitcost/stats_HC0.txt, code.md 5-6
+M19 A whole wall hit stepped finely as its own local problem (ball + wall, frozen frame, held.py law: kt/kn 0.824 + grip damper), standalone C++ (MSVC /O2
+    /fp:fast as M12), us per hit, mean of the 12 paper shots; why: P4's hit method against today's engine steps per hit (M14 x M16) | energy-exact (implicit
+    midpoint + discrete gradient, FD Jacobian) 3 us steps 8.2 us (320 law evaluations, 25 ns each), 1 us steps 21.3; explicit 0.3 us 4.6, 0.1 us 13.7 (16 ns each);
+    matches local.py to 1e-11 | localhit.cpp | R/2026-12-04-localhit/cpp, build.bat | 2026-12-04 | cpp/out.txt, out_rep2.txt
+M33 Local hit, bumper ring pushing a ball against the playfield (two contacts, ring with mass and drive), as M19, 12 cases | 3 us steps: path effect 0.20 % of
+    exit speed, energy never rose, 47 us per hit in C++ (867 law evaluations, ~55 ns each, ~200 us hit); 1 us steps: 0.044 %, 138 us | localhit2.cpp, local.py |
+    R/2026-12-04-localhit | 2026-12-04 | cpp/out2.txt
+M34 Local hit, ball into a concave corner (second wall reached mid-hit, joined without a split), 12 cases | 3 us steps: path effect 0.16 %, energy never rose
+    (needs the rule: no grip stretch without contact), 25 us per hit in C++ (558 law evaluations); 1 us: 0.065 %, 69 us | corner.py + C++ port | R/2026-12-04-localhit |
+    2026-12-04 | out_corner_ex_im_0.3-1-3.txt, cpp
+M35 Local hit with the squash-first linear step (HitDesign 3: predict depths, one linear solve, all depths solved together, redo on a mode change or a depth
+    off by > 0.1 %), against the full local Newton, C++ us per hit | 3 us steps: wall 7.4 (Newton 8.3), ring 17.4 (46.6), corner 14.0 (25.7); 1 us: 14.9 (21.5),
+    37.5 (137), 26.6 (68.6); path effect equals Newton's within 0.0075 % of exit speed; no step energy rise | squash.py, cpp/squash.cpp | R/2026-12-04-localhit |
+    2026-12-04 | cpp/ output files of squash.cpp
+M36 Local hit, ball-ball (two balls on the playfield, engine pair law), squash-first step at 1/30 contact time | 0.020 % of strike speed vs 0.1 us reference;
+    no step energy rise; 3.3 linear solves per step; 144.5 us per hit in C++ (a full 21x21 solve each time) | bb3.py, paper4.py, cpp/bb.cpp | R/2026-12-04-localhit |
+    2026-12-04 | the agent's report (lead log 12-04)
+M37 Local hit, gate plate turning (hinge friction, steel contact) | 0.002 % ball and plate vs 0.01 us reference; plate turns only 0.02-0.05 deg in the hit
+    (weak test) | gate2.py | R/2026-12-04-localhit | 2026-12-04 | as M36
+M38 Local hit hand-over and carry | no-separation: drop 2 mm settles with the same 16 bounces as the reference, hand-over force jump 0.01-0.05 mg, but the
+    contact still rings 0.8-1.2 mg at 8 contact times; cycle-end carry bit-identical over 72 splits when the step grid, depth history and modes are kept |
+    nosep3.py, split4.py | R/2026-12-04-localhit | 2026-12-04 | as M36
+M39 Local hit solved per contact (HitDesign 3) against per body, same answer to 4e-12, C++ us per hit at 3 us steps, same run | wall 9.0 -> 6.3, ring 23.2 ->
+    15.2, corner 16.7 -> 10.4, ball-ball 146 -> 39.8 (3 contacts in 3D incl. both playfield contacts; 3.3 rounds per step from the slide direction turning).
+    Note: the wall cases are 2D with no playfield; ball-ball is 3D with it | cpp/bbcs.cpp, cpp/squashcs.cpp | R/2026-12-04-localhit | 2026-12-04 | out_contactspace.txt
+M84 Local hit per contact, 3D with the playfield, C++ us per hit at 3 us steps | wall + playfield solved 18.9 (path 0.13 % vs reference), playfield held 8.9;
+    ball-ball solved 42.8 (struck ball pressed into the playfield by the pair's friction up to 234-840 N: real physics), both playfield contacts held 14.7 but
+    misses by up to 10.8 % (not usable); us per solve round scales with contacts in the solve (0.11-0.12 for 1, 0.24 for 2, 0.41 for 3) | held3d*.py,
+    cpp/hold3d | R/2026-12-04-localhit | 2026-12-04 | out_held3d*.txt
+M85 Local hit per contact, slide-direction check by the 1 uJ rule (work the direction error can still do over the step) against a 1e-12 cosine check, C++
+    us per hit at 3 us steps, same session | ball-ball 38.5-40.0 -> 25.1-25.2 (rounds per step 3.55 -> 2.07); wall + playfield 18.6-19.0 -> 15.2-15.3 (2.75 ->
+    2.02); outcome within 1.2e-4 of entry speed of the 1e-12 answer, path error vs reference unchanged (0.888 vs 0.887 % ball-ball); no step energy rise |
+    dirtol.py, cpp/dirtol.cpp (per contact) | R/2026-12-04-localhit | 2026-12-04 | out_dirtol.txt, out_dirtol_cpp.txt
+M86 Local hit, wall + playfield, with the engine's full static-contact law (adds loss-tangent normal dashpot, twist spring / damper / limit, rolling tilt
+    spring / damper / limit; 16 terms FD-checked 2e-11 to 5e-9) | path 0.131 % vs its 0.1 us reference (0.129 % without the terms); no step energy rise;
+    2.29 rounds per step (2.18 with the twist limit from the round's depth); C++ +17 % over the old law in the same code (~18 us per hit INFERRED in M85's
+    code). Playfield damping in the paper is KK, the engine's is Hunt-Crossley: not yet checked | terms.py, terms_fd.py, cpp/terms.cpp | R/2026-12-04-localhit |
+    2026-12-04 | out_terms*.txt, out_terms_fd.txt
+M87 Local hit, wall + playfield, with the engine's own law AND values (playfield Hunt-Crossley alpha 0.5, wall integral-form KK calibrated with the dashpot,
+    engine moduli: effective 10.5 GPa, Poisson 0.5; paper steel was 110 GPa) | worst path 0.052 % vs its 0.1 us reference, step energy never rose, 1.85 rounds
+    per step, contact ~2.7x longer than with paper steel; changed terms FD 1.2e-9 or better | terms2.py, terms2_fd.py | R/2026-12-04-localhit | 2026-12-04 |
+    out_terms2.txt, out_terms2_fd.txt
+M88 Local hit in the engine, build 4 (lean loop, carry across cycle ends, 8 local steps), multiball cost drive, against key off | playfield hit per cycle
+    piece 7.8 us vs 30.2 us on event points; wall 26.4 vs 29.8 per hit (38 hits); plane test 3.2 us per playfield hit (Gorgar's playfield mesh holds wall and
+    groove faces); cycle mean 260 vs 286 us, worst 7-cycle 8,194 vs 8,716 (single runs); energy book per hit within 4.4e-6 uJ; 750-hit bench vs key off: max
+    0.147 mm, 0 over 1 mm (80 of 750 took the local hit) | VPXBench_localhit7.exe, localhit4.patch | MB drive, lk8 / lk30 bench | 2026-12-04 |
+    R/2026-12-04-localhit/build4/code4.md, judge_lk8vs0.txt
+M89 Local hit with the engine's full law, ball-ball and bumper ring (coil from coilmodel), paper + C++, 8 / 30 local steps per hit | ball-ball: path 0.63 /
+    0.18 % vs 0.1 us reference, 2.67 / 2.04 rounds per step, 51 / 130 us per hit (3 contacts x 5 rows); ring (touch 1.21 m/s from the coil model): ball path
+    2.9 / 0.57 %, ring exit speed 5.0 / 0.38 %, 5.12 / 2.83 rounds, 67 / 121 us per hit; energy net of coil work never rose; ring geometry INFERRED; coil-stop
+    impacts inside a hit not modelled | bbt3.py, fd3.py, ring3.py, ringhit3.py, cpp/lh3.cpp | R/2026-12-04-localhit | 2026-12-04 | out_bbt3.txt, out_ringhit3.txt,
+    out_lh3_cpp.txt, out_fd3.txt
+M101 Today's event-point hits by kind (key off, counters only), us per event mean / p99 / worst, points | MB: ball-ball 133.6 / 613 / 1,236, 15.1;
+    several balls with a part 218.6 / 1,067 / 3,302, 7.4; one ball + other part (rings inside) 125.8 / 537 / 787, 7.3; one ball in a part's group, static struck
+    67.1. FG: flipper 19.5 / 113 / 225, 1.5; other part 118.4 / 548 / 1,791, 8.2. Ring events ~160-180 us INFERRED (340 traced at 12.4 points). Accuracy vs
+    hit_points 100: ball-ball median 0.16 %, worst 0.37 % of exit speed; ring shots median 0.43 %, worst 109 % (skirt shot), the ring's own stroke not
+    converged at 10 points | VPXBench_today1.exe | MB, FG, drive_acc | 2026-12-04 | R/2026-12-04-localhit/today/today.md
+M102 Local hit build 5, ball-ball in the engine against today's event points (MB drive; accuracy on 8 two-ball shots vs key off at hit_points 100) |
+    today 130.0 us per event (15.1 points), median 0.145 % / worst 0.198 %; local 16 steps 47.5 us, 0.073 / 0.284 %; local 8 steps 33.9 us, 0.209 / 0.669 %;
+    1.37-1.48 us per round (standalone 2.06-2.14); cycle mean / worst 7-cycle MB: key off 291 / 9,383, pair 16 248 / 8,182, pair 8 252 / 7,279 (single runs);
+    today's ring events 108-127 us mean, worst 1,760 (9.7-11.8 points), skirt 122 | VPXBench_localhit8/9.exe, localhit5.patch | MB, FG, drive_acc, bench |
+    2026-12-04 | R/2026-12-04-localhit/build5/code5.md
+M103 Lasting contacts at one step per 1 ms cycle, paper (2D, engine laws), the local hit's step (A) vs a linear SAV step with q re-synced each step (B) |
+    A: rest and rolling match the 1 us reference to 6 digits at 1.00-1.16 solves per step; ring pinch exit 0.4302 vs 0.4304 m/s (1.97 rounds); piles at rest no
+    creep, 1.00 rounds; settling after a 5 mm drop 547 ms vs 449 ms; a settling 3-ball pile: 138 of 1154 steps hit the 12-round cap (3.07 mean); true energy
+    never rose above 1 uJ (largest 0.72). B: unstable at 1 ms (rest rings to 31 % of weight, rolling 401 %, 6-pile creeps 1.5 mm/s) | core1.py, cases1.py,
+    fd1.py | R/2026-12-04-core | 2026-12-04 | log_*.log, out_fd1.txt
+M104 Turning part surfaces through a hit, core step with the surface moved by the part's coordinates vs a frozen frame, paper (engine laws; skirt planar,
+    coil constant, bat face straight: INFERRED inputs) | flipper bat: exit 0.06-0.15 % off at contact time/30 (frozen 2.6-3.5 %, and frozen steps gain up to
+    5,960 uJ); ball landing on a held bat 0.15 % (frozen 1.8 %); skirt rolled over: 0.05 %; ring onto a ball at the rim 0.22-1.6 % at /60-/16; skirt after a
+    hit stepped at 1 ms: tilt 27 % off at 3 ms (3 % at 0.1 ms: step length while it moves); FD 2e-8 | chk2_*.py | R/2026-12-04-core | 2026-12-04 | chk2_out_*.txt
+M18 Same as M17 with hit_law_end 1 and squash_first 1 | Evals 2.054, rounds 2.002 per point; 4.58 normal-only evaluations per point; 1.0 % scalar solves not
+    converged; 3,530 of 9,997 events end by the law; 0 failed steps, 0 halvings, 0 energy steps | as M17, hc1.ini | 2026-12-04 | stats_HC1.txt, code.md 5
+M16 Phase timing of an ordinary 1-attempt step, MB, hit_event 1, us | Step 10.34 = begin 0.34 + Eval probes 1.58 + Eval rest 5.19 + linear 1.54 + other 1.62;
+    outside Step: ChooseStep 0.89, STEP_RULE row 2.51, afterStep logs 4.39 (diagnostic rows together 6.9 us per step) | hitF build 2 exe | P_MB1, runp.ps1 |
+    2026-12-02 | R/2026-12-02-hitF/b3/results3.md 4
+
+2. PAPER MODELS
+---------------
+M20 Held-grip law terms against finite differences of the paper model (relative) | dU/dd 7.3e-11, dk/dd 1.2e-10, discrete gradient -> dU 6.1e-11 | paper |
+    heldgrip rounds 1-2 | 2026-12-03 | R/2026-12-03-heldgrip/report.md 6
+M21 Paper T4: a fast hit's last point in today's form | start 9.24 um still overlapped, opening at 0.836 m/s, normal force 0 (damping >= Hertz); Newton in a
+    clean 2-cycle for 60 rounds across max(0, .) | paper (form a4) | reportT4 | 2026-12-03 | R/2026-12-03-heldgrip/reportT4.md 2-3
+M22 Forceless tail of a hit after the law's force reaches 0 while opening | ~11 us at hit speeds (HitCostDesign 2's wording) | - | - | 2026-12-04 | source not found
+M23 Hit-cost paper, wall, 12 shots (1 and 3 m/s; 30, 60 deg; top, none, back): full evaluations per hit at 6 / 8 / 10 points | today's form (A0) 18.1 / 23.0 /
+    28.2 (2.56-2.58 per point); E1 (A) 16.8 / 22.0 / 26.7 (2.75-2.81 per point); E1+E2 (B) 12.2 / 15.4 / 18.9 (1.93-2.03), scalar normal iterations 21.0 /
+    22.8 / 27.5 per hit; E1+E2+E3 without the slide-sign trigger (D nosign) 6.8 / 8.8 / 10.7 (1.10-1.14 per point, second round 7 / 5 / 6 %); E1+E2+E3 with
+    it (D) 7.9 / 10.3 / 12.6 (1.29-1.32, second round 24-26 %) | paper formA2x.py, formD.py | out_*_6_8_10.txt | 2026-12-04 | R/2026-12-04-hitcost/out_A0, A, B, D, D_nosign
+M24 Hit-cost paper, wall, accuracy and energy | D against B spin at most 7.7e-8 / 3.0e-7 / 1.7e-7 rad/s; B against A identical to 1e-4 rad/s (HitCostDesign
+    3's wording, not re-checked); worst-shot path error (every form, against the reference)
+    0.40 / 0.81 / 0.30 % of exit speed; largest energy change per step -1.2e-4 / -2.5e-5 / -4.5e-6 J (never rose); failures 0 | as M23 | as M23 | 2026-12-04 | as M23
+M25 One-round accept with no grip/slide check (form C), worst spin miss | up to 22.7 rad/s | paper formA2x.py | - | 2026-12-04 |
+    R/2026-12-04-hitcost/brief_detector.md 3 (result file not found)
+M26 Hit-cost paper, parts (flipper resting / swinging bat, bumper ring ball at rest / rolling, two contacts on one ball), 18 cases x 6 / 8 / 10 points |
+    full evaluations per point today (A) 2.99-3.29, E2 (B) 2.05-2.26, E3 (D) 1.26-1.31; E2 start not exact on 76 / 97 / 118 points (+29 / +22 / +12
+    rounds); misses 0 in 54 runs; largest D-B 0.014 rad/s, 8e-5 m/s of exit; energy never rose; law FD <= 4e-8 | paper formP2.py | sumP2.py |
+    2026-12-04 | R/2026-12-04-hitcost/sum_P2_6_8_10.txt, out_P2_fd.txt
+M27 E2 normal-only law evaluations per point | 3.4-3.9 (HitCostDesign 3's wording) | paper | - | 2026-12-04 | source not found (M23 B: 2.9-3.5 scalar
+    iterations per point)
+M28 Law evaluations per hit, today's form on paper | ~50 whatever the points: 57 at 4 points, 47 at 8, 95 at 16 (Newton 4-11 per point) | paper 3 |
+    - | 2026-12-03 | R/2026-12-03-macro/state.md 20 (paper 3 file not traced)
+M29 Q1 method C (linearized step) against today's law at 1 us, 1 ms steps | rolling / sliding-to-rolling / along a wall within 0.06 / 0.18 / 0.06 mm (sic,
+    report gives 0.045-0.063 / 0.18 mm); solves 1.5-3 per step; energy CREATED: touch-down 1.9e-4 J, ring push 6.1e-4 J with exit -13.7 %, settling pile
+    4.4e-6 J per step; iterated to energy-safe 3.70 rounds per step | paper q1c_model.py | outQ1C_*.txt | 2026-12-03 | R/2026-12-03-macro/reportQ1C.txt
+M30 Q1 method D (squash from the load) | rolling 0.06 mm, resting exact, three-ball pile 0.011 mm at 1 ms, 1 solve per step, energy never rising; soft seat
+    (w ~640 rad/s) +11.4 % exit, energy created up to 3.4e-2 J per step; unstable for h < ~1.41 / w (root check) | paper q1d_model.py | outQ1D_*.txt |
+    2026-12-03 | R/2026-12-03-macro/reportQ1D.txt
+M31 Spin error on the playfield, paper 11b's worst | 58 rad/s at 3 m/s (EngineDesign 6.5's wording) | paper | - | 2026-11-30 | source not found
+    (R/2026-11-30-lead/log.md 177 names paper 11b, not this figure)
+M32 Where two mesh faces join under the ball, and how rare joins are | creases < 1.1 deg at 0.6 um play depth, < 7.8 deg in a 50 um hit (paper); Gorgar
+    to 63 s 1 join, stress to 70.6 s 4 joins, 8 splits (engine, targets-patch) | as cited | - | 2026-12-03 | R/2026-12-03-macro/p6check.md 3, 12
+
+3. HISTORY: older builds, as cited by EngineDesign 2 (each still the latest record of its quantity)
+------------------------------------------------------------------------------------------------
+M40 Ball state as one exact double: float-speed reach re-looks on stress before it | 4 | - | stress | 2026-11-21 | as cited: R/2026-11-21-ball-state/design.md 10
+M41 Engagement by energy reach (ea4d2f702) | stock nets on stress v2 3 -> 0; misses, stuck balls, failed steps 0; embedded ball sw47_star leaves 96.9 -> 95.9 mJ |
+    ea4d2f702 | stress v2 | 2026-11-15 | as cited: R/2026-11-15-finder-P6b3
+M42 Cycle-start snapshot cost, us mean / p99 / max | bumper run 2.5 / 7 / 99; gate run 1.8 / 6 / 214 | f2114ea17 era | as cited | 2026-10 | as cited: archive UnifiedContactDesign.txt:163
+M43 Snapshot completeness, mismatches of ~50,000 | 148 -> 16 after g_frameUsedS | 029fd12e8 | as cited | 2026-11-08 | as cited: R/2026-11-08-n12-snapshot/report.md
+M44 Pile sleep off: worst-7 window | 3,605 us (with sleep ~0.1-0.3 ms is INFERRED) | as cited | pile | 2026-11-03 | as cited: R/2026-11-03-pile-sleep/design.md 96-105
+M45 Fixed box finder against the energy reach (b1e3c9fdc) | reachable hosts missed: stress 4,247 + 18, Gorgar 802 (none touched); unreachable held: stress
+    611k + 1.6k | b1e3c9fdc | stress, Gorgar | 2026-11 | as cited: commit b1e3c9fdc
+M46 Islands by reach (ecb126a9b), switch table | 3-4 islands instead of 1; first wire hit 892 / 896 / 824 -> 596 / 464 / 451 us per ms | ecb126a9b | switch
+    table | 2026-11 | as cited: commit ecb126a9b
+M47 One energy reach (e44c3568b) | 0 missed contacts on stress, Gorgar, switch test 2; Gorgar steps x1.06 | e44c3568b | as cited | 2026-11-13 | as cited:
+    commit e44c3568b; R/2026-11-13-finder-P6/design_reach.md
+M48 Old 2S reach term against the energy bound (paper) | allowed +12.6 m/s against 1.8 m/s | - | - | 2026-11-13 | as cited: design_reach.md:56-57
+M49 Old island loop deleted (1cd57d8f8) | 450 of 163,188 bench cycles still used it; contact cost +4 % (20.2 -> 21.1 us) | 1cd57d8f8 | bench | 2026-11-10 |
+    as cited: R/2026-11-10-old-loop/design.md
+M50 Shared static finder (P2a / P2b) | query mean 1.09 us, p99 2.9 us, re-queries 0.44 % of ball-cycles; stress step 117 vs 252 us per cycle, gather 12.1 vs
+    22.6 us, Gorgar step 80.7 vs 74.9 | 8a32a5f29 | stress, Gorgar | 2026-11-12 | as cited: R/2026-11-12-finder-P2a/results.txt 12-15, finder-P2b/results.txt 10-14
+M51 Static index build | 3.3 ms / 1.0 MB stress, 10.7 ms / 3.1 MB Gorgar; 0 misses over 65.4 M evaluations | a3b3600e8 | stress, Gorgar | 2026-11 | as cited: commit a3b3600e8
+M52 Per-type finders before the shared one, stress v2 | ~31 faces per working check for ~3.6 pressed; static meshes 436 of 518 us per cycle; solver trials stray
+    up to 0.24 mm past the speed x 1 ms reach | - | stress v2 | 2026-11-11 | as cited: R/2026-11-11-finder/requirements.md 6-7, 46
+M53 Finder alternatives | split boxes for long strip faces (3 mm): ~90-170 us per evaluation (target ~50 ns); flat scan against a tree 51 vs 176 nodes per
+    ball; nearest-box-first: at most 0.022 measurements per check to gain | - | - | 2026-11-11/12 | as cited: finder/count4/results.txt 2, finder design.md 25,
+    R/2026-11-12-nearfirst/results.txt 1-7
+M54 Group work wiped at every use (d86cf382e) | removed a jet ring keeping -143 N after the ball left; Gorgar cycle mean 114.4 -> 118.7 us | d86cf382e | Gorgar |
+    2026-11 | as cited: commit d86cf382e
+M55 Fixed 5 us substeps for band / bat / disc islands | median 201 substeps, 176 us per slowest island | - | - | 2026-10 | as cited: archive UnifiedContactDesign.txt:186-190
+M56 Shear against normal clock | omT/omN 1.53 rubber, 1.70 steel | - | bench | 2026-11-10 | as cited: R/2026-11-10-one-clock/design.md 7-15
+M57 Approach steps before touch prediction | 17 % of the worst 1 % one-ball cycles' steps (rule 3 alone 8.6 %); a 1 m/s wall hit 6 approach steps | - | - |
+    2026-11-22 | as cited: R/2026-11-22-touch-predict/design.md 5-8
+M58 Band step sweep omega_h 0.3-1.2 (offline) | sling hit 25.8 us per contact ms at 0.6 vs 37.1 at 0.3; exit within 1.7 % of 1 us; every energy check passed | offline |
+    sling | 2026-10-29 | as cited: archive BandCordDesign.txt 3
+M59 Bounce clock omegaH sweep | 0.39: 21 hits off-limit vs 22, steps -0.06 %; 0.6: 29 off, -12 % steps; 0.3: 17 off, +8.9 % | - | - | 2026-11-09 | as cited:
+    R/2026-11-09-bounce-clock/results.txt 12-16
+M60 Slide rule | wire switch B 24 -> 5 steps per cycle (GSD 16.10); ring hit 97 -> 24 steps, the skid after it 1686 -> 300 (GSDm 16.7) | older engine | - | 2026-11 |
+    as cited: GroupStepDesign.txt 16.10, archive GroupStepDesign_moved.txt 16.7
+M61 Step model 1 against step_model 0 | whole-run step time 121 vs 181 us; wire window 3.7x cheaper; 10 vs 49 steps per ms | - | - | 2026-11-06 | as cited:
+    R/2026-11-06-step-model-test/results.md 2-19
+M62 Touch prediction with go-backs | PartAccel 117,344 -> 8,833 (Gorgar); steps -3.6 %; go-backs 99 % single | 6988fb3e1 | Gorgar | 2026-11-23 | as cited:
+    R/2026-11-22-touch-predict/design.md 215-217
+M63 Rejected step alternatives | shear clock lifted by Coulomb bound: 750-hit speed p95 0.56 -> 1.71 % (GSD 16.9); shear left out of impacts: wall1_a0 +1.01 ->
+    +7.43 % (GSD 16.3); omegaHRest 5 / 10: post0.10 +5.8 %, pinch -25 % | - | - | 2026-10/11 | as cited: GroupStepDesign.txt 16.3, 16.9;
+    R/2026-10-31-bat-in-group/notes.md 125
+M64 hMin floor | six-ball case did not finish in 300 s without a floor, did with 2 us at 3 energy steps; floor sweep 2 / 0.1 / 0.01 / 0.001 us: failed steps
+    18 / 8 / 5 / 5, halvings 975 / 1174 / 1297 | - | six balls | 2026-10-30/31 | as cited: R/2026-10-31-cord-hold/report.md 64; R/2026-10-30-solver/notes.md 95
+M65 Line search in the Newton round | halvings 1,123 -> 549; post3.00 4 -> 0 | - | - | 2026-10 | as cited: archive GroupStepDesign_moved.txt 108-113
+M66 Ball placed 9.9 mm inside Rubber11 | 62,812 energy steps over 3.5 s | - | - | 2026-10-31 | as cited: R/2026-10-31-static-group/notes.md 184
+M67 First guess from forces (83cac089d) | (v1 - v0) / h guess reached 5.7e12 m/s^2; energy steps in ~4,600 flips 14 -> 0 | 83cac089d | flips | 2026-11 | as cited: commit 83cac089d
+M68 BuildNear (per-step piece list) | impact window 205 vs 237 us per ms, bit-identical | d1686ab7f | - | 2026-11-05 | as cited: R/2026-11-05-near-pieces/results.md 5
+M69 Far skip, checkFirst, sparse LU | far skip same bytes, about 10 % cheaper on a pile (GSD 19.3); checkFirst + skipFar + sparseLU 24.3 -> 17.3 us per ball cycle;
+    elimination over nonzero entries 250 -> 211 us per cycle | - | pile | 2026-10-31 | as cited: R/2026-10-31-static-group/notes.md 178, bat-in-group/notes.md 116
+M70 Explicit stepping before the discrete gradient | bumper replay at a 100 us step launched at 10.6 m/s vs ~0.5 at 1 us; bumper energy error 0.8 % at 1 us,
+    19 % at 16 us, 83 % at 32 us | - | bumper | 2026-10 | as cited: archive ProjectAssessment-2026-10-27.txt 3 item 0
+M71 Offline step 1a (discrete gradient) | energy 242 of 242 pass, largest rise 0.000001 uJ; 10 of 14 one-ball cases within 30 us per contact ms | offline | - |
+    2026-10 | as cited: archive GroupStepDesign_moved.txt 111-115
+M72 Noise stop | the band's sling solves cycled at 1-3.5e-11 m/s against tolV, ~6e-12 J a step left | - | sling | 2026-10 | as cited: GroupStepDesign_moved.txt 329-331
+M73 tolV sweep on Gorgar, 1e-9 against 1e-11 | rounds -6.8 %, steps +1.5 %, halvings 1 -> 20, energy steps 1 -> 0; at 1e-7: 4,910 halvings, 34 energy steps |
+    - | Gorgar | 2026-11-22 | as cited: R/2026-11-22-solve-tol/results.md
+M74 Stop handling alternatives | Moreau-type stops: +16-26 % rebound; search 5.1 solves per impact (+33 us); kOnStop 1e3-1e5 times tighter than the physics
+    resolves; stop without confirming solve 6.8 d error | - | - | 2026-11-21 | as cited: R/2026-11-21-stop-search-design/design.md 9-17, 42, 68, 70-105
+M75 Warm-started stop search | -4.1 % contact time | - | - | 2026-11-03 | as cited: R/2026-11-03-stop-search/notes.md 14-15
+M76 Stop impact law on the bumper ring stops | PartStep 1.95 -> 1.10 s; > 1 ms cycles 2.1 -> 0.3 % | - | bumper | 2026-10 | as cited: ProjectAssessment 3 item 4b
+M77 Push-only normal law | a wall set to 0.40 rebounded 0.26 at 3 m/s when the contact could pull; now 0.342 against the law's 0.341 | - | wall | 2026-11 |
+    as cited: GroupStepDesign.txt 17.1 (trap ModelStandards 6 line 108)
+M78 Law details | fold: resting at 0.00002 m/s, no creep (GSD 17.3); V split: 114 halvings (GSD 21.4) | - | - | 2026-11 | as cited: GroupStepDesign.txt 17.3, 21.4
+M79 Finder P3a / P3c | faces measured per check 6.63 vs 16.74 (-60 %) stress, 1.61 vs 2.28 Gorgar; step time 120.0 vs 120.8 us; edge measurements per cycle
+    1958 -> 883 | - | stress, Gorgar | 2026-11-12 | as cited: R/2026-11-12-finder-P3a/results.txt 9-14, finder-P3c/results.txt 9
+M80 Box-filtered pass replacing the shared-edge walk (098503f1c) | the walk missed 34,216 faces in a GenieP pocket, ball 3 -> 48.7 m/s; the pass +4.5 us per
+    step (+3 %) | 098503f1c | GenieP | 2026-11 | as cited: commit 098503f1c
+M81 Reach cut on evaluations outside the queried volume | speed + force reach 0.34 % vs speed only 1.66 % (stress; 5x) | - | stress | 2026-11-11 | as cited:
+    R/2026-11-11-finder/count5/results.txt
+M82 Overlap replay, Bumper1 forced overlap | 4 replays, 590-750 us each (unfocused), ball engaged at overlap 0; before: overlapped engagements left at 1.8 and
+    4.5 m/s with 7 and 68 kN; a seat along the velocity grew a 55 um overlap to 169 um | f2114ea17 | Bumper1 | 2026-10 | as cited: UnifiedContactDesign.txt 113-115, 167
+M83 One AdvanceAlone (f532e5261), 1 us reference | parts alone halve instead of taking energy steps: sw30 165 -> 0, Spinner001 254 -> 0; bytes identical |
+    f532e5261 | 1 us reference | 2026-11 | as cited: commit f532e5261
+
+4. RECORDED FAULTS AND TODAY'S HARD CASES (magnitudes as recorded; ModelStandards 6 lines = trap records)
+-------------------------------------------------------------------------------------------------------
+M90 Nearest face only: a ramp wall hidden by its floor | launch at 69 m/s | - | - | - | as cited: ModelStandards 6 line 102
+M91 Push-out along a tilted normal | 109 J, 34 m/s | - | - | - | as cited: ModelStandards 6 line 101
+M92 Route to stock after a failed solve (stock cooldown) | ball 1.04 -> 6.15 m/s | - | - | - | as cited: ModelStandards 6 line 97; GroupStepDesign_moved.txt 571-572
+M93 Stiff stop spring | bumper 85 % of step time | - | bumper | - | as cited: ModelStandards 6 line 85
+M94 A kept probe reused another shape's field | launch at 165 m/s | - | - | - | as cited: ModelStandards 6 lines 118, 126
+M95 First guess kept outside the snapshot | 117 of 2,001 steps differed on a retake | - | - | - | as cited: ModelStandards 6 line 98
+M96 Hard cases (trap records) | resting skirt 298 halvings (152); 2 million zero-length steps (129); gate to 56 deg (127); drop target 32-62 steps per hit
+    (146) | - | - | - | as cited: ModelStandards 6 lines 127, 129, 146, 152
+M97 Stock's event method | a ball pushed 1.2 mm into a wall, out at 12 m/s; two balls bouncing for 6 s; splitting the cycle at every hit 132 us per ms | stock |
+    - | - | as cited: R/2026-12-03-macro/record.md 2
+M98 Light sprung parts, cost per hit | 54-271 us | - | - | - | as cited: TODO.md 11.1 via G10
+M99 Jet bumper struck cycles | ring kick ~45 % of steps, seat ~20 % | - | bumper | - | as cited: TODO.md item 40
+M100 Piles (Requirements B2) | 18-ball pile at rest 786 us per cycle (B2.4); 6th ball landing on 5: 10.6 ms per 7 cycles (B2.1) | - | pile drives | - | as cited:
+    Requirements.txt B2.1, B2.4
