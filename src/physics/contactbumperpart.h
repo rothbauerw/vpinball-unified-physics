@@ -395,6 +395,7 @@ namespace JetBumper
       // ---- the group's calls ----
       GroupStep::Part *GroupPart() override { return &gp; }
       int GroupSurfaces() const override { return kSurfaces; }
+      int GroupSurfaceKind(const int surface) const override { return surface == 1 ? 1 : surface == 0 ? 2 : 0; }   // (local_hit build 5 counters: the ring, the skirt; the centre body other)
       // 0 the skirt, 1 the ring, 2 the centre body (fixed: no columns). Not there: no depth, the same columns
       void GroupProbe(const int surface, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h) const override
       {

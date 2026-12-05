@@ -6,6 +6,7 @@
 #include "physics/physicsini.h"
 #include "physics/groupstep.h"
 #include "physics/contactsystem.h"
+#include "physics/coresurfaces.h"
 #include "ui/live/LiveUI.h"
 #include <set>
 #include <filesystem>
@@ -146,6 +147,54 @@ namespace
             s.hingePieceSum = on;
          else if (key == "touch_predict")
             s.touchPredict = on;
+         else if (key == "lasting_rule")
+            s.lastingRule = on;
+         else if (key == "hit_event")
+            s.hitEvent = on;
+         else if (key == "compact_contact")
+            s.compactContact = on;
+         else if (key == "newton_energy_tol")
+            s.newtonEnergyTol = on;
+         else if (key == "newton_energy_lim_uj" && num)
+         {
+            double m = d;
+            ClampKey("newton_energy_lim_uj", m, 1e-6, 1e4);
+            s.newtonEnergyLimUj = m;
+         }
+         else if (key == "hit_points" && num)
+         {
+            double m = d;
+            ClampKey("hit_points", m, 1.0, 1000.0);
+            s.hitPoints = (int)std::lround(m);
+         }
+         else if (key == "hit_law_end")
+            s.hitLawEnd = on;
+         else if (key == "squash_first")
+            s.squashFirst = on;
+         else if (key == "law_fixes")
+            s.lawFixes = on;
+         else if (key == "core_surfaces" && num)   // core piece 2 (CoreSurf::g_on, coresurfaces.h: 0 off, 1 build at load, 2 also the geometry check); a load-time setting
+            CoreSurf::g_on = std::clamp((int)std::lround(d), 0, 2);
+         else if (key == "local_hit")
+            s.localHit = on;
+         else if (key == "local_hit_steps" && num)
+         {
+            double m = d;
+            ClampKey("local_hit_steps", m, 1.0, 10000.0);
+            s.localHitSteps = m;
+         }
+         else if (key == "local_hit_pair_steps" && num)
+         {
+            double m = d;
+            ClampKey("local_hit_pair_steps", m, 1.0, 10000.0);
+            s.localHitPairSteps = m;
+         }
+         else if (key == "local_hit_hold" && num)
+         {
+            double m = d;
+            ClampKey("local_hit_hold", m, 1.0, 1000.0);
+            s.localHitHold = m;
+         }
          else if (key == "touchable_faces")
             s.touchableFaces = on;
          else if (key == "cord_held_reff")   // retired: every island holds the radius (rule 8 notice, never acted on)
@@ -206,7 +255,7 @@ namespace
       cur = s;
       Publish();
       PLOGI << "Contact settings loaded from " << path.string() << ": " << (s.enable ? "on" : "off") << ", dynamic ratio " << s.muDynamicRatio << ", pin_memory " << (s.pinMemory ? 1 : 0)
-            << ", rolling resistance " << s.rollingResistance << ", twist " << (s.twist ? "on" : "off") << " patch " << s.twistPatchMm << " mm, roll_model " << s.rollModel << ", step_model " << s.stepModel << ", step_swing_cap " << (s.stepSwingCap ? 1 : 0) << ", term_arrival " << (s.termArrival ? 1 : 0) << ", eps_rest_um " << s.epsRestUm << ", hinge_piece_sum " << (s.hingePieceSum ? 1 : 0) << ", damp_dir_slope " << (s.dampDirSlope ? 1 : 0) << ", lever_roll_slope " << (s.leverRollSlope ? 1 : 0) << ", twist_slope " << (s.twistSlope ? 1 : 0) << ", end_grad_slope " << (s.endGradSlope ? 1 : 0) << ", push_average " << (s.pushAverage ? 1 : 0) <<", term_force_rows " << (s.termForceRows ? 1 : 0) << ", term_energy " << (s.termEnergy ? 1 : 0) << ", joint_zero_floor " << (s.jointZeroFloor ? 1 : 0) <<", gonzalez_mass " << (s.gonzalezMass ? 1 : 0) << ", physics_defaults " << (s.physicsDefaults ? 1 : 0) << ", damping_integral " << (s.dampingIntegral ? 1 : 0) << ", rolling_patch " << (s.rollingPatch ? 1 : 0) << ", stick_zone_trial " << (s.stickZoneTrial ? 1 : 0) << ", patch_path " << (s.patchPath ? 1 : 0) << ", grip_in_step " << (s.gripInStep ? 1 : 0) << ", part_guess_accel " << (s.partGuessAccel ? 1 : 0) << ", touch_predict " << (s.touchPredict ? 1 : 0) << ", touchable_faces " << (s.touchableFaces ? 1 : 0);
+            << ", rolling resistance " << s.rollingResistance << ", twist " << (s.twist ? "on" : "off") << " patch " << s.twistPatchMm << " mm, roll_model " << s.rollModel << ", step_model " << s.stepModel << ", step_swing_cap " << (s.stepSwingCap ? 1 : 0) << ", term_arrival " << (s.termArrival ? 1 : 0) << ", eps_rest_um " << s.epsRestUm << ", hinge_piece_sum " << (s.hingePieceSum ? 1 : 0) << ", damp_dir_slope " << (s.dampDirSlope ? 1 : 0) << ", lever_roll_slope " << (s.leverRollSlope ? 1 : 0) << ", twist_slope " << (s.twistSlope ? 1 : 0) << ", end_grad_slope " << (s.endGradSlope ? 1 : 0) << ", push_average " << (s.pushAverage ? 1 : 0) <<", term_force_rows " << (s.termForceRows ? 1 : 0) << ", term_energy " << (s.termEnergy ? 1 : 0) << ", joint_zero_floor " << (s.jointZeroFloor ? 1 : 0) <<", gonzalez_mass " << (s.gonzalezMass ? 1 : 0) << ", physics_defaults " << (s.physicsDefaults ? 1 : 0) << ", damping_integral " << (s.dampingIntegral ? 1 : 0) << ", rolling_patch " << (s.rollingPatch ? 1 : 0) << ", stick_zone_trial " << (s.stickZoneTrial ? 1 : 0) << ", patch_path " << (s.patchPath ? 1 : 0) << ", grip_in_step " << (s.gripInStep ? 1 : 0) << ", part_guess_accel " << (s.partGuessAccel ? 1 : 0) << ", touch_predict " << (s.touchPredict ? 1 : 0) << ", touchable_faces " << (s.touchableFaces ? 1 : 0) << ", lasting_rule " << (s.lastingRule ? 1 : 0) << ", hit_event " << (s.hitEvent ? 1 : 0) << ", compact_contact " << (s.compactContact ? 1 : 0) << ", newton_energy_tol " << (s.newtonEnergyTol ? 1 : 0) << ", newton_energy_lim_uj " << s.newtonEnergyLimUj << ", hit_points " << s.hitPoints << ", hit_law_end " << (s.hitLawEnd ? 1 : 0) << ", squash_first " << (s.squashFirst ? 1 : 0) << ", law_fixes " << (s.lawFixes ? 1 : 0) << ", local_hit " << (s.localHit ? 1 : 0) << ", local_hit_steps " << s.localHitSteps << ", local_hit_pair_steps " << s.localHitPairSteps << ", local_hit_hold " << s.localHitHold;
    }
 }
 
@@ -215,6 +264,8 @@ namespace
 void ContactSettings::StartPlay(const std::filesystem::path& tableFile)
 {
    cur = ContactSettings();
+   CoreSurf::Reset();   // core piece 2: nothing kept from the last table; core_surfaces 0 unless the file sets it
+   CoreSurf::g_on = 0;
    path = PhysicsIni::FindUnified(tableFile);
    loaded = true;
    if (!path.empty())
@@ -240,6 +291,19 @@ void ContactSettings::ToStep(GroupStep::Settings& s) const
    s.swingCap = stepSwingCap;
    s.termArrival = termArrival;
    s.touchPredict = touchPredict;
+   s.lastingRule = lastingRule;
+   s.compactContact = compactContact;
+   s.newtonEnergyTol = newtonEnergyTol;
+   s.newtonELim = newtonEnergyLimUj * 1e-6;
+   s.hitEvent = hitEvent;
+   s.hitPoints = hitPoints;
+   s.hitLawEnd = hitLawEnd;
+   s.squashFirst = squashFirst;
+   s.localHit = localHit;
+   ContactLaw::g_lawFixes = lawFixes;   // (the one law's forms: a global of the law, read by every Law)
+   s.localHitSteps = localHitSteps;
+   s.localHitPairSteps = localHitPairSteps;
+   s.localHitHold = localHitHold;
    s.dampDirSlope = dampDirSlope;
    s.leverRollSlope = leverRollSlope;
    s.twistSlope = twistSlope;

@@ -112,6 +112,12 @@ VPX_PATCH_TRACE=t0-t1      engine ms: per Eval each friction group (PTEV), start
 VPX_PAIR_CHECK=1           ball pairs: the every-pair test beside the sorted list; counts any pair the list missed (log).
 VPX_HINGE_NEAR_ALL=1       every near-piece list takes all pieces (A/B of the short list, same result expected).
 VPX_SNAPSHOT_TEST=1        after each contact step: restore the snapshot, step again, log any difference (=2, =3: see below).
+VPX_EVAL_COST=<csv>        one row per accepted group step: balls, items by state, Evals, rounds, linear solves, wall time split (<csv>.ovh.txt: clock overhead).
+VPX_EVAL_PROF=<csv>        scoped timers inside Eval and the step's boxes, totals per run (the evalprof tables).
+VPX_TOUCH_LOG=<csv>        one row per accepted step per closed contact: ball, item, part, kind, depth, closing speed, touching / lasting, F(depth).
+VPX_COMPACT_CHECK=1        compact_contact: each compact read against the full read at the same place, differences logged.
+VPX_HIT_TRACE=<csv>        hit_event: one row per event.     VPX_HIT_FROZEN_CHECK=1   hit_event: frozen-frame reads against live reads, worst difference logged.
+VPX_LOCALHIT_LOG=<csv>     local_hit: one row per local hit part and contact struck: time, how it ended (1 separation, 2 hold, 3 carried or cut, 4 failed, 0 handed back), surface.
 ```
 
 **Change the result** (test only; each is removed or made an ini key: to-do 1.32)

@@ -799,6 +799,30 @@ namespace BumperGroup
          vc = sz * v[0] - gk[0] * v[1] - gk[1] * v[2];                                       // -(grad g . qdot), dg/dz = -sz
          ac = sz * a[0] - gk[0] * a[1] - gk[1] * a[2] - vHv;                                 // -(grad g . qddot + qdot' H qdot)
       }
+      // lasting_rule (brief2): each seat (lip, rim) on or inside at the state now (gap <= 0) holds each of z, thx, thy whose steady acceleration (no seat reaction) closes it:
+      // that coordinate's closing acceleration alone, SeatClosing with no rate (at the cone point any tilt acceleration closes), > 0: held, 0. One opening it keeps its own
+      void SteadyHold(double *acc) const override
+      {
+         const Pose q = PoseAt(nullptr);
+         const double v3[3] = {};
+         bool hold[3] = { false, false, false };
+         for (int s = 0; s < 2; s++)
+         {
+            const bool lip = s == 0;
+            if (SeatGap(q, lip) > 0.0)
+               continue;
+            for (int c = 0; c < 3; c++)
+            {
+               double a3[3] = {}, vc, ac;
+               a3[c] = acc[c];
+               SeatClosing(q, lip, v3, a3, vc, ac);
+               hold[c] = hold[c] || ac > 0.0;
+            }
+         }
+         for (int c = 0; c < 3; c++)
+            if (hold[c])
+               acc[c] = 0.0;
+      }
       // a seat's gap and signed closing rate at the step's start (the state now)
       void SeatNow(const Pose &q, const bool lip, double &gap, double &vc) const
       {
@@ -1103,8 +1127,8 @@ namespace BumperGroup
             TiltChord(dCz, tm.dCz, 0.0, dq, cz);
             TiltChord(dA2, tm.dA2, 0.0, dq, ca);
             const double daLip = dq[kZ] + tIn * tm.dCz;
-            l.lip = gSeatOut[0] ? 0.0 : SeatForceAt(gALip0, gALip0 + daLip, daLip, 1.0, tIn, rLip, gLip0, A21, tm.dA2, cz, ca, h, Q, tr ? rt.st : nullptr, tr ? rt.sd[0] : nullptr);   // (touch_predict design 3.8f: a left-out seat: no force)
-            l.rim = gSeatOut[1] ? 0.0 : SeatForceAt(-z, -z - dq[kZ], -dq[kZ], -1.0, 0.0, rRim, gRim0, A21, tm.dA2, cz, ca, h, Q, tr ? rt.st + 4 : nullptr, tr ? rt.sd[1] : nullptr);
+            l.lip = gSeatOut[0] || steadyOnly ? 0.0 : SeatForceAt(gALip0, gALip0 + daLip, daLip, 1.0, tIn, rLip, gLip0, A21, tm.dA2, cz, ca, h, Q, tr ? rt.st : nullptr, tr ? rt.sd[0] : nullptr);   // (touch_predict design 3.8f: a left-out seat: no force)
+            l.rim = gSeatOut[1] || steadyOnly ? 0.0 : SeatForceAt(-z, -z - dq[kZ], -dq[kZ], -1.0, 0.0, rRim, gRim0, A21, tm.dA2, cz, ca, h, Q, tr ? rt.st + 4 : nullptr, tr ? rt.sd[1] : nullptr);
             if (tr)
             {
                chord(1, dCz, 1, tm.dCz);

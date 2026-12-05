@@ -9,9 +9,9 @@
 //    flat loss tanDelta sqrt(1.5 F m / delta) where normalLoss is on.
 //  - shear: Mindlin's spring kt = 8 G* a shearScale as stored energy 1/2 kt |xi|^2 (xi: the spring's stretch in the contact plane, carried from step to step and turned
 //    with the contact, its length kept); a slip past mu N is a loss; the spring's damper shearTan sqrt(kt mt) acts on the mid-step slip rate, spring and damper together
-//    within mu N. Mindlin-Deresiewicz: a patch that grows holds the force, one that shrinks holds the stretch (rubbercontact.h ContactCore); what the spring holds only
+//    within mu N. Mindlin-Deresiewicz: a patch that grows holds the force, one that shrinks holds the stretch (the patch rule, contactlaw.h); what the spring holds only
 //    falls by that, a loss, and no force acts along the compression for it.
-//  - twist and rolling resistance: today's smooth laws (rubbercontact.h ContactCore, EvaluateTube) on the mid-step spin: losses.
+//  - twist and rolling resistance: today's smooth laws (contactlaw.h) on the mid-step spin: losses.
 // Step: each ball's move and spin change over the step are the unknowns (6 per ball: the shear spring ties travel and spin). Each stored energy's force is its discrete
 // gradient over the move (Gonzalez: exact differences), every loss acts on mid-step rates, and the shear spring's force is k1 xibar over the step, at the stiffness of the
 // step's end. Once the step's equations are solved: energy end = start + drive work - losses, at any step size. The step size is set by accuracy only (ChooseStep). A contact's effective radius, layer and material are held for the life of a touch (taken when it starts),
@@ -27,6 +27,7 @@
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <intrin.h>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -34,15 +35,19 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <typeinfo>
 #include <utility>
 #include <vector>
 
+#include "physics/contactlaw.h"
 #include "physics/rubbercontact.h"
 #include "physics/pairform.h"
 #include "physics/partrecords.h"
+
+extern void (*g_benchEndHook)();   // (VPX_EVAL_PROF, brief2: called by the bench before TerminateProcess; core/playerbench.cpp)
 
 namespace ContactSystem
 {
@@ -293,6 +298,57 @@ namespace GroupStep
       // design 3.8 (stops: solve, detect, go back): steps that ended taken on a stop are stop[kTaken], ordinary ends with armed stops stop[kShort]; stopDip: go-backs a stop's
       // Hermite cubic dipping below 0 inside the step caused (the end not past); stopBack[n]: steps that went back n + 1 times (the last: 4 or more); stopBackMany: more than 4
       long stopDip = 0, stopBack[4] = {}, stopBackMany = 0;
+      // hit_event (design 3.11): events started by a touch (hitEvents) or by a hit carried at a step start (hitCarried), their points, touches landed in a point (hitLanded),
+      // closed in a point with no landing (hitJoined), the most members, points of one event, balls and parts of an event's group; the frozen frame's check (VPX_HIT_FROZEN_CHECK):
+      // freezes checked, worst |live - frozen| depth (m) and worst FD relative error of the frozen slopes
+      long hitEvents = 0, hitCarried = 0, hitPoints = 0, hitLanded = 0, hitJoined = 0, hitMembersMax = 0, hitPointsMax = 0, hitBallsMax = 0, hitPartsMax = 0, hitFreezeChecks = 0;
+      double hitLiveMax = 0.0, hitFdMax = 0.0;
+      // HitCostDesign counters: law evaluations (Eval) and Newton rounds inside event points; hit_law_end ends (E1); squash_first (E2): balls given a normal start,
+      // normal-only law evaluations (one contact's normal row at one depth), balls whose scalar solve did not converge (the carried guess kept)
+      long hitEvals = 0, hitRounds = 0, hitLawEnds = 0, hitSqBalls = 0, hitSqEvals = 0, hitSqFail = 0;
+      // local_hit (HitDesign): hits taken; hits left on the event points (why: the group (balls, parts, fields, settings), a member not ONE flat static face (or with a zero,
+      // piece memory), a contact's law not the paper's (a layer, a bend), a surface in reach not flat, too many contacts, handed over earlier in the cycle, a local step that failed before anything was written); local steps,
+      // solve rounds; how each ended (the law's separation, the hand-over after local_hit_hold contact times, the cycle's end); mid-hit touch reports; failures after a write;
+      // us per local hit (sum, worst: the whole call, its touch reports included); the largest accepted local-step energy rise (J); steps redone for a rise over 1 uJ;
+      // VPX_GROUP_STATS: the worst |engine energy change + booked loss| over one local hit (J, signed worst gain lhBookGain); event-point events timed (us sum, worst, count)
+      long lhTaken = 0, lhLeft = 0, lhLeftGroup = 0, lhLeftShape = 0, lhLeftNear = 0, lhLeftMany = 0, lhLeftHanded = 0, lhLeftFail = 0, lhLeftLaw = 0, lhSteps = 0, lhRounds = 0;
+      long lhSep = 0, lhHand = 0, lhCut = 0, lhReports = 0, lhFailLate = 0, lhRiseRedo = 0, evTimed = 0;
+      double lhUs = 0.0, lhUsMax = 0.0, lhRiseMax = -1e30, lhBookAbs = 0.0, lhBookGain = -1e30, evUs = 0.0, evUsMax = 0.0;
+      // local_hit build 2: hits left because a contact's faces in reach are not one plane (Shape::OnePlane); local hits whose book was off by more than 1 uJ (VPX_GROUP_STATS).
+      // Per hit kind (0: the playfield the only struck contact; 1: static surfaces only, one not the playfield (a wall or switch face); 2: other (a part, a ball pair, 2+ balls)),
+      // judged at the hit's start in both paths; per path (0 local hit, 1 event points; key on, a hit left by LocalHit counts on 1 with the local test's time): hits, us (sum,
+      // worst: StepsOver's whole call, its touch reports and afterStep included), local steps or event points
+      long lhLeftPlane = 0, lhBookOver = 0;
+      // local_hit build 4 (HitDesign 5, the carry): hits carried over a cycle end (saved), resumed at the next cycle's start, handed back to the event points there (why: the
+      // group holds another ball, a part or a force; a surface not in the problem within reach; a held contact's faces not one plane over the new reach; a held contact not in
+      // the group), carries dropped as stale (the ball not where it was written, gravity changed, or not resumed in the next cycle), hand-back steps that failed (time lost)
+      long lhSaved = 0, lhResumed = 0, lhBack = 0, lhBackGroup = 0, lhBackNear = 0, lhBackPlane = 0, lhBackMissing = 0, lhStale = 0, lhBackFail = 0;
+      long kHits[2][3] = {}, kSteps[2][3] = {};
+      double kUs[2][3] = {}, kUsMax[2][3] = {};
+      // local_hit build 5 (VPX_GROUP_STATS): events per path (0 local hit, 1 event points) and kind by what the event holds (judged at its start, xKind): 0 playfield, 1 wall
+      // (as kHits), 2 bumper ring (one ball, a jet bumper's ring struck: Shape::PartSurfaceKind), 3 ball-ball (2+ balls, no part), 4 flipper (one ball, a bat's surface struck),
+      // 5 other part (one ball, another part's surface or no shape), 6 multi-ball group with a part, 7 one ball in a group with a part, only static surfaces struck, 8 bumper skirt
+      // (one ball); events (each piece of a carried local hit is one: carried counts the resumed ones), steps or points, us (sum; each for the p99; worst: a local hit's whole
+      // time over its pieces, taken when it ends)
+      static constexpr int xN = 9;
+      long xHits[2][xN] = {}, xCarried[2][xN] = {}, xPts[2][xN] = {};
+      double xUs[2][xN] = {}, xUsMax[2][xN] = {};
+      std::vector<float> xList[2][xN];
+      // local_hit build 5: ball-ball local hits (LocalPair) taken, left, carried (saved), carries split (one ball of the pair in the group), worst book and step rise (J);
+      // carries purged (not saved in the cycle just ended: never resumable, LhPurge)
+      long lhPTaken = 0, lhPLeft = 0, lhPSaved = 0, lhPSplit = 0, lhPurged = 0;
+      long lhPWhy[8] = {};   // (the pair hits left, by reason: group, shape, law, near, many, handed, fail, plane; as lhLeft*)
+      double lhPBookAbs = 0.0, lhPRiseMax = -1e30;
+      // local_hit build 3 (VPX_GROUP_STATS): each local hit's time by phase and hit kind, in rdtsc ticks (the invariant TSC, ~0.3 ns), scaled to us at the print by the run's
+      // own steady_clock (lhTsc0, lhClk0: the first local hit). Phases: StepsOver's kind judgement; the book check's start read (diagnostic); setup: the probes and law copies
+      // (lhNew, each item's Probe, ItemNow), the reach's near contacts, the plane test (Shape::OnePlane), the local state's fill; the steps (LhSolve::Step; inside it SolveR,
+      // DepthSolve, Finish + ModesOf + Same + the depth checks, Energy); the loop's rest (Losses, books, the flip and separation tests); mid-hit reports (LhWrite + afterStep);
+      // hand-back: the last LhWrite + LawOpen, EvJudge, afterStep; the book check's end read (diagnostic). Also steps, rounds, DepthSolve Newton iterations per kind
+      enum { lpKind = 0, lpCheck0, lpProbe, lpNear, lpPlane, lpCopy, lpStep, lpSolveR, lpDepth, lpFinish, lpEnergy, lpLoop, lpReport, lpWrite, lpJudge, lpAfter, lpCheck1, lpTotal, lpN };
+      uint64_t lhPh[4][lpN] = {};   // (build 5: kind 3 the ball-ball local hits)
+      long lhPhHits[4] = {}, lhPhSteps[4] = {}, lhPhRounds[4] = {}, lhPhIts[4] = {};
+      uint64_t lhTsc0 = 0;
+      std::chrono::steady_clock::time_point lhClk0;
       static long Sum(const long (&c)[3]) { return c[0] + c[1] + c[2]; }
    };
    inline TouchStats touchStats;
@@ -410,6 +466,17 @@ namespace GroupStep
       // 1 = yes, 0 = no (exact, the path kit in rubbercontact.h; a curved piece by its cover, PathRevolve), -1 = no exact test for this shape: FarStillFar probes the middle and the end as before.
       // (A surface its part carries: PathMotion below, the rigid-body law in FarStillFar.)
       virtual int PathReach(const V3 & /*s*/, const V3 & /*d*/, double /*R*/) const { return -1; }
+      // compact_contact: how far the ball's centre may move from c and still have every face within its radius in the ball's face query (a static mesh's query: its extent less
+      // the distance from its centre and the rounding room); < 0 = unknown (no query, not a static mesh): no compact read
+      virtual double QueryRoom(const V3 & /*c*/) const { return -1.0; }
+      // local_hit build 2: every face the ball (radius R, centre c) can press while its centre moves up to reach is ONE plane of normal n (ContactSurface::OnePlane); false:
+      // not one plane or unknown. Floor: a surface a ball rests on (the playfield; the local_hit counters' hit kinds)
+      virtual bool OnePlane(const V3 & /*c*/, double /*R*/, double /*reach*/, const V3 & /*n*/) const { return false; }
+      virtual bool Floor() const { return false; }
+      // local_hit build 5 (the counters' event kinds): a part's surface by what it is: 1 a jet bumper's ring, 2 its skirt, 3 a flipper's rubber, 0 other or fixed
+      virtual int PartSurfaceKind() const { return 0; }
+      // local_hit build 4: the surface's own identity across cycles (a carried hit finds its contacts in the next cycle's group by it); nullptr: none (never carried)
+      virtual const void *Key() const { return nullptr; }
       // the part finder, a surface its part carries (group A, runs/2026-11-13-finder-P6/brief_groupA.md): trial = its part's move over the step (the end trial). The most m (m) any
       // point of the surface moves relative to the point P over the step (the ball's centre moving dLen): a turn about an axis (rho(P) + dLen / 2) |dq|, a turn about a pivot point
       // (|P - pivot| + dLen / 2) |dtilt|, a translation |dx|, sums for combined motions (paper: runs/2026-11-13-finder-P6/paper_groupA.txt). -1 = none: the two probes
@@ -493,6 +560,7 @@ namespace GroupStep
       V3 c, v, w;            // centre, velocity, spin (m, m/s, rad/s)
       int adds = 0;          // the additions to c since the finder's query centre c0 (each stored c = fl(c + dc) rounds: the inside check allows it, FinderInsideQ); saved and put back with c
       void *finderQ = nullptr;   // the owner's handle for the check of each accepted c (Group::acceptedAt); nullptr: none
+      const void *key = nullptr;   // local_hit build 4: the owner's handle for the ball across cycles (a carried hit's, LhCarry); nullptr: no carry (the hit is cut at the cycle's end)
       double m = 0.080, R = 25.0 * 0.53975e-3;
       V3 fExt;               // a held outside force (a magnet not on a field, the magnets' ball-pair force, a part not yet moved over): a drive, its work counted
       double fieldScale = 0.0;   // how much of the group's fields it feels (Group::field); 0 = none
@@ -550,6 +618,27 @@ namespace GroupStep
       // touchPredict ([Contact] touch_predict): a ball not touching a fixed surface, a moving part's surface (with the part's start acceleration, PartAccel) or another ball gets
       // no clock; its step ends at the predicted touch (ChooseStep) and the solved end is checked (Step, TouchEnd). false = today's arrival rule and clock. Not under VPX_GROUP_HFIX.
       bool touchPredict = true;
+      // lastingRule ([Contact] lasting_rule): a ball contact that cannot open in its next vibration (E_vib < E_unload) sets no step limit by its clock (ChooseStep). false = today's steady test
+      bool lastingRule = false;   // default off (user 2026-12-05, until decided)
+      // compactContact ([Contact] compact_contact; runs/2026-12-03-compact): a ball pressed on the inside of one face of a static mesh at the attempt's start (CompactBegin) is read
+      // by the exact linear shift of that face's plane (CompactShift, in ProbeMove) and takes one friction group with no patch work (Eval). false = today's reads
+      bool compactContact = false;   // default off (user 2026-12-05, until decided)
+      // hitEvent ([Contact] hit_event; runs/2026-11-23-long-step/design.md 3.11 F1-F4): a predicted touch ends the group step at gap 0 (ChooseStep, TouchEnd); its hit is stepped
+      // through as an event (EventRun: the whole group at tc / hitPoints per point, no step choice inside, a touch inside landed on its point and joined) until every member is open
+      // or lasting; hit or lasting judged only at touches and event ends (JudgeItem); an open contact sets a step only by its predicted touch, a closed one by no clock.
+      // false = today's. Not under VPX_GROUP_HFIX. hitPoints ([Contact] hit_points): points per Hertz contact time, a cost setting
+      bool hitEvent = false;   // default off (user 2026-12-05, until decided)
+      int hitPoints = 10;
+      // hitLawEnd ([Contact] hit_law_end; HitCostDesign E1): an event member (a ball on a surface or part) whose law's normal force at the point's end state is 0 or less while
+      // opening ends its hit there (EvJudge, LawEnd): open, its zero raised to its depth (ZeroInside), its stored energy booked as the law's loss. false = depth 0 or lasting only
+      bool hitLawEnd = false;   // default off (user 2026-12-05, until decided)
+      // squashFirst ([Contact] squash_first; HitCostDesign E2): an event point's Newton starts from each ball's move along its static contacts' normals solved from their
+      // normal rows alone (SquashFirst), the tangential move carried. A start guess only. false = the carried accelerations
+      bool squashFirst = false;   // default off (user 2026-12-05, until decided)
+      // localHit ([Contact] local_hit; HitDesign.md 2-5): a hit whose group is one ball and static flat faces is solved as its own small problem (LocalHit, LhSolve), not by event
+      // points. localHitSteps: local steps per contact time; localHitHold: contact times with no separation before the hand-over to the lasting path. false = event points
+      bool localHit = false;   // default off (user 2026-12-05, until decided)
+      double localHitSteps = 30.0, localHitHold = 8.0, localHitPairSteps = 8.0;   // (build 5: local_hit_pair_steps, a ball-ball hit's)
       // dampDirSlope ([Contact] damp_dir_slope): a contact made of terms damps along G = Fel / |Fel| (the pressing terms' summed elastic force); G turns as the terms'
       // forces change, at h dG/du = (I - G g^T) K / fe (K = sum_t h tk_t tg_t tg_t^T, g = G's ball part). Newton's slope then takes fd h dG/du and dd = G . dq's change
       // through G, (kd / h) G dq^T dG/du; N's slope (kv) the latter. The force is unchanged. true (default) = on; false = G held fixed in the slope.
@@ -637,6 +726,18 @@ namespace GroupStep
       double tolNoise = 1e-9;                  // or when the changes stay below this for stallRounds rounds without halving: the forces' own noise (m/s)
       double tolEndRes = 0.0;                  // > 0: a step counts as solved only with its residual within this (m/s), and a noise stop keeps the point it read
       double tolRes = 1e-10, tolCheckMove = 1e-6;   // the residual in speed units that counts as solved; the move after which a round looks at the residual first, with no factorization (m/s)
+      // newtonEnergyTol ([Contact] newton_energy_tol; runs/2026-12-03-newtontol/brief.md): the rounds stop when the energy the last Newton correction could still
+      // change is under newtonELim (EngineDesign 6.1 R1, Requirements A 8: a rise within 1 uJ per step; a tenth of it), not at a speed change of tolV. The step's end values are the
+      // evaluation the correction came from (the move is not taken), so the error left is that correction itself, not its square: sum over the bodies of
+      // m max(|v1|, vF) |dv1| + I max(|w1|, vF / R) |dw1| (dv1 = 2 dc / h, the end speed's change; v1, w1 the end values at the point evaluated), and for a part's
+      // coordinate with a mass (1 / invM) max(|r1|, vF / reach) |dr1|; a massless coordinate keeps the tolV test, a settling one its settle test, and a group
+      // with an end residual (tolEndRes, a hinge body) stops only with its residual within it.
+      // vF (newtonVFloor): a body slower than this is weighed at this speed, so a ball at rest is held to E / (m vF) = 1.25e-6 m/s (m 80 g), 1.25 % of the
+      // 0.1 mm/s creep limit (Requirements B 4.1). A body whose speed at its reach could be within 10x the parts' rest limit (RestWatch,
+      // 1e-6 m/s) also keeps its speed change within a tenth of that limit (NewtonEnergyLeft), so a part or ball at rest still sleeps. false = tolV alone (today).
+      bool newtonEnergyTol = true;
+      double newtonELim = 1e-7;                // J per step ([Contact] newton_energy_lim_uj, uJ)
+      double newtonVFloor = 1.0;               // m/s
       int stallRounds = 6;
       int maxRounds = 60;
       int noProgressRounds = 12;               // an attempt gives up (the step is halved, as at maxRounds) when this many rounds have not halved its best move
@@ -654,6 +755,7 @@ namespace GroupStep
       double spinBrakeJ = 0.0;  // the balls' spin brake (Ball::brakeRate)
       double coilJ = 0.0;       // a coil's work on what the balls store: a current that changed since the last cycle, at the balls' places. It falls before this cycle's energy starts, so it is apart from driveJ
       long steps = 0, rounds = 0, halvings = 0, stopSteps = 0, noiseStops = 0;   // noiseStops: steps solved to the forces' noise (Settings::tolNoise)
+      long lastingHalvings = 0;   // lasting_rule: halvings on a step with a lasting contact (design 2.5: each one a fault)
       long energySteps = 0, energyBounces = 0, energyFree = 0;   // steps no solve could do: taken on energy alone, of them turned back at a step in the energy too high to pay, moved with no path (Group::EnergyStep)
       int maxRounds = 0;
       double hMinUsed = 1.0, maxDepthM = 0.0;
@@ -1003,6 +1105,12 @@ namespace GroupStep
       virtual ~Part() = default;
       bool guessAccel = false;   // [Contact] part_guess_accel (Settings::partGuessAccel, set by the group before BeginStep)
       bool gripInStep = true;    // [Contact] grip_in_step (Settings::gripInStep, set by the group before BeginStep): its grip limit from each Eval's own unknowns; false = UpdateGrip between rounds
+      // lasting_rule (brief2, design 2.4 revised): set by the group only around its steady-forces start acceleration (PartAccelSlow): its Eval leaves out its seats' and
+      // compliant stops' reactions (force and Jacobian); SteadyHold then makes each such seat or stop the one-sided constraint it is in the steady problem
+      bool steadyOnly = false;
+      // lasting_rule: acc, its coordinates' steady accelerations with no seat or stop reaction (PartAccelSlow, the state now): each coordinate on or inside a seat or compliant
+      // stop whose acceleration points into it is held there (0); one pointing away keeps it. None: nothing (a part whose stops are events: no unknown while on them)
+      virtual void SteadyHold(double * /*acc*/) const {}
       mutable const std::vector<int> *nearNow = nullptr;   // [Contact] hinge_piece_sum: the probe of a surface it carries takes only these pieces (this attempt's list); null = all
       // the part finder: at the cycle's start, how far it can turn in the cycle of T s with the balls of its island holding E J of kinetic energy (design_reach.md section 1). None: no lists
       virtual void CycleTurn(double /*E*/, double /*T*/) {}
@@ -1100,12 +1208,17 @@ namespace GroupStep
       std::vector<unsigned char> sv;   // the net's copy of its state (SaveState)
    };
 
-   // One contact: ball a on shape s, or ball a on ball b. Its law is taken when a touch starts and held while it lasts.
-   struct Item
+   // One contact's held law, its values and its terms: the one law on plain data (contactlaw.h, core build piece 1). Item is a Law (its own law: Eval, the books);
+   // LhSolve / LhPair hold a copy of the values for each contact of a local hit and call the same terms
+   using ContactLaw::Law;
+   struct Item : Law
    {
       int a = -1, b = -1, s = -1;
       int nearK = -1;                 // >= 0: inside an attempt its probes take the group's list nearL[nearK] (a surface of pieces, hinge_piece_sum)
       bool touching = false;
+      // lasting_rule (runs/2026-11-23-long-step/design.md 2.4): the contact cannot open in its next vibration (E_vib < E_unload about its slow balance), set by ChooseStep
+      // at each step's start; kept between cycles with the stretch (SurfaceState, RubberState); cleared when the contact opens. Its entries (Hit::en) follow it
+      mutable bool lasting = false;
       V3 xi;                          // the shear spring's stretch (in the contact plane)
       RubberContact::RollAngle ra;    // the rolling and twist springs' angles (roll_model 1)
       std::vector<RubberContact::PieceMem> pm;   // patch_friction (plan 2.1): the memory kept on the pieces pressed at the last accepted step's end (each its patch group's)
@@ -1151,48 +1264,6 @@ namespace GroupStep
             dZero = std::max(dZero, f);
          }
       }
-      // the held law
-      double kH = 0.0, cL = 0.0, hL = 0.0, reff = 0.0, ktPerA = 0.0, E = 0.0, mRed = 0.0, mt = 0.0;
-      double alpha = 0.0, gammaKK = 0.0, tanDelta = 0.0, shearTan = 0.0, mu = 0.0, rollingMu = 0.0;
-      bool normalLoss = false, twist = false;
-      double kb = 0.0;                // the surface's bend in series with the contact (0 = none): V(d) = min over u of Hertz(u) + 1/2 kb (d - u)^2, kH u^1.5 = kb (d - u)
-      double ktb = 0.0;               // the surface's bend across the normal in series with the shear spring (0 = none): Kt = Kc kt_b / (Kc + kt_b), Kc the patch's ktPerA a
-      // the contact's share of the depth
-      double Uc(const double d) const
-      {
-         if (kb <= 0.0 || d <= 0.0)
-            return d;
-         double u = std::min(d, std::pow(kb * d / kH, 2.0 / 3.0));   // above the root of a convex function: Newton comes down to it
-         for (int i = 0; i < 30; i++)
-         {
-            const double su = std::sqrt(std::max(u, 0.0));
-            const double du = (kH * u * su + kb * (u - d)) / (1.5 * kH * su + kb);
-            u = std::max(0.0, u - du);
-            if (std::fabs(du) <= 1e-14 * d)
-               break;
-         }
-         return u;
-      }
-      double W(double d) const   // integral of x^3 / (h - x)^3 from 0 to d; for a shallow squash its series (the closed form cancels to rounding there)
-      {
-         const double s = d / hL;
-         if (s < 0.01)
-         {
-            const double s4 = s * s * s * s;
-            return hL * s4 * (0.25 + s * (0.6 + s * (1.0 + s * (10.0 / 7.0 + s * (15.0 / 8.0)))));
-         }
-         const double u = hL - d;
-         return 1.5 * hL + 3.0 * hL * std::log(hL / u) + hL * hL * hL / (2.0 * u * u) - 3.0 * hL * hL / u + u;
-      }
-      double V(double d) const
-      {
-         if (kb > 0.0 && d > 0.0)
-         {
-            const double u = Uc(d);
-            return 0.4 * kH * u * u * std::sqrt(u) + 0.5 * kb * (d - u) * (d - u);
-         }
-         return d > 0.0 ? 0.4 * kH * d * d * std::sqrt(d) + (cL > 0.0 ? cL * W(d) : 0.0) : 0.0;
-      }
       // [Contact] the elastic seam (multi-contact piece 1): the contact's stored energy at a place of the ball, V of its depth. The energy books read it here.
       // termSum ([Contact] term_energy): a contact made of terms reads the potential its force conserves, sum_t s_t V(max(d_t, 0)) over its zeroed terms (Elastic sums
       // s_t Chord(a0_t, a1_t) of the same V); a one-term contact (nt = 0) is V of its depth as before
@@ -1224,320 +1295,1384 @@ namespace GroupStep
          bool avg = false;         // push_average: in scope (one ball, a static surface, no terms): gd is Gonzalez on gb, Newton's slope the averaged form
          double gb[3] = { 0.0, 0.0, 0.0 };   // push_average: the path-average push direction g_bar on the ball's centre (gm when S = 0)
          double S = 0.0, Fm = 0.0, F1 = 0.0;  // push_average: Simpson's sum F0 + 4 Fm + F1 and the mid and end elastic forces, N
+         Pt pm;                    // push_average: the probed mid depth's point (its u and s: Fm and Newton's K(dm), one root; piece 1d)
+         Path P;                   // the step's depth path d0 -> d1 (contactlaw.h: each end's one square root; the caller's damping and patch terms read it)
       };
       // the elastic force of one contact over the move h0 -> hm -> h1 (depths d0, dm, d1): its mid gradient Gm, its discrete gradient gd over the move (Gonzalez on dq, iM),
       // the force fe along gd and, asked for, its slope kc. Defined after Group (it takes Group's Gonzalez). Scratch: the hinge terms' rows (Group's tgS ...).
       ElasticEnd Elastic(const Hit &h0, const Hit &h1, const Hit &hm, double d0, const double *dq, const double *iM, int na, int nq, double noiseD, const Settings &set, bool trace, bool wantKc,
                          double *gm, double *gd, std::vector<std::array<double, 4>> &tg, std::vector<double> &tk, std::vector<char> &tOn, std::vector<std::array<double, 4>> &tgE,
                          std::vector<std::array<double, 4>> &tgF, std::vector<std::array<double, 4>> &tFv) const;
-      double F(double d) const
+   };
+
+   // local_hit ([Contact] local_hit; HitDesign.md 3, 4): one hit's local problem: a ball (centre X, velocity V, spin W) and its contacts with static flat faces, each face's
+   // plane held from the hit's start (depth dA - n . (X - X0): the frozen frame, exact on a flat face; no engine probe inside the hit), each contact's state its grip stretch
+   // xi, tilt th and twist tw (world vectors, as Item::xi, ra). One local step (Step): the engine's method (implicit midpoint + discrete gradient) solved per contact:
+   // (1) each depth predicted from its last two steps (the first: the closing rate's); (2) with the depths and each element's grip / limit mode held, one linear solve of the
+   // grip rows (SolveR); (3) all depths solved together, Newton on d - a - B N(d) (DepthSolve); (4) the modes judged at the answer (ModesOf): redo (2) at the solved depths
+   // while a mode changed, a solved depth differs from its prediction by more than dTol (0.1 %), the work the limit direction's (and rolling coefficient's) change can still
+   // do over the step is 1 uJ or more (Same), or the step's energy rose more than eLim (1 uJ, Requirements A 8). The law term by term the paper's (runs/2026-12-04-localhit
+   // terms.py with terms2.py's engine damping and values and terms_cur.py's twist limit from the round's depth; C++ form cpp/terms.cpp), each term from the contact's engine
+   // Item: Chord (the elastic chord), KKStep or Hunt-Crossley 1.5 alpha fe, LossStep, RateC (the separation), Kt / Kr / Ktw at the round's end depth, PatchOfForce (aE),
+   // shearTan, mt, mRed, mu, rollingMu, E, tanDelta, twist. The springs' patch rule: a growing patch holds the force (sig = -p vc / dm, p 0.5 shear, 1.5 tilt and twist)
+   struct LhSolve
+   {
+      static constexpr int kC = 6, kE = 3 * kC, kR = 5 * kC, kS = 9 + 7 * kC;   // contacts (a physical size: the ball, the playfield, a few faces), elements, rows, state
+      static constexpr double dTol = 1e-3, eLim = 1e-6;
+      struct Mode { bool grip = true; double u[2] = { 0.0, 0.0 }, cf = 0.0, N = 0.0, r = 0.0; };
+      struct El { int c = 0, kind = 0, de = 0, off = 0, st = 0; double k = 0.0, cc = 0.0, sig = 0.0, al = 1.0, be = 0.0, x0[2] = {}, x1[2] = {}, rate[2] = {}, E[2] = {}, ae = 0.0; };
+      // build 3 (lean): the local problem is plain data filled once at the hit's start: the ball, each contact's held plane and its law (Law: the engine's own terms, a copy
+      // of the values, not of the code), and the per-hit constants of the rows (Begin). Rows: per contact 5 (grip 2, tilt 2, twist 1), row i's Jacobian on (V, W) is
+      // (Jt_i, sc_i Js_i): Jt the tangents (grip; 0 otherwise), Js the grip's T^T [n]x, the tilt's T^T, the twist's n^T; sc_i the grip's lever R - dm / 2 (this round's), else 1
+      int nc = 0;
+      double m = 0.0, I = 0.0, R = 0.0, h = 0.0;
+      double g[3] = {}, X0[3] = {};
+      Law L[kC];
+      double n[kC][3] = {}, dA[kC] = {};
+      bool rollOn[kC] = {};
+      Mode md[kC][3], nm[kC][3];
+      El el[kE];
+      int ne = 0, nr = 0;
+      double T[kC][3][2] = {}, Jt[kR][3] = {}, Js[kR][3] = {}, sc[kR] = {}, Ptt[kR][kR] = {}, Pss[kR][kR] = {}, gt[kR] = {}, Wen[kR][kC] = {}, Wnn[kC][kC] = {}, g3[kC] = {};
+      double q0[6] = {}, Fm[kR][1 + kC] = {}, Wee[kR][kR] = {}, rf[kR] = {};
+      double Ag[kR][kR] = {}, rhs[kR][1 + kC] = {};
+      double acc[6] = {};   // the last Finish's acceleration and spin's (force / mass): the engine's next first guess
+      double Nv[kC] = {};   // the depth solve's N at its answer
+      Law::Pt p0s[kC];      // each contact's step-start depth point (d0s; once per step: contactlaw.h's one square root of a depth)
+      double rise = 0.0;    // the accepted step's energy change (J)
+      long redo = 0;        // rounds redone for an energy rise alone
+      uint64_t tk[4] = {};  // local_hit build 3 (TouchStats lhPh): rdtsc ticks in SolveR, DepthSolve, Finish + ModesOf + Same + the depth checks, Energy; DepthSolve's Newton iterations
+      long dIts = 0;
+      double eS = 0.0;      // build 3: the last accepted step's end energy (the next step's start; eSOk false: read it)
+      bool eSOk = false;
+      double Depth(const int c, const double *X) const { return dA[c] - (n[c][0] * (X[0] - X0[0]) + n[c][1] * (X[1] - X0[1]) + n[c][2] * (X[2] - X0[2])); }
+      // kinetic + height + each pressed contact's squash, grip, tilt and twist springs at its depth (as Group::Energy counts them)
+      double Energy(const double *s) const
       {
-         if (d <= 0.0)
-            return 0.0;
-         if (kb > 0.0)
+         double e = 0.5 * m * (s[3] * s[3] + s[4] * s[4] + s[5] * s[5]) + 0.5 * I * (s[6] * s[6] + s[7] * s[7] + s[8] * s[8]) - m * (g[0] * s[0] + g[1] * s[1] + g[2] * s[2]);
+         for (int c = 0; c < nc; c++)
          {
-            const double u = Uc(d);
-            return kH * u * std::sqrt(u);
+            const double d = Depth(c, s);
+            if (d <= 0.0)
+               continue;
+            const double *x = s + 9 + 7 * c;
+            e += L[c].StoredP(L[c].At(d), x[0] * x[0] + x[1] * x[1] + x[2] * x[2], x[3] * x[3] + x[4] * x[4] + x[5] * x[5], x[6] * x[6]);   // (the law's StoredP from the point: no root but its own, piece 1d)
          }
-         double f = kH * d * std::sqrt(d);
-         if (cL > 0.0)
-         {
-            const double x = d / (hL - d);
-            f += cL * x * x * x;
-         }
-         return f;
+         return e;
       }
-      double K(double d) const
+      // the normal law over the step d0 -> d1 (Eval with damping_integral): fe the elastic chord, N = max(0, fe + cD dd / h), dN = dN/dd1 (the depth solve's slope):
+      // Law::NormalP on the path from the step's start point p0s[c] (d0) to d1
+      void Normal(const int c, const double d1, double &fe, double &N, double &dN) const
       {
-         if (d <= 0.0)
-            return 0.0;
-         if (kb > 0.0)
-         {
-            const double kc = 1.5 * kH * std::sqrt(Uc(d));
-            return kc * kb / (kc + kb);
-         }
-         double k = 1.5 * kH * std::sqrt(d);
-         if (cL > 0.0)
-         {
-            const double u = hL - d, x = d / u;
-            k += cL * 3.0 * x * x * (1.0 / u + d / (u * u));
-         }
-         return k;
+         const Law &l = L[c];
+         l.NormalP(l.PathOf(p0s[c], l.At(d1)), h, fe, N, dN);
       }
-      // (V(d1) - V(d0)) / (d1 - d0), without the cancellation of the Hertz part; the midpoint force when the change is mostly rounding
-      double Chord(double d0, double d1) const
+      // the law's own separation (HitCostDesign 2): open, or its push F(d) + c(d) d_dot at 0 or less while it opens
+      bool Opening(const int c, const double *s) const
       {
-         if (d0 <= 0.0 && d1 <= 0.0)
-            return 0.0;
-         if (std::fabs(d1 - d0) < 1e-13)
-            return F(0.5 * (d0 + d1));
-         if (kb > 0.0)
+         const double d = Depth(c, s);
+         if (d <= 0.0)
+            return true;
+         const double vc = -(n[c][0] * s[3] + n[c][1] * s[4] + n[c][2] * s[5]);
+         const Law::Pt p = L[c].At(d);   // (F and the damping rate from the one point: piece 1d)
+         return vc < 0.0 && L[c].FP(p) + L[c].RateCP(p) * vc <= 0.0;
+      }
+      static void Basis(const double *nn, double Tb[3][2])   // two tangents of the plane (cs_bb.tbasis)
+      {
+         double a[3] = { 1.0, 0.0, 0.0 };
+         if (!(std::fabs(nn[0]) < 0.9))
          {
-            if (d0 > 0.0 && d1 > 0.0 && std::fabs(d1 - d0) < 0.01 * std::max(d0, d1))   // a short move: the integral by quadrature, no cancellation (as the layer's, below)
+            a[0] = 0.0;
+            a[1] = 1.0;
+         }
+         const double an = a[0] * nn[0] + a[1] * nn[1] + a[2] * nn[2];
+         double t1[3], l = 0.0;
+         for (int k = 0; k < 3; k++)
+         {
+            t1[k] = a[k] - an * nn[k];
+            l += t1[k] * t1[k];
+         }
+         l = std::sqrt(l);
+         for (int k = 0; k < 3; k++)
+            t1[k] /= l;
+         const double t2[3] = { nn[1] * t1[2] - nn[2] * t1[1], nn[2] * t1[0] - nn[0] * t1[2], nn[0] * t1[1] - nn[1] * t1[0] };
+         for (int k = 0; k < 3; k++)
+         {
+            Tb[k][0] = t1[k];
+            Tb[k][1] = t2[k];
+         }
+      }
+      // build 3: the hit's constants, once at its start (the planes are held): each contact's tangents, each row's Jt and Js, their products Ptt = Jt Jt^T / m and
+      // Pss = Js Js^T / I (Wee = Ptt + sc_i sc_j Pss), the rows' pull on the depths Wen = Jt . (-n) / m (no spin part: a plane's push goes through the centre),
+      // the depths' own Wnn = n . n / m, gravity's share gt = Jt . g and g3 = -n . g
+      void Begin()
+      {
+         nr = 5 * nc;
+         eSOk = false;
+         for (int c = 0; c < nc; c++)
+         {
+            const double *nn = n[c];
+            Basis(nn, T[c]);
+            const double Nx[3][3] = { { 0.0, -nn[2], nn[1] }, { nn[2], 0.0, -nn[0] }, { -nn[1], nn[0], 0.0 } };
+            for (int r = 0; r < 2; r++)
+               for (int k = 0; k < 3; k++)
+               {
+                  double mm = 0.0;
+                  for (int j = 0; j < 3; j++)
+                     mm += T[c][j][r] * Nx[j][k];
+                  Jt[5 * c + r][k] = T[c][k][r];
+                  Js[5 * c + r][k] = mm;
+                  Jt[5 * c + 2 + r][k] = 0.0;
+                  Js[5 * c + 2 + r][k] = T[c][k][r];
+               }
+            for (int k = 0; k < 3; k++)
             {
-               const double dm = 0.5 * (d0 + d1), g = 0.3872983346207417 * (d1 - d0);
-               return (5.0 * F(dm - g) + 8.0 * F(dm) + 5.0 * F(dm + g)) / 18.0;
+               Jt[5 * c + 4][k] = 0.0;
+               Js[5 * c + 4][k] = nn[k];
             }
-            return (V(d1) - V(d0)) / (d1 - d0);
+            g3[c] = -(nn[0] * g[0] + nn[1] * g[1] + nn[2] * g[2]);
          }
-         double hz;
-         if (d0 > 0.0 && d1 > 0.0)
+         for (int i = 0; i < nr; i++)
          {
-            const double s0 = std::sqrt(d0), s1 = std::sqrt(d1), s0q = d0, s1q = d1;
-            hz = 0.4 * kH * (s1q * s1q + s1q * s1 * s0 + s1q * s0q + s1 * s0q * s0 + s0q * s0q) / (s1 + s0);
-         }
-         else
-         {
-            const double a = std::max(d0, 0.0), b = std::max(d1, 0.0);
-            hz = 0.4 * kH * (b * b * std::sqrt(b) - a * a * std::sqrt(a)) / (d1 - d0);
-         }
-         double lw = 0.0;
-         if (cL > 0.0)
-         {
-            if (d0 > 0.0 && d1 > 0.0 && std::fabs(d1 - d0) < 0.01 * (hL - std::max(d0, d1)))
+            sc[i] = 1.0;
+            for (int j = 0; j < nr; j++)
             {
-               const double dm = 0.5 * (d0 + d1), g = 0.3872983346207417 * (d1 - d0);
-               const double q0 = (dm - g) / (hL - dm + g), q1 = dm / (hL - dm), q2 = (dm + g) / (hL - dm - g);
-               lw = cL * (5.0 * q0 * q0 * q0 + 8.0 * q1 * q1 * q1 + 5.0 * q2 * q2 * q2) / 18.0;
+               Ptt[i][j] = (Jt[i][0] * Jt[j][0] + Jt[i][1] * Jt[j][1] + Jt[i][2] * Jt[j][2]) / m;
+               Pss[i][j] = (Js[i][0] * Js[j][0] + Js[i][1] * Js[j][1] + Js[i][2] * Js[j][2]) / I;
+            }
+            for (int c = 0; c < nc; c++)
+               Wen[i][c] = -(Jt[i][0] * n[c][0] + Jt[i][1] * n[c][1] + Jt[i][2] * n[c][2]) / m;
+            gt[i] = Jt[i][0] * g[0] + Jt[i][1] * g[1] + Jt[i][2] * g[2];
+         }
+         for (int c = 0; c < nc; c++)
+            for (int d = 0; d < nc; d++)
+               Wnn[c][d] = (n[c][0] * n[d][0] + n[c][1] * n[d][1] + n[c][2] * n[d][2]) / m;
+      }
+      // an element's limit coefficient (per unit N), the law's (contactlaw.h): shear mu; twist 3 pi/16 mu aE (aE: this round's, terms_cur.py); rolling muRr(N, aE) R
+      // between rolling_resistance and its cap (Eval roll_model 1, rolling_patch)
+      double Coef(const El &e, const double N) const
+      {
+         const Law &l = L[e.c];
+         if (e.kind == 0)
+            return l.ShearLimC();
+         if (e.kind == 2)
+            return l.TwistLimC(e.ae);
+         return l.RollLimC(N, e.ae, R);
+      }
+      bool Gauss(const int nn, const int mc)   // Ag x = rhs (nn rows, mc columns), partial pivoting; false: singular
+      {
+         for (int k = 0; k < nn; k++)
+         {
+            int p = k;
+            for (int i = k + 1; i < nn; i++)
+               if (std::fabs(Ag[i][k]) > std::fabs(Ag[p][k]))
+                  p = i;
+            if (!(std::fabs(Ag[p][k]) > 0.0))
+               return false;
+            if (p != k)
+            {
+               for (int j = 0; j < nn; j++)
+                  std::swap(Ag[k][j], Ag[p][j]);
+               for (int j = 0; j < mc; j++)
+                  std::swap(rhs[k][j], rhs[p][j]);
+            }
+            for (int i = k + 1; i < nn; i++)
+            {
+               const double f = Ag[i][k] / Ag[k][k];
+               if (f == 0.0)
+                  continue;
+               for (int j = k; j < nn; j++)
+                  Ag[i][j] -= f * Ag[k][j];
+               for (int j = 0; j < mc; j++)
+                  rhs[i][j] -= f * rhs[k][j];
+            }
+         }
+         for (int k = nn - 1; k >= 0; k--)
+            for (int j = 0; j < mc; j++)
+            {
+               double v = rhs[k][j];
+               for (int i = k + 1; i < nn; i++)
+                  v -= Ag[k][i] * rhs[i][j];
+               rhs[k][j] = v / Ag[k][k];
+            }
+         return true;
+      }
+      // (2): the elements at the held depths dst (from d0s), modes md: the grip rows solved for their force as a constant plus a column per contact's N (Fm); the depths'
+      // linear part av + Bm N. False: the grip rows singular
+      bool SolveR(const double *s, const double *dst, const double *d0s, double *av, double (*Bm)[kC])
+      {
+         for (int k = 0; k < 6; k++)
+            q0[k] = s[3 + k];
+         ne = 0;
+         for (int c = 0; c < nc; c++)
+         {
+            const Law &l = L[c];
+            const double d0 = d0s[c], ds = dst[c], dm = std::max(0.5 * (d0 + ds), 0.0);
+            sc[5 * c] = sc[5 * c + 1] = R - dm / 2.0;
+            const Law::Pt p1 = l.At(ds);   // the round's one square root of the depth (and its root): the chord, the patch and the springs
+            const double fe = l.ChordP(l.PathOf(p0s[c], p1));
+            double ae = 0.0, dadf = 0.0;
+            l.PatchOfForce(fe, ae, dadf);
+            const double vc = (ds - d0) / h, aS = l.AP(p1);
+            const double *xs = s + 9 + 7 * c;
+            const double (*Tc)[2] = T[c];
+            for (int kd = 0; kd < 3; kd++)
+            {
+               El &e = el[ne++];
+               e.c = c;
+               e.kind = kd;
+               e.ae = ae;
+               e.de = kd == 2 ? 1 : 2;
+               e.off = 5 * c + (kd == 0 ? 0 : kd == 1 ? 2 : 4);
+               double p;
+               if (kd == 0)   // the grip spring: the contact point's slip V + lev n x W
+               {
+                  e.k = l.KtOfA(aS);
+                  e.cc = l.ShearCP(p1);   // (the point's q: no root, piece 1d)
+                  p = 0.5;
+                  for (int r = 0; r < 2; r++)
+                     e.x0[r] = Tc[0][r] * xs[0] + Tc[1][r] * xs[1] + Tc[2][r] * xs[2];
+               }
+               else if (kd == 1)   // the tilt spring: the spin across the normal
+               {
+                  e.k = ae > 0.0 && rollOn[c] ? l.KrOfA(aS) : 0.0;
+                  e.cc = e.k > 0.0 ? l.RollCP(p1, R) : 0.0;
+                  p = 1.5;
+                  for (int r = 0; r < 2; r++)
+                     e.x0[r] = Tc[0][r] * xs[3] + Tc[1][r] * xs[4] + Tc[2][r] * xs[5];
+               }
+               else   // the twist spring: the spin along the normal
+               {
+                  e.k = ae > 0.0 && l.twist ? l.KtwOfA(aS) : 0.0;
+                  e.cc = e.k > 0.0 ? l.TwistCP(p1, R) : 0.0;
+                  p = 1.5;
+                  e.x0[0] = xs[6];
+                  e.x0[1] = 0.0;
+               }
+               e.sig = vc > 0.0 && dm > 0.0 ? -p * vc / dm : 0.0;
+               const double iv = 1.0 / (1.0 - h * e.sig / 2.0);
+               e.al = (1.0 + h * e.sig / 2.0) * iv;
+               e.be = h * iv;
+            }
+         }
+         for (int i = 0; i < nr; i++)
+         {
+            for (int j = 0; j < nr; j++)
+               Wee[i][j] = Ptt[i][j] + sc[i] * sc[j] * Pss[i][j];
+            rf[i] = Jt[i][0] * q0[0] + Jt[i][1] * q0[1] + Jt[i][2] * q0[2] + sc[i] * (Js[i][0] * q0[3] + Js[i][1] * q0[4] + Js[i][2] * q0[5]) + h / 2.0 * gt[i];
+            for (int col = 0; col <= nc; col++)
+               Fm[i][col] = 0.0;
+         }
+         int gi[kR], ng = 0, nsl = 0;
+         double kap[kR], f0[kR];
+         for (int i = 0; i < ne; i++)
+         {
+            El &e = el[i];
+            const Mode &q = md[e.c][e.kind];
+            if (e.k <= 0.0)
+            {
+               e.st = 0;
+               continue;
+            }
+            if (q.grip || e.cc <= 0.0)
+            {
+               e.st = 1;
+               const double kp = e.k * e.be / 2.0 + e.cc;
+               for (int r = 0; r < e.de; r++)
+               {
+                  gi[ng] = e.off + r;
+                  kap[ng] = kp;
+                  f0[ng] = -e.k / 2.0 * (1.0 + e.al) * e.x0[r];
+                  ng++;
+               }
             }
             else
-               lw = cL * ((d1 > 0.0 ? W(d1) : 0.0) - (d0 > 0.0 ? W(d0) : 0.0)) / (d1 - d0);
-         }
-         return hz + lw;
-      }
-      double A(double d) const { return d > 0.0 ? std::sqrt(reff * Uc(d)) : 0.0; }   // contact patch radius
-      double ASlope(double d) const   // da/dd = 1/2 sqrt(reff / Uc) Uc'(d), Uc' = kb / (kc + kb) with the bend in series (kc = 1.5 kH sqrt(Uc)), else 1
-      {
-         if (d <= 0.0)
-            return 0.0;
-         const double u = Uc(d);
-         if (u <= 0.0)
-            return 0.0;
-         return kb > 0.0 ? 0.5 * std::sqrt(reff / u) * kb / (1.5 * kH * std::sqrt(u) + kb) : 0.5 * std::sqrt(reff / u);
-      }
-      double Kt(double d) const
-      {
-         const double k = ktPerA * A(d);
-         return ktb > 0.0 && k > 0.0 ? k * ktb / (k + ktb) : k;
-      }
-      // with the bend across (ktb > 0): the integral of Kt over the depth from 0, for its mean over a step (patch_path; Kt is no power of u then). With x = Kc / kt_b = ktU s / kt_b,
-      // s = sqrt(u), ktU = ktPerA sqrt(reff), dd = (1 + b s) 2 s ds, b = 1.5 kH / kb (0 with no bend): 2 kt_b^3 / ktU^2 (F2(x) + beta F3(x)), beta = b kt_b / ktU,
-      // F2 = x^2/2 - x + ln(1 + x), F3 = x^3/3 - x^2/2 + x - ln(1 + x); below x 0.05 by their series (the closed forms cancel there)
-      double KtIntegral(const double d) const
-      {
-         if (d <= 0.0 || ktPerA <= 0.0)
-            return 0.0;
-         const double ktU = ktPerA * std::sqrt(reff), x = ktU * std::sqrt(Uc(d)) / ktb, beta = (kb > 0.0 ? 1.5 * kH / kb : 0.0) * ktb / ktU;
-         double f2, f3;
-         if (x < 0.05)
-         {
-            f2 = f3 = 0.0;
-            double xp = x * x * x, sg = 1.0;   // F2 = sum (-1)^k x^(k+3) / (k+3), F3 = sum (-1)^k x^(k+4) / (k+4)
-            for (int k = 0; k < 12; k++, sg = -sg)
             {
-               f2 += sg * xp / (k + 3);
-               f3 += sg * xp * x / (k + 4);
-               xp *= x;
+               e.st = 2;
+               nsl++;
+               const double cf = e.kind == 2 ? Coef(e, 0.0) : q.cf;   // (the twist's limit from this round's aE, terms_cur.py; the others held from the last round)
+               for (int r = 0; r < e.de; r++)
+                  Fm[e.off + r][1 + e.c] = cf * q.u[r];
             }
          }
-         else
+         if (ng > 0)
          {
-            const double l = std::log1p(x);
-            f2 = x * x / 2.0 - x + l;
-            f3 = x * x * x / 3.0 - x * x / 2.0 + x - l;
+            for (int i = 0; i < ng; i++)
+            {
+               const double kh = kap[i] * h / 2.0;
+               for (int j = 0; j < ng; j++)
+                  Ag[i][j] = (i == j ? 1.0 : 0.0) + kh * Wee[gi[i]][gi[j]];
+               rhs[i][0] = f0[i] - kap[i] * rf[gi[i]];
+               for (int c = 0; c < nc; c++)
+                  rhs[i][1 + c] = 0.0;
+               for (int col = 0; nsl > 0 && col < 1 + nc; col++)   // (the sliding rows' known forces; none: Fm is 0)
+               {
+                  double v = 0.0;
+                  for (int j = 0; j < nr; j++)
+                     v += Wee[gi[i]][j] * Fm[j][col];
+                  rhs[i][col] -= kh * v;
+               }
+               for (int c = 0; c < nc; c++)
+                  rhs[i][1 + c] += kh * Wen[gi[i]][c];
+            }
+            if (!Gauss(ng, 1 + nc))
+               return false;
+            for (int i = 0; i < ng; i++)
+               for (int col = 0; col < 1 + nc; col++)
+                  Fm[gi[i]][col] = rhs[i][col];
          }
-         return 2.0 * ktb * ktb * ktb / (ktU * ktU) * (f2 + beta * f3);
-      }
-      // the rolling and twist springs of the patch (roll_model 1): tilting (4/3) E* a^3 and torsion (16/3) G* a^3 of a Hertz contact, G* = E* (1 - nu) / 2 with nu 0.3
-      // (E* = 3 kH / (4 sqrt(reff)): the normal law's own contact modulus, a pair's compliances added)
-      double Kr(double d) const { const double a = A(d); return kH / std::sqrt(reff) * a * a * a; }
-      double Ktw(double d) const { const double a = A(d); return 16.0 / 3.0 * 0.35 * 0.75 * kH / std::sqrt(reff) * a * a * a; }
-      double KtSlope(double d) const
-      {
-         if (d <= 0.0)
-            return 0.0;
-         double sl;
-         if (kb > 0.0)
+         for (int c = 0; c < nc; c++)
          {
-            const double u = Uc(d), kc = 1.5 * kH * std::sqrt(u);
-            sl = u > 0.0 ? 0.5 * ktPerA * std::sqrt(reff / u) * kb / (kc + kb) : 0.0;
+            double w0 = 0.0;
+            const double g2 = -(n[c][0] * q0[0] + n[c][1] * q0[1] + n[c][2] * q0[2]);
+            for (int j = 0; j < nr; j++)
+               w0 += Wen[j][c] * Fm[j][0];
+            av[c] = d0s[c] + h / 2.0 * (2.0 * g2 + h * g3[c]) + h * h / 2.0 * w0;
+            for (int d = 0; d < nc; d++)
+            {
+               double w = 0.0;
+               for (int j = 0; j < nr; j++)
+                  w += Wen[j][c] * Fm[j][1 + d];
+               Bm[c][d] = h * h / 2.0 * (w - Wnn[c][d]);
+            }
          }
-         else
-            sl = 0.5 * ktPerA * std::sqrt(reff / d);
-         if (ktb > 0.0)   // the bend across in series: dKt/dKc = (kt_b / (Kc + kt_b))^2
+         return true;
+      }
+      // (3): every depth together, Newton on d - av - Bm N(d) = 0 from dst (each step within one depth scale); Nv at the answer. False: no answer in 40
+      bool DepthSolve(const double *av, double (*Bm)[kC], const double *d0s, const double *dst, double *d)
+      {
+         for (int c = 0; c < nc; c++)
+            d[c] = dst[c];
+         for (int it = 0; it < 40; it++)
          {
-            const double r = ktb / (ktPerA * A(d) + ktb);
-            sl *= r * r;
+            dIts++;
+            double f[kC], dn[kC], mx = 0.0;
+            for (int c = 0; c < nc; c++)
+            {
+               double fe;
+               Normal(c, d[c], fe, Nv[c], dn[c]);
+            }
+            for (int c = 0; c < nc; c++)
+            {
+               f[c] = d[c] - av[c];
+               for (int e = 0; e < nc; e++)
+                  f[c] -= Bm[c][e] * Nv[e];
+               mx = std::max(mx, std::fabs(f[c]));
+            }
+            if (mx < 1e-17)
+               return true;
+            if (nc == 1)   // (one depth: the scalar Newton step, Gauss's own arithmetic)
+            {
+               const double a = 1.0 - Bm[0][0] * dn[0];
+               if (!(std::fabs(a) > 0.0))
+                  return false;
+               const double lim = std::max(std::fabs(d[0]), 1e-9);
+               d[0] += std::min(std::max(-f[0] / a, -lim), lim);
+               continue;
+            }
+            for (int c = 0; c < nc; c++)
+            {
+               for (int e = 0; e < nc; e++)
+                  Ag[c][e] = (c == e ? 1.0 : 0.0) - Bm[c][e] * dn[e];
+               rhs[c][0] = -f[c];
+            }
+            if (!Gauss(nc, 1))
+               return false;
+            for (int c = 0; c < nc; c++)
+            {
+               const double lim = std::max(std::fabs(d[c]), 1e-9);
+               d[c] += std::min(std::max(rhs[c][0], -lim), lim);
+            }
          }
-         return sl;
+         return false;
       }
-      double KKIntegral(const double d) const   // 2/3 sqrt(reff) d^1.5, 0 for no touch
+      // the end state y from the solved N: the forces, the end velocities and spins, the centre by the midpoint rule, each element's end stretch (grip: the patch rule's
+      // trapezoid; limit: the stretch that carries the limit force with its damper; off: none)
+      void Finish(const double *s, double *y)
       {
-         if (d <= 0.0)
-            return 0.0;
-         const double u = Uc(d);
-         return 2.0 / 3.0 * std::sqrt(reff) * u * std::sqrt(u);
-      }
-      // Viscoelastic damping over the step: the law's own integral at a steady rate, as Hunt-Crossley already is (runs/2026-10-31-gate-spinner-disc/patch_gs_rotor.py, without its bend in series). F = gamma a(d) d_dot, so the mean
-      // coefficient over a move is gamma (G(d1) - G(d0)) / (d1 - d0), on the end depths as the spring's chord (never the mid-step positions' depth, which a curved surface puts deeper:
-      // runs/2026-11-08-lead/kk_damping_check.md). jacTerm: its exact slope for the Jacobian (d(c x (d1 - d0)) / d d1 = gamma a(d1) Uc'(d1))
-      double KKRate(const double d) const { return A(d) * (kb > 0.0 ? kb / (kb + 1.5 * kH * std::sqrt(Uc(d))) : 1.0); }   // a(d) Uc'(d) = dG/dd: the coefficient per gamma at depth d, the bend in series taking its share
-      double KKStep(const double d0, const double d1, double &jacTerm) const
-      {
-         jacTerm = gammaKK * (d1 > 0.0 ? KKRate(d1) : 0.0);
-         return gammaKK * MeanOver(d0, d1, [this](const double d) { return KKRate(d); }, [this](const double d) { return KKIntegral(d); });
-      }
-      // [Contact] damping_integral 0: the committed form (the chord for a long move, the coefficient at the mid depth dm for a short one)
-      double KKStepMid(const double d0, const double d1, const double dm, double &jacTerm) const
-      {
-         const double top = std::max(std::fabs(d0), std::fabs(d1));
-         jacTerm = gammaKK * (d1 > 0.0 ? A(d1) * (kb > 0.0 ? kb / (kb + 1.5 * kH * std::sqrt(Uc(d1))) : 1.0) : 0.0);
-         if (std::fabs(d1 - d0) > 1e-3 * top && top > 0.0)
-            return gammaKK * (KKIntegral(d1) - KKIntegral(d0)) / (d1 - d0);
-         double c = gammaKK * A(dm);
-         if (kb > 0.0 && dm > 0.0)
-            c *= kb / (kb + 1.5 * kH * std::sqrt(Uc(dm)));
-         return c;
-      }
-      // [Contact] damping_integral, patch_path: the mean of a depth-dependent coefficient c(d) over a move d0 -> d1 at a steady rate, (W(d1) - W(d0)) / (d1 - d0), W its integral
-      // from 0 (rate: c(d), integral: W(d), both 0 for no touch); a short move (both touching, the change under 1 % of the depth) by 3-point Gauss quadrature (no cancellation).
-      // W rises with d, so the mean is >= 0. The rate may return several coefficients at once (Pows). MeanSlope: the mean's exact change with d1, (c(d1) - mean) / (d1 - d0),
-      // a short move's from the quadrature's own nodes (rateSlope: dc/dd)
-      static bool ShortMove(const double d0, const double d1) { return d0 > 0.0 && d1 > 0.0 && std::fabs(d1 - d0) < 0.01 * std::max(d0, d1); }
-      template <class Rate, class Integral> static auto MeanOver(const double d0, const double d1, const Rate &rate, const Integral &integral) -> decltype(rate(d0))
-      {
-         if (d0 <= 0.0 && d1 <= 0.0)
-            return decltype(rate(d0))();
-         if (ShortMove(d0, d1))
+         double E[kR], q1[6], fs[6] = { m * g[0], m * g[1], m * g[2], 0.0, 0.0, 0.0 };
+         for (int j = 0; j < nr; j++)
          {
-            const double dm = 0.5 * (d0 + d1), g = 0.3872983346207417 * (d1 - d0);
-            return (5.0 * rate(dm - g) + 8.0 * rate(dm) + 5.0 * rate(dm + g)) / 18.0;
+            E[j] = Fm[j][0];
+            for (int c = 0; c < nc; c++)
+               E[j] += Fm[j][1 + c] * Nv[c];
+            const double es = sc[j] * E[j];
+            for (int k = 0; k < 3; k++)
+            {
+               fs[k] += Jt[j][k] * E[j];
+               fs[3 + k] += Js[j][k] * es;
+            }
          }
-         return (integral(d1) - integral(d0)) / (d1 - d0);
-      }
-      template <class Rate, class RateSlope, class T> static T MeanSlope(const double d0, const double d1, const Rate &rate, const RateSlope &rateSlope, const T &mean)
-      {
-         if (d0 <= 0.0 && d1 <= 0.0)
-            return T();
-         if (ShortMove(d0, d1))   // d/dd1 of the nodes dm -+ g: 1/2 -+ 0.3873
+         for (int c = 0; c < nc; c++)
+            for (int k = 0; k < 3; k++)
+               fs[k] += n[c][k] * Nv[c];
+         const double im = 1.0 / m, iI = 1.0 / I;
+         for (int k = 0; k < 6; k++)
          {
-            const double dm = 0.5 * (d0 + d1), g = 0.3872983346207417 * (d1 - d0);
-            return (5.0 * (0.5 - 0.3872983346207417) * rateSlope(dm - g) + 4.0 * rateSlope(dm) + 5.0 * (0.5 + 0.3872983346207417) * rateSlope(dm + g)) / 18.0;
+            acc[k] = fs[k] * (k < 3 ? im : iI);
+            q1[k] = q0[k] + h * acc[k];
          }
-         return (rate(d1) - mean) / (d1 - d0);
+         const double vs[6] = { q0[0] + q1[0], q0[1] + q1[1], q0[2] + q1[2], q0[3] + q1[3], q0[4] + q1[4], q0[5] + q1[5] };
+         for (int k = 0; k < 3; k++)
+         {
+            y[k] = s[k] + h / 2.0 * (s[3 + k] + q1[k]);
+            y[3 + k] = q1[k];
+            y[6 + k] = q1[3 + k];
+         }
+         for (int i = 0; i < ne; i++)
+         {
+            El &e = el[i];
+            for (int r = 0; r < e.de; r++)
+            {
+               const int j = e.off + r;
+               e.rate[r] = (Jt[j][0] * vs[0] + Jt[j][1] * vs[1] + Jt[j][2] * vs[2] + sc[j] * (Js[j][0] * vs[3] + Js[j][1] * vs[4] + Js[j][2] * vs[5])) / 2.0;
+               e.E[r] = E[j];
+               if (e.st == 1)
+                  e.x1[r] = e.al * e.x0[r] + e.be * e.rate[r];
+               else if (e.st == 2)
+               {
+                  const double gm = h * (e.sig - e.k / e.cc) / 2.0;
+                  e.x1[r] = (e.x0[r] * (1.0 + gm) - h * e.E[r] / e.cc) / (1.0 - gm);
+               }
+               else
+                  e.x1[r] = 0.0;
+            }
+            double *xo = y + 9 + 7 * e.c;
+            const double (*Tc)[2] = T[e.c];
+            if (e.kind == 0)
+               for (int k = 0; k < 3; k++)
+                  xo[k] = Tc[k][0] * e.x1[0] + Tc[k][1] * e.x1[1];
+            else if (e.kind == 1)
+               for (int k = 0; k < 3; k++)
+                  xo[3 + k] = Tc[k][0] * e.x1[0] + Tc[k][1] * e.x1[1];
+            else
+               xo[6] = e.x1[0];
+         }
       }
-      // [Contact] patch_path: the patch-sized coefficients go as powers of the contact's compression u = Uc(d) (a = sqrt(reff u)): Kt = ktPerA sqrt(reff) u^0.5, its damper
-      // shearTan sqrt(Kt mt) ~ u^0.25, Ktw and Kr ~ a^3 ~ u^1.5, their dampers ~ u^0.75. Pows holds the four (p05, p025, p15, p075)
-      struct Pows
+      // (4): each element's mode at the answer: its trial force (spring at the mean stretch, damper) past its limit coefficient x N slides along the trial
+      void ModesOf()
       {
-         double p05 = 0.0, p025 = 0.0, p15 = 0.0, p075 = 0.0;
-         friend Pows operator*(const double s, const Pows &a) { Pows r; r.p05 = s * a.p05; r.p025 = s * a.p025; r.p15 = s * a.p15; r.p075 = s * a.p075; return r; }
-         friend Pows operator+(const Pows &a, const Pows &b) { Pows r; r.p05 = a.p05 + b.p05; r.p025 = a.p025 + b.p025; r.p15 = a.p15 + b.p15; r.p075 = a.p075 + b.p075; return r; }
-         friend Pows operator-(const Pows &a, const Pows &b) { Pows r; r.p05 = a.p05 - b.p05; r.p025 = a.p025 - b.p025; r.p15 = a.p15 - b.p15; r.p075 = a.p075 - b.p075; return r; }
-         friend Pows operator/(const Pows &a, const double s) { Pows r; r.p05 = a.p05 / s; r.p025 = a.p025 / s; r.p15 = a.p15 / s; r.p075 = a.p075 / s; return r; }
-      };
-      Pows PowRate(const double d) const   // u^p at depth d (0 for no touch)
+         for (int i = 0; i < ne; i++)
+         {
+            const El &e = el[i];
+            Mode &q = nm[e.c][e.kind];
+            q = Mode();
+            if (e.st == 0)
+               continue;
+            double tr[2] = { 0.0, 0.0 }, nf = 0.0, rr = 0.0;
+            for (int r = 0; r < e.de; r++)
+            {
+               tr[r] = -e.k / 2.0 * (e.x0[r] + e.x1[r]) - e.cc * e.rate[r];
+               nf += tr[r] * tr[r];
+               rr += e.rate[r] * e.rate[r];
+            }
+            nf = std::sqrt(nf);
+            const double cf = Coef(e, Nv[e.c]);
+            if (nf > cf * Nv[e.c] && e.cc > 0.0)
+            {
+               q.grip = false;
+               q.u[0] = tr[0] / nf;
+               q.u[1] = e.de > 1 ? tr[1] / nf : 0.0;
+               q.cf = cf;
+               q.N = Nv[e.c];
+               q.r = std::sqrt(rr);
+            }
+         }
+      }
+      // the modes held (md) against those judged (nm): the same grip / limit flags, and the work the limit direction's turn (and the held coefficient's change; not the
+      // twist's, taken from the round) can still do over the step under 1 uJ (dirtol.py, M85)
+      bool Same() const
       {
-         Pows r;
+         double w = 0.0;
+         for (int c = 0; c < nc; c++)
+            for (int k = 0; k < 3; k++)
+            {
+               const Mode &x = nm[c][k], &y = md[c][k];
+               if (x.grip != y.grip)
+                  return false;
+               if (x.grip)
+                  continue;
+               const double du = std::sqrt((x.u[0] - y.u[0]) * (x.u[0] - y.u[0]) + (x.u[1] - y.u[1]) * (x.u[1] - y.u[1]));
+               w += x.cf * x.N * x.r * 2.0 * std::asin(std::min(du / 2.0, 1.0)) * h + (k == 2 ? 0.0 : std::fabs(x.cf - y.cf) * x.N * x.r * h);
+            }
+         return w < 1e-6;
+      }
+      // one local step of length h from s to y (d0s: its start depths; dprev: the depths a step before, at hPrev; hasPrev false: the first step). Rounds, or -1: no answer.
+      // The energy is read (the 1 uJ rise rule) only for a round that passed every other test (build 3: a round redone anyway needs no energy)
+      int Step(const double *s, double *y, const double *dprev, const double hPrev, const bool hasPrev, double *d0s)
+      {
+         double dst[kC], d[kC], av[kC], Bm[kC][kC];
+         for (int c = 0; c < nc; c++)
+         {
+            d0s[c] = Depth(c, s);
+            p0s[c] = L[c].At(d0s[c]);
+            dst[c] = hasPrev ? d0s[c] + h / hPrev * (d0s[c] - dprev[c]) : d0s[c] - h * (n[c][0] * s[3] + n[c][1] * s[4] + n[c][2] * s[5]);
+         }
+         uint64_t q0t = __rdtsc();
+         const double Ea = eSOk ? eS : Energy(s);   // (the last accepted step's end energy: the same state)
+         uint64_t q1t = __rdtsc();
+         tk[3] += q1t - q0t;
+         for (int rnd = 0; rnd < 40; rnd++)
+         {
+            q0t = __rdtsc();
+            const bool okR = SolveR(s, dst, d0s, av, Bm);
+            q1t = __rdtsc();
+            tk[0] += q1t - q0t;
+            if (!okR || !DepthSolve(av, Bm, d0s, dst, d))
+               return -1;
+            q0t = __rdtsc();
+            tk[1] += q0t - q1t;
+            Finish(s, y);
+            ModesOf();
+            bool ok = Same();
+            for (int c = 0; c < nc; c++)
+            {
+               ok = ok && std::fabs(d[c] - dst[c]) <= dTol * std::max(std::fabs(d[c]), 1e-9);
+               ok = ok && std::fabs(Depth(c, y) - d[c]) <= std::max(1e-9 * std::fabs(d[c]), 1e-15);
+            }
+            q1t = __rdtsc();
+            tk[2] += q1t - q0t;
+            double eY = 0.0;
+            if (ok)
+            {
+               eY = Energy(y);
+               rise = eY - Ea;
+               tk[3] += __rdtsc() - q1t;
+               if (rise > eLim)
+               {
+                  ok = false;
+                  redo++;
+               }
+            }
+            if (ok)
+            {
+               eS = eY;
+               eSOk = true;
+               return rnd + 1;
+            }
+            for (int c = 0; c < nc; c++)
+            {
+               for (int k = 0; k < 3; k++)
+                  md[c][k] = nm[c][k];
+               dst[c] = d[c];
+            }
+         }
+         return -1;
+      }
+      // the accepted step's losses by kind (J), between its states s and y: each contact's normal (N - fe) dd at the true depths, each element's -(E . rate) h less its
+      // spring's change as Energy counts it: together Energy(s) - Energy(y) (the discrete gradient's balance, to rounding)
+      void Losses(const double *s, const double *y, double &lN, double &lSlip, double &lDamp, double &lRoll, double &lTw) const
+      {
+         for (int c = 0; c < nc; c++)
+         {
+            const double d0 = Depth(c, s), d1 = Depth(c, y);
+            const double fe = d0 > 0.0 || d1 > 0.0 ? L[c].Chord(d0, d1) : 0.0;
+            lN += (Nv[c] - fe) * (d1 - d0);
+         }
+         for (int i = 0; i < ne; i++)
+         {
+            const El &e = el[i];
+            double w = 0.0;
+            for (int r = 0; r < e.de; r++)
+               w += e.E[r] * e.rate[r] * h;
+            const double d0 = Depth(e.c, s), d1 = Depth(e.c, y);
+            const double *x0 = s + 9 + 7 * e.c, *x1 = y + 9 + 7 * e.c;
+            const Law &l = L[e.c];
+            double s0, s1;
+            if (e.kind == 0)
+            {
+               s0 = d0 > 0.0 ? 0.5 * l.Kt(d0) * (x0[0] * x0[0] + x0[1] * x0[1] + x0[2] * x0[2]) : 0.0;
+               s1 = d1 > 0.0 ? 0.5 * l.Kt(d1) * (x1[0] * x1[0] + x1[1] * x1[1] + x1[2] * x1[2]) : 0.0;
+               (e.st == 2 ? lSlip : lDamp) += -w - (s1 - s0);
+            }
+            else if (e.kind == 1)
+            {
+               s0 = d0 > 0.0 ? 0.5 * l.Kr(d0) * (x0[3] * x0[3] + x0[4] * x0[4] + x0[5] * x0[5]) : 0.0;
+               s1 = d1 > 0.0 ? 0.5 * l.Kr(d1) * (x1[3] * x1[3] + x1[4] * x1[4] + x1[5] * x1[5]) : 0.0;
+               lRoll += -w - (s1 - s0);
+            }
+            else
+            {
+               s0 = d0 > 0.0 ? 0.5 * l.Ktw(d0) * x0[6] * x0[6] : 0.0;
+               s1 = d1 > 0.0 ? 0.5 * l.Ktw(d1) * x1[6] * x1[6] : 0.0;
+               lTw += -w - (s1 - s0);
+            }
+         }
+      }
+      // local_hit build 4, test tooling (VPX_TEST_IMPULSES; read only): contact c's force and torque about the ball's centre over the accepted step (its rows' E and its push
+      // N as Finish sums them), f[0..2] force, f[3..5] torque
+      void ContactImp(const int c, double *f) const
+      {
+         for (int k = 0; k < 3; k++)
+         {
+            f[k] = n[c][k] * Nv[c];
+            f[3 + k] = 0.0;
+         }
+         for (int i = 0; i < ne; i++)
+         {
+            const El &e = el[i];
+            if (e.c != c)
+               continue;
+            for (int r = 0; r < e.de; r++)
+            {
+               const int j = e.off + r;
+               for (int k = 0; k < 3; k++)
+               {
+                  f[k] += Jt[j][k] * e.E[r];
+                  f[3 + k] += Js[j][k] * sc[j] * e.E[r];
+               }
+            }
+         }
+      }
+   };
+
+   // local_hit build 4 (HitDesign 5): a hit carried across a cycle end. The Group is rebuilt each cycle, so the hit's local problem is kept per ball outside it (Group::LhStore),
+   // keyed by the ball's owner handle (Ball::key) with the cycle it was saved in (Group::LhCycle). The problem: the ball's mass, inertia, radius and gravity, each contact's
+   // surface (Shape::Key), held plane, depth origin, law values and grip / slide modes, the last step's end energy and acceleration. The loop: the state, the depths a step
+   // before, the step and the one before, the hold, the hit's time so far, which contacts were struck and were pressed. The grid is kept: a step that would pass the cycle's end
+   // is taken in the next cycle (lag: from the last grid point to the cycle's end, the time the ball starts that cycle behind). c, v, w: the ball as written then (the carry
+   // holds only if the next cycle starts the ball from it). us, steps: the hit's totals so far (counters)
+   struct LhCarry
+   {
+      const void *ball = nullptr;
+      long cycle = 0;
+      int nc = 0, kind = 0;
+      double m = 0.0, I = 0.0, R = 0.0, g[3] = {}, X0[3] = {};
+      Law L[LhSolve::kC];
+      double n[LhSolve::kC][3] = {}, dA[LhSolve::kC] = {};
+      bool rollOn[LhSolve::kC] = {};
+      LhSolve::Mode md[LhSolve::kC][3];
+      double eS = 0.0, acc[6] = {};
+      bool eSOk = false;
+      const void *key[LhSolve::kC] = {};
+      double s[LhSolve::kS] = {}, dprev[LhSolve::kC] = {};
+      double h = 0.0, hPrev = 0.0, tHold = 0.0, tl = 0.0, lag = 0.0, us = 0.0;
+      long steps = 0;
+      bool hasPrev = false, hitC[LhSolve::kC] = {}, prevOn[LhSolve::kC] = {};
+      V3 c, v, w;
+      // the local problem back into S (Begin rebuilds the hit's constants from the same values: the same numbers)
+      void Into(LhSolve &S) const
+      {
+         S.nc = nc;
+         S.m = m;
+         S.I = I;
+         S.R = R;
+         for (int k = 0; k < 3; k++)
+         {
+            S.g[k] = g[k];
+            S.X0[k] = X0[k];
+         }
+         for (int c2 = 0; c2 < nc; c2++)
+         {
+            S.L[c2] = L[c2];
+            for (int k = 0; k < 3; k++)
+            {
+               S.n[c2][k] = n[c2][k];
+               S.md[c2][k] = md[c2][k];
+            }
+            S.dA[c2] = dA[c2];
+            S.rollOn[c2] = rollOn[c2];
+         }
+         S.Begin();
+         S.eS = eS;
+         S.eSOk = eSOk;
+         for (int k = 0; k < 6; k++)
+            S.acc[k] = acc[k];
+      }
+      void From(const LhSolve &S)
+      {
+         nc = S.nc;
+         m = S.m;
+         I = S.I;
+         R = S.R;
+         for (int k = 0; k < 3; k++)
+         {
+            g[k] = S.g[k];
+            X0[k] = S.X0[k];
+         }
+         for (int c2 = 0; c2 < nc; c2++)
+         {
+            L[c2] = S.L[c2];
+            for (int k = 0; k < 3; k++)
+            {
+               n[c2][k] = S.n[c2][k];
+               md[c2][k] = S.md[c2][k];
+            }
+            dA[c2] = S.dA[c2];
+            rollOn[c2] = S.rollOn[c2];
+         }
+         eS = S.eS;
+         eSOk = S.eSOk;
+         for (int k = 0; k < 6; k++)
+            acc[k] = S.acc[k];
+      }
+   };
+
+   // local_hit build 5 (HitDesign 2-4, scope a; paper runs/2026-12-04-localhit bbt3.py, C++ cpp/lh3.cpp): a ball-ball hit's local problem: two balls of the same mass and
+   // radius, the pair contact and each ball's static flat faces (held planes, as LhSolve). State: centres X (6), velocities V (6), spins W (6), then per contact its grip
+   // stretch, tilt and twist (7, world vectors as Item::xi, ra; the pair's of ball a against ball b). The pair's depth Ra + Rb - |Xa - Xb| and normal n = (Xa - Xb) / |Xa - Xb|
+   // are taken each round at the move's middle (the round's end guess X1), its depth gradient on the two centres (-n, +n) corrected by Gonzalez on the balls' moves in the
+   // mass metric so it carries the depth change exactly (lh3.cpp cgeo). The step per contact as LhSolve (predict each depth, one linear solve of the grip rows, every depth
+   // together, the modes, 1 uJ), its rows on the 12 velocities (lh3.cpp solveR): the pair's grip on a (T, lev T^T [n]x), on b (-T, lev T^T [n]x), lev = R - dm / 2; its tilt
+   // (T^T, -T^T) and twist (n^T, -n^T) on the spins; a plane's on its ball alone. The law's terms are the engine Law's, as LhSolve (Normal, Coef, the springs from A(d))
+   struct LhPair
+   {
+      static constexpr int kC = 6, kE = 3 * kC, kR = 5 * kC, kD = 12, kS = 18 + 7 * kC;   // contacts (the pair and a few faces per ball), elements, rows, unknowns, state
+      static constexpr double dTol = 1e-3, eLim = 1e-6;
+      using Mode = LhSolve::Mode;
+      using El = LhSolve::El;
+      int nc = 0;
+      double m = 0.0, I = 0.0, R = 0.0, h = 0.0, g[3] = {};
+      Law L[kC];
+      int type[kC] = {}, ca[kC] = {};   // 0: a held plane of ball ca; 1: the pair (local ball 0 its a, 1 its b)
+      double n[kC][3] = {}, dA[kC] = {}, X0[kC][3] = {};   // a plane's normal, its depth at the start and its ball's centre then
+      bool rollOn[kC] = {};
+      Mode md[kC][3], nm[kC][3];
+      El el[kE];
+      int ne = 0, nr = 0;
+      double nu[kC][3] = {}, Gn[kC][kD] = {}, Je[kR][kD] = {}, Tb[kC][3][2] = {};   // the round's normal, depth gradient, rows and tangents
+      double minv[kD] = {}, q0[kD] = {}, fx[kD] = {}, Fm[kR][1 + kC] = {}, Wee[kR][kR] = {}, Wen[kR][kC] = {}, Wnn[kC][kC] = {}, rf[kR] = {}, Er[kR] = {};
+      double Ag[kR][kR] = {}, rhs[kR][1 + kC] = {};
+      double acc[kD] = {}, Nv[kC] = {}, rise = 0.0, eS = 0.0;
+      Law::Pt p0s[kC];   // (LhSolve::p0s)
+      long redo = 0, dIts = 0;
+      bool eSOk = false;
+      uint64_t tk[4] = {};
+      double Depth(const int c, const double *X) const
+      {
+         const double *a = X + 3 * ca[c];
+         if (type[c] == 0)
+            return dA[c] - (n[c][0] * (a[0] - X0[c][0]) + n[c][1] * (a[1] - X0[c][1]) + n[c][2] * (a[2] - X0[c][2]));
+         const double dx = X[0] - X[3], dy = X[1] - X[4], dz = X[2] - X[5];
+         return 2.0 * R - std::sqrt(dx * dx + dy * dy + dz * dz);
+      }
+      // the depth's rate at s: a plane's -n . Va; the pair's -n . (Va - Vb)
+      double Rate(const int c, const double *s) const
+      {
+         if (type[c] == 0)
+         {
+            const double *v = s + 6 + 3 * ca[c];
+            return -(n[c][0] * v[0] + n[c][1] * v[1] + n[c][2] * v[2]);
+         }
+         const double dx[3] = { s[0] - s[3], s[1] - s[4], s[2] - s[5] }, l = std::sqrt(dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2]);
+         return l > 0.0 ? -(dx[0] * (s[6] - s[9]) + dx[1] * (s[7] - s[10]) + dx[2] * (s[8] - s[11])) / l : 0.0;
+      }
+      double Energy(const double *s) const
+      {
+         double e = 0.0;
+         for (int i = 0; i < 2; i++)
+         {
+            const double *x = s + 3 * i, *v = s + 6 + 3 * i, *w = s + 12 + 3 * i;
+            e += 0.5 * m * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) + 0.5 * I * (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]) - m * (g[0] * x[0] + g[1] * x[1] + g[2] * x[2]);
+         }
+         for (int c = 0; c < nc; c++)
+         {
+            const double d = Depth(c, s);
+            if (d <= 0.0)
+               continue;
+            const double *x = s + 18 + 7 * c;
+            e += L[c].StoredP(L[c].At(d), x[0] * x[0] + x[1] * x[1] + x[2] * x[2], x[3] * x[3] + x[4] * x[4] + x[5] * x[5], x[6] * x[6]);   // (the law's StoredP from the point: no root but its own, piece 1d)
+         }
+         return e;
+      }
+      void Normal(const int c, const double d1, double &fe, double &N, double &dN) const   // (LhSolve::Normal)
+      {
+         const Law &l = L[c];
+         l.NormalP(l.PathOf(p0s[c], l.At(d1)), h, fe, N, dN);
+      }
+      bool Opening(const int c, const double *s) const   // (LhSolve::Opening: open, or its push at 0 or less while it opens)
+      {
+         const double d = Depth(c, s);
          if (d <= 0.0)
-            return r;
-         const double u = Uc(d), s = std::sqrt(u), q = std::sqrt(s);
-         r.p05 = s;
-         r.p025 = q;
-         r.p15 = u * s;
-         r.p075 = s * q;
-         return r;
+            return true;
+         const double vc = Rate(c, s);
+         const Law::Pt p = L[c].At(d);   // (F and the damping rate from the one point: piece 1d)
+         return vc < 0.0 && L[c].FP(p) + L[c].RateCP(p) * vc <= 0.0;
       }
-      Pows PowIntegral(const double d) const   // integral of u^p over the depth from 0: dd = (1 + b sqrt(u)) du, b = 1.5 kH / kb (0 with no bend), so u^(p+1)/(p+1) + b u^(p+1.5)/(p+1.5)
+      double Coef(const El &e, const double N) const   // (LhSolve::Coef)
       {
-         Pows r;
-         if (d <= 0.0)
-            return r;
-         const double u = Uc(d), s = std::sqrt(u), q = std::sqrt(s), b = kb > 0.0 ? 1.5 * kH / kb : 0.0;
-         r.p05 = u * s / 1.5 + b * u * u / 2.0;
-         r.p025 = u * q / 1.25 + b * u * s * q / 1.75;
-         r.p15 = u * u * s / 2.5 + b * u * u * u / 3.0;
-         r.p075 = u * s * q / 1.75 + b * u * u * q / 2.25;
-         return r;
+         const Law &l = L[e.c];
+         if (e.kind == 0)
+            return l.ShearLimC();
+         if (e.kind == 2)
+            return l.TwistLimC(e.ae);
+         return l.RollLimC(N, e.ae, R);
       }
-      Pows PowSlope(const double d) const   // d(u^p)/dd = p u^(p-1) Uc'(d) (a short move only: d > 0)
+      bool Gauss(const int nn, const int mc)   // (LhSolve::Gauss)
       {
-         Pows r;
-         if (d <= 0.0)
-            return r;
-         const double u = Uc(d), s = std::sqrt(u), q = std::sqrt(s), us = kb > 0.0 ? kb / (kb + 1.5 * kH * s) : 1.0;
-         if (u <= 0.0)
-            return r;
-         r.p05 = 0.5 / s * us;
-         r.p025 = 0.25 / (s * q) * us;
-         r.p15 = 1.5 * s * us;
-         r.p075 = 0.75 / q * us;
-         return r;
+         for (int k = 0; k < nn; k++)
+         {
+            int p = k;
+            for (int i = k + 1; i < nn; i++)
+               if (std::fabs(Ag[i][k]) > std::fabs(Ag[p][k]))
+                  p = i;
+            if (!(std::fabs(Ag[p][k]) > 0.0))
+               return false;
+            if (p != k)
+            {
+               for (int j = 0; j < nn; j++)
+                  std::swap(Ag[k][j], Ag[p][j]);
+               for (int j = 0; j < mc; j++)
+                  std::swap(rhs[k][j], rhs[p][j]);
+            }
+            for (int i = k + 1; i < nn; i++)
+            {
+               const double f = Ag[i][k] / Ag[k][k];
+               if (f == 0.0)
+                  continue;
+               for (int j = k; j < nn; j++)
+                  Ag[i][j] -= f * Ag[k][j];
+               for (int j = 0; j < mc; j++)
+                  rhs[i][j] -= f * rhs[k][j];
+            }
+         }
+         for (int k = nn - 1; k >= 0; k--)
+            for (int j = 0; j < mc; j++)
+            {
+               double v = rhs[k][j];
+               for (int i = k + 1; i < nn; i++)
+                  v -= Ag[k][i] * rhs[i][j];
+               rhs[k][j] = v / Ag[k][k];
+            }
+         return true;
       }
-      // the means of u^p over the step's depth path d0 -> d1 and their slopes in d1 (patch_path)
-      void PatchMeans(const double d0, const double d1, Pows &mean, Pows &slope) const
+      void Begin()
       {
-         mean = MeanOver(d0, d1, [this](const double d) { return PowRate(d); }, [this](const double d) { return PowIntegral(d); });
-         slope = MeanSlope(d0, d1, [this](const double d) { return PowRate(d); }, [this](const double d) { return PowSlope(d); }, mean);
+         nr = 5 * nc;
+         eSOk = false;
+         for (int i = 0; i < 2; i++)
+            for (int k = 0; k < 3; k++)
+            {
+               minv[6 * i + k] = 1.0 / m;
+               minv[6 * i + 3 + k] = 1.0 / I;
+               fx[6 * i + k] = m * g[k];
+               fx[6 * i + 3 + k] = 0.0;
+            }
       }
-      double UcSlope(const double d) const { return d > 0.0 && kb > 0.0 ? kb / (kb + 1.5 * kH * std::sqrt(Uc(d))) : 1.0; }   // dUc/dd: the contact's share of a depth change
-      // the loss tangent's dashpot on the contact's own compression u = Uc(d): c(u) = tanDelta sqrt(1.5 kH m) u^(1/4) (= tanDelta sqrt(1.5 F m / u), Hertz), per unit of d c(Uc) Uc';
-      // W = 0.8 tanDelta sqrt(1.5 kH m) Uc^(5/4). LossStep: the mean over a move, jacTerm its slope c(Uc(d1)) Uc'(d1)
-      double LossRate(const double d) const { return d > 0.0 ? tanDelta * std::sqrt(1.5 * kH * mRed) * std::sqrt(std::sqrt(Uc(d))) * UcSlope(d) : 0.0; }
-      double LossIntegral(const double d) const { if (d <= 0.0) return 0.0; const double u = Uc(d); return 0.8 * tanDelta * std::sqrt(1.5 * kH * mRed) * u * std::sqrt(std::sqrt(u)); }
-      double LossStep(const double d0, const double d1, double &jacTerm) const
+      // the round's geometry of contact c over the move s -> X1 (lh3.cpp cgeo): its normal at the middle, its depth gradient on the 12 (centre columns only); the pair's
+      // corrected so that it carries d(X1) - d(X0) exactly over the balls' moves (Gonzalez, mass metric)
+      void Geo(const int c, const double *s, const double *X1)
       {
-         jacTerm = LossRate(d1);
-         return MeanOver(d0, d1, [this](const double d) { return LossRate(d); }, [this](const double d) { return LossIntegral(d); });
-      }
-      // Hunt-Crossley 1.5 alpha F on the contact's own compression through a bend in series: W = 1.5 alpha 0.4 kH Uc^2.5 (the contact's stored energy, not the bend's), per unit of d
-      // 1.5 alpha F_c(Uc) Uc'. (Without a bend the caller keeps today's chord 1.5 alpha fe, the same law.) HCBendStep: the mean over a move, jacTerm its slope
-      double HCBendRate(const double d) const { if (d <= 0.0) return 0.0; const double u = Uc(d); return 1.5 * alpha * kH * u * std::sqrt(u) * UcSlope(d); }
-      double HCBendIntegral(const double d) const { if (d <= 0.0) return 0.0; const double u = Uc(d); return 1.5 * alpha * 0.4 * kH * u * u * std::sqrt(u); }
-      double HCBendStep(const double d0, const double d1, double &jacTerm) const
-      {
-         jacTerm = HCBendRate(d1);
-         return MeanOver(d0, d1, [this](const double d) { return HCBendRate(d); }, [this](const double d) { return HCBendIntegral(d); });
-      }
-      // [Contact] damping_integral: the patch of the depth dE whose elastic force is f, F(dE) = f (the law's own inverse), a = A(dE), and its slope da/df = A'(dE) / K(dE).
-      // Hertz with or without a bend: Uc = (f / kH)^(2/3), a = sqrt(reff Uc), da/df = a / (3 f). With the layer (cL > 0): dE by Newton on the convex F from the Hertz depth above it
-      void PatchOfForce(const double f, double &a, double &dadf) const
-      {
-         a = dadf = 0.0;
-         if (f <= 0.0)
+         for (int k = 0; k < kD; k++)
+            Gn[c][k] = 0.0;
+         if (type[c] == 0)
+         {
+            for (int k = 0; k < 3; k++)
+            {
+               nu[c][k] = n[c][k];
+               Gn[c][6 * ca[c] + k] = -n[c][k];
+            }
             return;
-         if (cL <= 0.0 || kb > 0.0)   // (the bend's law has no layer: F = kH Uc^1.5)
+         }
+         double dm[3], Da[3], Db[3];
+         for (int k = 0; k < 3; k++)
          {
-            a = std::sqrt(reff) * std::cbrt(f / kH);
-            dadf = a / (3.0 * f);
+            dm[k] = 0.5 * (s[k] + X1[k]) - 0.5 * (s[3 + k] + X1[3 + k]);
+            Da[k] = X1[k] - s[k];
+            Db[k] = X1[3 + k] - s[3 + k];
+         }
+         const double l = std::sqrt(dm[0] * dm[0] + dm[1] * dm[1] + dm[2] * dm[2]);
+         double den = 0.0, gmD = 0.0;
+         for (int k = 0; k < 3; k++)
+         {
+            nu[c][k] = dm[k] / l;
+            Gn[c][k] = -nu[c][k];
+            Gn[c][6 + k] = nu[c][k];
+            den += Da[k] * Da[k] + Db[k] * Db[k];
+            gmD += -nu[c][k] * Da[k] + nu[c][k] * Db[k];
+         }
+         den /= m;
+         if (den < 1e-300)
             return;
-         }
-         double d = std::min(std::pow(f / kH, 2.0 / 3.0), hL * (1.0 - 1e-9));
-         for (int i = 0; i < 60; i++)
+         const double kk = (Depth(c, X1) - Depth(c, s) - gmD) / den;
+         for (int k = 0; k < 3; k++)
          {
-            const double k = K(d);
-            if (k <= 0.0)
-               break;
-            const double dd = (F(d) - f) / k;
-            d = std::max(d - dd, 0.5 * d);
-            if (std::fabs(dd) <= 1e-14 * d)
-               break;
+            Gn[c][k] += kk * Da[k] / m;
+            Gn[c][6 + k] += kk * Db[k] / m;
          }
-         a = A(d);
-         const double k = K(d);
-         dadf = k > 0.0 ? ASlope(d) / k : 0.0;
       }
-      // the normal damping coefficient over a step, mid-step depth d and mean spring force fMean: force = c x compression rate. Hunt-Crossley's 1.5 alpha F is taken over the step, so its loss is
-      // 1.5 alpha x the change in stored energy x the rate, the law's own integral at a steady rate; at the mid-step force alone the loss falls short of it by (omega h)^2 and the rebound comes out high
-      double DampC(const double d, const double fMean) const
+      // (2) as LhSolve::SolveR, the rows built from the round's geometry (lh3.cpp solveR)
+      bool SolveR(const double *s, const double *dst, const double *d0s, double *av, double (*Bm)[kC])
       {
-         double c = gammaKK > 0.0 ? (d > 0.0 ? gammaKK * A(d) : 0.0) : 1.5 * alpha * fMean;
-         if (kb > 0.0 && d > 0.0)   // the contact takes its share of the approach rate
-            c *= kb / (kb + 1.5 * kH * std::sqrt(Uc(d)));
-         if (d > 0.0 && normalLoss && tanDelta > 0.0)
-            c += tanDelta * std::sqrt(1.5 * F(d) * mRed / d);
-         return c;
+         for (int i = 0; i < 2; i++)
+            for (int k = 0; k < 3; k++)
+            {
+               q0[6 * i + k] = s[6 + 3 * i + k];
+               q0[6 * i + 3 + k] = s[12 + 3 * i + k];
+            }
+         ne = 0;
+         for (int j = 0; j < nr; j++)
+            for (int k = 0; k < kD; k++)
+               Je[j][k] = 0.0;
+         for (int c = 0; c < nc; c++)
+         {
+            const Law &l = L[c];
+            const double *nn = nu[c];
+            LhSolve::Basis(nn, Tb[c]);
+            const double d0 = d0s[c], ds = dst[c], dm = std::max(0.5 * (d0 + ds), 0.0), lev = R - dm / 2.0;
+            const double Nx[3][3] = { { 0.0, -nn[2], nn[1] }, { nn[2], 0.0, -nn[0] }, { -nn[1], nn[0], 0.0 } };
+            const int a = 6 * ca[c], b = type[c] == 1 ? 6 : -1, o = 5 * c;
+            for (int r = 0; r < 2; r++)
+               for (int k = 0; k < 3; k++)
+               {
+                  double mm = 0.0;
+                  for (int j = 0; j < 3; j++)
+                     mm += Tb[c][j][r] * Nx[j][k];
+                  Je[o + r][a + k] = Tb[c][k][r];
+                  Je[o + r][a + 3 + k] = lev * mm;
+                  Je[o + 2 + r][a + 3 + k] = Tb[c][k][r];
+                  if (b >= 0)
+                  {
+                     Je[o + r][b + k] = -Tb[c][k][r];
+                     Je[o + r][b + 3 + k] = lev * mm;
+                     Je[o + 2 + r][b + 3 + k] = -Tb[c][k][r];
+                  }
+               }
+            for (int k = 0; k < 3; k++)
+            {
+               Je[o + 4][a + 3 + k] = nn[k];
+               if (b >= 0)
+                  Je[o + 4][b + 3 + k] = -nn[k];
+            }
+            const Law::Pt p1 = l.At(ds);   // the round's one square root of the depth (and its root): the chord, the patch and the springs
+            const double fe = l.ChordP(l.PathOf(p0s[c], p1));
+            double ae = 0.0, dadf = 0.0;
+            l.PatchOfForce(fe, ae, dadf);
+            const double vc = (ds - d0) / h, aS = l.AP(p1);
+            const double *xs = s + 18 + 7 * c;
+            const double (*Tc)[2] = Tb[c];
+            for (int kd = 0; kd < 3; kd++)
+            {
+               El &e = el[ne++];
+               e.c = c;
+               e.kind = kd;
+               e.ae = ae;
+               e.de = kd == 2 ? 1 : 2;
+               e.off = o + (kd == 0 ? 0 : kd == 1 ? 2 : 4);
+               double p;
+               if (kd == 0)
+               {
+                  e.k = l.KtOfA(aS);
+                  e.cc = l.ShearCP(p1);   // (the point's q: no root, piece 1d)
+                  p = 0.5;
+                  for (int r = 0; r < 2; r++)
+                     e.x0[r] = Tc[0][r] * xs[0] + Tc[1][r] * xs[1] + Tc[2][r] * xs[2];
+               }
+               else if (kd == 1)
+               {
+                  e.k = ae > 0.0 && rollOn[c] ? l.KrOfA(aS) : 0.0;
+                  e.cc = e.k > 0.0 ? l.RollCP(p1, R) : 0.0;
+                  p = 1.5;
+                  for (int r = 0; r < 2; r++)
+                     e.x0[r] = Tc[0][r] * xs[3] + Tc[1][r] * xs[4] + Tc[2][r] * xs[5];
+               }
+               else
+               {
+                  e.k = ae > 0.0 && l.twist ? l.KtwOfA(aS) : 0.0;
+                  e.cc = e.k > 0.0 ? l.TwistCP(p1, R) : 0.0;
+                  p = 1.5;
+                  e.x0[0] = xs[6];
+                  e.x0[1] = 0.0;
+               }
+               e.sig = vc > 0.0 && dm > 0.0 ? -p * vc / dm : 0.0;
+               const double iv = 1.0 / (1.0 - h * e.sig / 2.0);
+               e.al = (1.0 + h * e.sig / 2.0) * iv;
+               e.be = h * iv;
+            }
+         }
+         for (int i = 0; i < nr; i++)
+         {
+            double mj[kD], a = 0.0, b = 0.0;
+            for (int k = 0; k < kD; k++)
+            {
+               mj[k] = Je[i][k] * minv[k];
+               a += Je[i][k] * q0[k];
+               b += mj[k] * fx[k];
+            }
+            for (int j = i; j < nr; j++)
+            {
+               double v = 0.0;
+               for (int k = 0; k < kD; k++)
+                  v += mj[k] * Je[j][k];
+               Wee[i][j] = Wee[j][i] = v;
+            }
+            for (int c = 0; c < nc; c++)
+            {
+               double v = 0.0;
+               for (int k = 0; k < kD; k++)
+                  v += mj[k] * Gn[c][k];
+               Wen[i][c] = v;
+            }
+            rf[i] = a + h / 2.0 * b;
+            for (int col = 0; col <= nc; col++)
+               Fm[i][col] = 0.0;
+         }
+         for (int c = 0; c < nc; c++)
+            for (int d = 0; d < nc; d++)
+            {
+               double v = 0.0;
+               for (int k = 0; k < kD; k++)
+                  v += Gn[c][k] * minv[k] * Gn[d][k];
+               Wnn[c][d] = v;
+            }
+         int gi[kR], ng = 0, nsl = 0;
+         double kap[kR], f0[kR];
+         for (int i = 0; i < ne; i++)
+         {
+            El &e = el[i];
+            const Mode &q = md[e.c][e.kind];
+            if (e.k <= 0.0)
+            {
+               e.st = 0;
+               continue;
+            }
+            if (q.grip || e.cc <= 0.0)
+            {
+               e.st = 1;
+               const double kp = e.k * e.be / 2.0 + e.cc;
+               for (int r = 0; r < e.de; r++)
+               {
+                  gi[ng] = e.off + r;
+                  kap[ng] = kp;
+                  f0[ng] = -e.k / 2.0 * (1.0 + e.al) * e.x0[r];
+                  ng++;
+               }
+            }
+            else
+            {
+               e.st = 2;
+               nsl++;
+               const double cf = e.kind == 2 ? Coef(e, 0.0) : q.cf;
+               for (int r = 0; r < e.de; r++)
+                  Fm[e.off + r][1 + e.c] = cf * q.u[r];
+            }
+         }
+         if (ng > 0)
+         {
+            for (int i = 0; i < ng; i++)
+            {
+               const double kh = kap[i] * h / 2.0;
+               for (int j = 0; j < ng; j++)
+                  Ag[i][j] = (i == j ? 1.0 : 0.0) + kh * Wee[gi[i]][gi[j]];
+               rhs[i][0] = f0[i] - kap[i] * rf[gi[i]];
+               for (int c = 0; c < nc; c++)
+                  rhs[i][1 + c] = 0.0;
+               for (int col = 0; nsl > 0 && col < 1 + nc; col++)
+               {
+                  double v = 0.0;
+                  for (int j = 0; j < nr; j++)
+                     v += Wee[gi[i]][j] * Fm[j][col];
+                  rhs[i][col] -= kh * v;
+               }
+               for (int c = 0; c < nc; c++)
+                  rhs[i][1 + c] += kh * Wen[gi[i]][c];
+            }
+            if (!Gauss(ng, 1 + nc))
+               return false;
+            for (int i = 0; i < ng; i++)
+               for (int col = 0; col < 1 + nc; col++)
+                  Fm[gi[i]][col] = rhs[i][col];
+         }
+         for (int c = 0; c < nc; c++)
+         {
+            double g2 = 0.0, g3 = 0.0, w0 = 0.0;
+            for (int k = 0; k < kD; k++)
+            {
+               g2 += Gn[c][k] * q0[k];
+               g3 += Gn[c][k] * minv[k] * fx[k];
+            }
+            for (int j = 0; j < nr; j++)
+               w0 += Wen[j][c] * Fm[j][0];
+            av[c] = d0s[c] + h / 2.0 * (2.0 * g2 + h * g3) + h * h / 2.0 * w0;
+            for (int d = 0; d < nc; d++)
+            {
+               double w = 0.0;
+               for (int j = 0; j < nr; j++)
+                  w += Wen[j][c] * Fm[j][1 + d];
+               Bm[c][d] = h * h / 2.0 * (w - Wnn[c][d]);
+            }
+         }
+         return true;
       }
+      bool DepthSolve(const double *av, double (*Bm)[kC], const double *d0s, const double *dst, double *d)   // (LhSolve::DepthSolve)
+      {
+         for (int c = 0; c < nc; c++)
+            d[c] = dst[c];
+         for (int it = 0; it < 40; it++)
+         {
+            dIts++;
+            double f[kC], dn[kC], mx = 0.0;
+            for (int c = 0; c < nc; c++)
+            {
+               double fe;
+               Normal(c, d[c], fe, Nv[c], dn[c]);
+            }
+            for (int c = 0; c < nc; c++)
+            {
+               f[c] = d[c] - av[c];
+               for (int e = 0; e < nc; e++)
+                  f[c] -= Bm[c][e] * Nv[e];
+               mx = std::max(mx, std::fabs(f[c]));
+            }
+            if (mx < 1e-17)
+               return true;
+            for (int c = 0; c < nc; c++)
+            {
+               for (int e = 0; e < nc; e++)
+                  Ag[c][e] = (c == e ? 1.0 : 0.0) - Bm[c][e] * dn[e];
+               rhs[c][0] = -f[c];
+            }
+            if (!Gauss(nc, 1))
+               return false;
+            for (int c = 0; c < nc; c++)
+            {
+               const double lim = std::max(std::fabs(d[c]), 1e-9);
+               d[c] += std::min(std::max(rhs[c][0], -lim), lim);
+            }
+         }
+         return false;
+      }
+      // the end state from the solved N (lh3.cpp finish): the forces on the 12, the velocities and spins, the centres by the midpoint rule, each element's end stretch
+      void Finish(const double *s, double *y)
+      {
+         for (int j = 0; j < nr; j++)
+         {
+            Er[j] = Fm[j][0];
+            for (int c = 0; c < nc; c++)
+               Er[j] += Fm[j][1 + c] * Nv[c];
+         }
+         double q1[kD];
+         for (int k = 0; k < kD; k++)
+         {
+            double f = fx[k];
+            for (int j = 0; j < nr; j++)
+               f += Je[j][k] * Er[j];
+            for (int c = 0; c < nc; c++)
+               f -= Gn[c][k] * Nv[c];
+            acc[k] = f * minv[k];
+            q1[k] = q0[k] + h * acc[k];
+         }
+         for (int i = 0; i < 2; i++)
+            for (int k = 0; k < 3; k++)
+            {
+               y[3 * i + k] = s[3 * i + k] + h / 2.0 * (s[6 + 3 * i + k] + q1[6 * i + k]);
+               y[6 + 3 * i + k] = q1[6 * i + k];
+               y[12 + 3 * i + k] = q1[6 * i + 3 + k];
+            }
+         for (int i = 0; i < ne; i++)
+         {
+            El &e = el[i];
+            for (int r = 0; r < e.de; r++)
+            {
+               const int j = e.off + r;
+               double v = 0.0;
+               for (int k = 0; k < kD; k++)
+                  v += Je[j][k] * (q0[k] + q1[k]);
+               e.rate[r] = v / 2.0;
+               e.E[r] = Er[j];
+               if (e.st == 1)
+                  e.x1[r] = e.al * e.x0[r] + e.be * e.rate[r];
+               else if (e.st == 2)
+               {
+                  const double gm = h * (e.sig - e.k / e.cc) / 2.0;
+                  e.x1[r] = (e.x0[r] * (1.0 + gm) - h * e.E[r] / e.cc) / (1.0 - gm);
+               }
+               else
+                  e.x1[r] = 0.0;
+            }
+            double *xo = y + 18 + 7 * e.c;
+            const double (*Tc)[2] = Tb[e.c];
+            if (e.kind == 0)
+               for (int k = 0; k < 3; k++)
+                  xo[k] = Tc[k][0] * e.x1[0] + Tc[k][1] * e.x1[1];
+            else if (e.kind == 1)
+               for (int k = 0; k < 3; k++)
+                  xo[3 + k] = Tc[k][0] * e.x1[0] + Tc[k][1] * e.x1[1];
+            else
+               xo[6] = e.x1[0];
+         }
+      }
+      void ModesOf()   // (LhSolve::ModesOf)
+      {
+         for (int i = 0; i < ne; i++)
+         {
+            const El &e = el[i];
+            Mode &q = nm[e.c][e.kind];
+            q = Mode();
+            if (e.st == 0)
+               continue;
+            double tr[2] = { 0.0, 0.0 }, nf = 0.0, rr = 0.0;
+            for (int r = 0; r < e.de; r++)
+            {
+               tr[r] = -e.k / 2.0 * (e.x0[r] + e.x1[r]) - e.cc * e.rate[r];
+               nf += tr[r] * tr[r];
+               rr += e.rate[r] * e.rate[r];
+            }
+            nf = std::sqrt(nf);
+            const double cf = Coef(e, Nv[e.c]);
+            if (nf > cf * Nv[e.c] && e.cc > 0.0)
+            {
+               q.grip = false;
+               q.u[0] = tr[0] / nf;
+               q.u[1] = e.de > 1 ? tr[1] / nf : 0.0;
+               q.cf = cf;
+               q.N = Nv[e.c];
+               q.r = std::sqrt(rr);
+            }
+         }
+      }
+      bool Same() const   // (LhSolve::Same)
+      {
+         double w = 0.0;
+         for (int c = 0; c < nc; c++)
+            for (int k = 0; k < 3; k++)
+            {
+               const Mode &x = nm[c][k], &y = md[c][k];
+               if (x.grip != y.grip)
+                  return false;
+               if (x.grip)
+                  continue;
+               const double du = std::sqrt((x.u[0] - y.u[0]) * (x.u[0] - y.u[0]) + (x.u[1] - y.u[1]) * (x.u[1] - y.u[1]));
+               w += x.cf * x.N * x.r * 2.0 * std::asin(std::min(du / 2.0, 1.0)) * h + (k == 2 ? 0.0 : std::fabs(x.cf - y.cf) * x.N * x.r * h);
+            }
+         return w < 1e-6;
+      }
+      // one local step (LhSolve::Step; the first prediction from each depth's rate), the round's geometry from its end guess (the last round's answer; the first: s + h V)
+      int Step(const double *s, double *y, const double *dprev, const double hPrev, const bool hasPrev, double *d0s)
+      {
+         double dst[kC], d[kC], av[kC], Bm[kC][kC], X1[6];
+         for (int c = 0; c < nc; c++)
+         {
+            d0s[c] = Depth(c, s);
+            p0s[c] = L[c].At(d0s[c]);
+            dst[c] = hasPrev ? d0s[c] + h / hPrev * (d0s[c] - dprev[c]) : d0s[c] + h * Rate(c, s);
+         }
+         for (int k = 0; k < 6; k++)
+            X1[k] = s[k] + h * s[6 + k];
+         uint64_t q0t = __rdtsc();
+         const double Ea = eSOk ? eS : Energy(s);
+         uint64_t q1t = __rdtsc();
+         tk[3] += q1t - q0t;
+         for (int rnd = 0; rnd < 40; rnd++)
+         {
+            q0t = __rdtsc();
+            for (int c = 0; c < nc; c++)
+               Geo(c, s, X1);
+            const bool okR = SolveR(s, dst, d0s, av, Bm);
+            q1t = __rdtsc();
+            tk[0] += q1t - q0t;
+            if (!okR || !DepthSolve(av, Bm, d0s, dst, d))
+               return -1;
+            q0t = __rdtsc();
+            tk[1] += q0t - q1t;
+            Finish(s, y);
+            ModesOf();
+            bool ok = Same();
+            for (int c = 0; c < nc; c++)
+            {
+               ok = ok && std::fabs(d[c] - dst[c]) <= dTol * std::max(std::fabs(d[c]), 1e-9);
+               ok = ok && std::fabs(Depth(c, y) - d[c]) <= std::max(1e-9 * std::fabs(d[c]), 1e-15);
+            }
+            q1t = __rdtsc();
+            tk[2] += q1t - q0t;
+            double eY = 0.0;
+            if (ok)
+            {
+               eY = Energy(y);
+               rise = eY - Ea;
+               tk[3] += __rdtsc() - q1t;
+               if (rise > eLim)
+               {
+                  ok = false;
+                  redo++;
+               }
+            }
+            if (ok)
+            {
+               eS = eY;
+               eSOk = true;
+               return rnd + 1;
+            }
+            for (int c = 0; c < nc; c++)
+            {
+               for (int k = 0; k < 3; k++)
+                  md[c][k] = nm[c][k];
+               dst[c] = d[c];
+            }
+            for (int k = 0; k < 6; k++)
+               X1[k] = y[k];
+         }
+         return -1;
+      }
+      void Losses(const double *s, const double *y, double &lN, double &lSlip, double &lDamp, double &lRoll, double &lTw) const   // (LhSolve::Losses)
+      {
+         for (int c = 0; c < nc; c++)
+         {
+            const double d0 = Depth(c, s), d1 = Depth(c, y);
+            const double fe = d0 > 0.0 || d1 > 0.0 ? L[c].Chord(d0, d1) : 0.0;
+            lN += (Nv[c] - fe) * (d1 - d0);
+         }
+         for (int i = 0; i < ne; i++)
+         {
+            const El &e = el[i];
+            double w = 0.0;
+            for (int r = 0; r < e.de; r++)
+               w += e.E[r] * e.rate[r] * h;
+            const double d0 = Depth(e.c, s), d1 = Depth(e.c, y);
+            const double *x0 = s + 18 + 7 * e.c, *x1 = y + 18 + 7 * e.c;
+            const Law &l = L[e.c];
+            double s0, s1;
+            if (e.kind == 0)
+            {
+               s0 = d0 > 0.0 ? 0.5 * l.Kt(d0) * (x0[0] * x0[0] + x0[1] * x0[1] + x0[2] * x0[2]) : 0.0;
+               s1 = d1 > 0.0 ? 0.5 * l.Kt(d1) * (x1[0] * x1[0] + x1[1] * x1[1] + x1[2] * x1[2]) : 0.0;
+               (e.st == 2 ? lSlip : lDamp) += -w - (s1 - s0);
+            }
+            else if (e.kind == 1)
+            {
+               s0 = d0 > 0.0 ? 0.5 * l.Kr(d0) * (x0[3] * x0[3] + x0[4] * x0[4] + x0[5] * x0[5]) : 0.0;
+               s1 = d1 > 0.0 ? 0.5 * l.Kr(d1) * (x1[3] * x1[3] + x1[4] * x1[4] + x1[5] * x1[5]) : 0.0;
+               lRoll += -w - (s1 - s0);
+            }
+            else
+            {
+               s0 = d0 > 0.0 ? 0.5 * l.Ktw(d0) * x0[6] * x0[6] : 0.0;
+               s1 = d1 > 0.0 ? 0.5 * l.Ktw(d1) * x1[6] * x1[6] : 0.0;
+               lTw += -w - (s1 - s0);
+            }
+         }
+      }
+      // test tooling (VPX_TEST_IMPULSES; read only): contact c's force and torque on local ball i over the accepted step
+      void ContactImp(const int c, const int i, double *f) const
+      {
+         for (int k = 0; k < 3; k++)
+         {
+            f[k] = -Gn[c][6 * i + k] * Nv[c];
+            f[3 + k] = 0.0;
+            for (int j = 5 * c; j < 5 * c + 5; j++)
+            {
+               f[k] += Je[j][6 * i + k] * Er[j];
+               f[3 + k] += Je[j][6 * i + 3 + k] * Er[j];
+            }
+         }
+      }
+   };
+
+   // local_hit build 5 (HitDesign 5): a ball-ball hit carried across a cycle end, as LhCarry: kept per ball pair (LhPStore), keyed by both balls' owner handles (key[0] the
+   // local ball 0, the pair's a) with the cycle it was saved in. P: the local problem; sk: each static contact's surface (Shape::Key), nullptr for the pair; c, v, w: both balls
+   // as written then
+   struct LhPairCarry
+   {
+      const void *ball[2] = { nullptr, nullptr };
+      long cycle = 0;
+      int kind = 0;
+      LhPair P;
+      const void *sk[LhPair::kC] = {};
+      double s[LhPair::kS] = {}, dprev[LhPair::kC] = {};
+      double hPrev = 0.0, tHold = 0.0, tl = 0.0, lag = 0.0, us = 0.0;
+      long steps = 0;
+      bool hasPrev = false, hitC[LhPair::kC] = {}, prevOn[LhPair::kC] = {};
+      V3 c[2], v[2], w[2];
    };
 
    // The group step's own values of one use (PartRecords: use work, with its buffers): set while it steps an island, never read by the next use
@@ -1666,6 +2801,162 @@ namespace GroupStep
       };
       uint32_t phaseMs = 0;   // (the owner's game time, for the phase rows)
       long phaseStep = 0;
+      // VPX_EVAL_COST=<csv> (a diagnostic, read once; unset = off: no clock is read, nothing changes, nothing reads it for the physics): per accepted step the wall time of
+      // Eval (before the item loop, each item's body by kind, the parts' own Eval, the rest after the loop), the linear solves, and one dense solve of a touching contact's
+      // bodies (its ball's 6 unknowns + its partner ball's 6 or its part's coordinates) timed K = 25 times on local copies of the step's Jacobian rows. contactsystem.cpp writes the row.
+      struct EvalCost
+      {
+         long evals = 0, nTouch = 0, nTouchJ = 0, nOff = 0, nFar = 0, lin = 0, linSize = 0, linSizeMax = 0, lastTouch = 0, lastOff = 0, lastFar = 0, regions = 0, reads = 0;
+         long probes = 0;   // (geometry reads: Probe calls of the row, a hit event's judging and point-start freeze included)
+         double evalUs = 0, touchUs = 0, touchJUs = 0, offUs = 0, farUs = 0, preUs = 0, partsUs = 0, postUs = 0, linUs = 0, diagUs = 0, smallUs = 0;
+         int smallN = 0;
+         bool smallDone = false, inSmall = false;
+         long curTouch = 0, curOff = 0, curFar = 0;   // (this Eval's counts, kept as last* at its end)
+         void ResetStep() { const double a = ovRegion, b = ovRead; *this = EvalCost(); ovRegion = a; ovRead = b; }
+         double ovRegion = 0.0, ovRead = 0.0;   // (us: an empty timed region (two reads); one clock read; measured once when the file opens)
+      };
+      static bool EvalCostOn()
+      {
+         static const bool on = []() { const char *const e = getenv("VPX_EVAL_COST"); return e != nullptr && *e; }();
+         return on;
+      }
+      static EvalCost &ECost() { static EvalCost c; return c; }
+      static double EcUs(const std::chrono::steady_clock::time_point a, const std::chrono::steady_clock::time_point b) { return std::chrono::duration<double, std::micro>(b - a).count(); }
+      // VPX_EVAL_PROF=<csv> (a diagnostic, read once; unset = off: no clock is read, nothing reads it for the physics): exclusive cycle-counter (rdtsc) time per section
+      // and item kind, summed over the run. A scope (EpScope) pauses its parent; a lap (EpLap) closes the running section and opens the next one in the same scope,
+      // so every cycle between the outer scopes' entry and exit lands in exactly one section. Each boundary's own cost (measured once) is booked by count and taken out
+      // when the file is written. Kinds: 0 group level, 1 static surface, 2 part's surface, 3 ball pair.
+      enum EpSec { epChoose, epCap, epStepPre, epSolveIn, epStepEnd, epStopSearch, epBegin, epAccept, epLinear, epEvalPre, epItemHead, epProbe, epOpen, epSetup, epElastic,
+                   epDamp, epPatch, epPush, epTang, epTangTrace, epRollTwist, epGroupStore, epPatchPost, epMassless, epJac, epEvalPost, epParts, epResid,
+                   epPrRead, epPrNear, epPrFaces, epPrFacePass, epPrEdge, epPrMerge, epPrPatch, epPrTube, epPrHit, epN };   // (epPr*: inside one probe read, brief2; kind + 4 = the mid read)
+      static const char *EpName(const int s)
+      {
+         static const char *const nm[epN] = { "ChooseStep", "capStep(owner)", "Step:pre+attempt-loop", "Solve:own", "Step:end-checks(touch/stop/spring)", "Step:stop-search",
+            "BeginAttempt", "Accept", "SolveLinear", "Eval:pre-loop", "item:head/out-of-reach", "item:ProbeMove(end+mid)", "item:open-test(probed,not touching)",
+            "item:setup(coords)", "item:Elastic(normal law: Hertz,levels,bend,terms)", "item:damping+N", "item:patch-groups(FrictionGroups,B-lin,links,memory)",
+            "item:push F", "item:tangential(Mindlin+Coulomb,F/M)", "item:contact/history trace", "item:rolling+twist", "item:group store", "item:patch post(pmEnd,memory,check,end pieces)",
+            "item:massless cols+clamp trace", "item:Jacobian rows", "Eval:post-loop(massless E,carried)", "Eval:parts' own Eval", "Eval:residual rows+rest",
+            "probe:head(Probe(item) wrapper,ProbeSeg clears,part probe)", "probe:near lookup(FinderInside,FinderTable,NearLists)", "probe:face distance loop(ProbeTriangles)",
+            "probe:one-face/cutB tests+face pass(bar nodes)", "probe:edge pass(edge nodes,adj)", "probe:merge(MergeBars/ShiftedBars: union,levels,peaks)",
+            "probe:patch build(Finish,patches,pieces,geo)", "probe:tube(ProbeSegs,BarsTube)", "probe:tail(HitPatches,peaks copy,ZeroHit)" };
+         return s >= 0 && s < epN ? nm[s] : "?";
+      }
+      struct EvProf
+      {
+         uint64_t cyc[epN][8] = {}, n[epN][8] = {};   // (kind 0-3; + 4: the mid read's probe sections)
+         int stk[32] = {}, ksv[32] = {};
+         int top = -1, kind = 0;
+         uint64_t last = 0, ovh = 0, tsc0 = 0, rawStep = 0;
+         std::chrono::steady_clock::time_point w0;
+         long long steps = 0, evals = 0, evalsJ = 0, itFar = 0, itOff = 0, itTouch = 0, itTouchK[4] = {}, rounds = 0, writes = 0;
+         std::string file;
+      };
+      static bool EvProfOn()
+      {
+         static const bool on = []() { const char *const e = getenv("VPX_EVAL_PROF"); return e != nullptr && *e; }();
+         return on;
+      }
+      static void EpClose(EvProf &p, const uint64_t t)
+      {
+         if (p.top >= 0)
+         {
+            const int s = p.stk[p.top];
+            p.cyc[s][p.kind] += t - p.last;
+            p.n[s][p.kind]++;
+         }
+         p.last = t;
+      }
+      static EvProf &EP()
+      {
+         static EvProf p = []() {
+            EvProf q;
+            q.file = getenv("VPX_EVAL_PROF") ? getenv("VPX_EVAL_PROF") : "";
+            // one boundary's own cost: 200000 laps on a scratch copy (rdtsc + the booking), its mean in cycles
+            EvProf s;
+            s.top = 0;
+            s.stk[0] = 0;
+            s.last = __rdtsc();
+            const uint64_t a = s.last;
+            for (int i = 0; i < 200000; i++)
+            {
+               EpClose(s, __rdtsc());
+               s.stk[s.top] = i & 7;
+            }
+            q.ovh = (s.last - a) / 200000;
+            q.tsc0 = __rdtsc();
+            q.w0 = std::chrono::steady_clock::now();
+            return q;
+         }();
+         static struct EpFlush { ~EpFlush() { EpWrite(); } } flush;   // (the file written once more at the process's end)
+         static_assert(epPrNear == RubberContact::kEpNear && epPrFaces == RubberContact::kEpFaces && epPrFacePass == RubberContact::kEpFacePass && epPrEdge == RubberContact::kEpEdge
+                          && epPrMerge == RubberContact::kEpMerge && epPrPatch == RubberContact::kEpPatch && epPrTube == RubberContact::kEpTube && epPrHit == RubberContact::kEpHit, "EpSec");
+         RubberContact::EpHook().lap = [](const int s) { EpLap(s); };   // (the probe's laps inside rubbercontact / the surface host, only while a probe read's scope is open)
+         g_benchEndHook = []() { EpWrite(); };   // (the bench ends by TerminateProcess: no static destructor runs; brief2 item 3)
+         return p;
+      }
+      struct EpScope
+      {
+         const bool on;
+         int kSaved = 0;
+         explicit EpScope(const int s, const int kind = -1) : on(EvProfOn())
+         {
+            if (!on)
+               return;
+            EvProf &p = EP();
+            EpClose(p, __rdtsc());
+            kSaved = p.kind;
+            p.stk[++p.top] = s;
+            if (kind >= 0)
+               p.kind = kind;
+         }
+         ~EpScope()
+         {
+            if (!on)
+               return;
+            EvProf &p = EP();
+            EpClose(p, __rdtsc());
+            p.top--;
+            p.kind = kSaved;
+         }
+      };
+      static void EpLap(const int s, const int kind = -1)
+      {
+         if (!EvProfOn())
+            return;
+         EvProf &p = EP();
+         EpClose(p, __rdtsc());
+         if (p.top >= 0)
+            p.stk[p.top] = s;
+         if (kind >= 0)
+            p.kind = kind;
+      }
+      static void EpWrite()
+      {
+         EvProf &p = EP();
+         FILE *const f = fopen(p.file.c_str(), "w");
+         if (f == nullptr)
+            return;
+         const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - p.w0).count();
+         const double mhz = us > 0.0 ? (double)(__rdtsc() - p.tsc0) / us : 0.0;   // (cycles per us: the clock rate, from the run's own wall time)
+         fprintf(f, "# VPX_EVAL_PROF clock %.3f MHz (rdtsc over steady_clock, %.3f s); boundary overhead %llu cycles (removed by count)\n", mhz, us * 1e-6, (unsigned long long)p.ovh);
+         fprintf(f, "# steps %lld rounds %lld evals %lld evalsJ %lld items far %lld probed-off %lld touching %lld (static %lld part %lld pair %lld) rawStep_us %.3f\n", p.steps, p.rounds,
+                 p.evals, p.evalsJ, p.itFar, p.itOff, p.itTouch, p.itTouchK[1], p.itTouchK[2], p.itTouchK[3], mhz > 0.0 ? (double)p.rawStep / mhz : 0.0);
+         {
+            const RubberContact::EvalProfHook &hk = RubberContact::EpHook();
+            fprintf(f, "# probe reads end %lld mid %lld (static) / %lld %lld (part); mesh reads %lld: faces visited %lld, one-face/none returns %lld, cutB returns %lld, full law %lld (pressed faces %lld, edge nodes %lld), patches written %lld; tube reads %lld\n",
+                    hk.reads[0], hk.reads[1], hk.reads[2], hk.reads[3], hk.mesh, hk.cand, hk.early, hk.cutB, hk.full, hk.pressed, hk.edgeNodes, hk.patches, hk.tube);
+         }
+         fprintf(f, "sec,name,kind,count,us_raw,us_net\n");
+         for (int s = 0; s < epN; s++)
+            for (int k = 0; k < 8; k++)
+               if (p.n[s][k] > 0)
+               {
+                  const double raw = (double)p.cyc[s][k] / mhz, net = ((double)p.cyc[s][k] - (double)p.n[s][k] * (double)p.ovh) / mhz;
+                  fprintf(f, "%d,%s,%d,%llu,%.3f,%.3f\n", s, EpName(s), k, (unsigned long long)p.n[s][k], raw, net);
+               }
+         fclose(f);
+         p.writes++;
+      }
 
       Settings set;
       Books books;
@@ -1691,6 +2982,7 @@ namespace GroupStep
          aLast.Grow(n);
          alphaLast.Grow(n);
          fNetS.Grow(n);
+         fSlowS.Grow(n);   // (lasting_rule: the steady forces only)
          paF.Grow(n);
          paM.Grow(n);
          evF.Grow(n);
@@ -1829,6 +3121,7 @@ namespace GroupStep
             h0s.Grow(n);
             ie.Grow(n);
             farNow.Grow(n);
+            lastStart.Grow(n);   // (lasting_rule: each item's flag at the step's start)
             prevSlipS.Grow(n);
             prevOnS.Grow(n);
             szRec.Grow(n);
@@ -1892,9 +3185,11 @@ namespace GroupStep
             paJ.Grow(nU * nU);
             paQ.Grow(nCoord);
             paAcc.Grow(nCoord);
+            paAccS.Grow(nCoord);   // (lasting_rule: PartAccelSlow's)
             paF.Grow((size_t)nb);
             paM.Grow((size_t)nb);
             paDone.Grow((size_t)np);
+            paDoneS.Grow((size_t)np);
             for (int p = 0; p < np; p++)
                paSave.Grow(part[p]->StateBytes());
          }
@@ -2042,6 +3337,1839 @@ namespace GroupStep
       bool PatchZeroItem(const Item &it) const { return it.b < 0 && shape[it.s]->patchZero && !it.tZero.empty(); }
       bool islandRing = false;   // (diagnostics: this use is a ring island, else a cord island; set by the caller)
       const Hit *StartHit(const int k) const { return nowStamp == stamp && k >= 0 && k < ni ? &hNow[k] : nullptr; }   // patch_friction (ridge arrival): item k's probe at the positions now (ChooseStep's), null when stale
+      // hit_event (design 3.11 F2): item k's law (taken if it is not touching; with a carried surface's body in the mass it meets) and closing speed along its normal at the
+      // state now (as ChooseStep's one() for the object, e = -1), from hp, its probe at the state now
+      void ItemNow(const int k, const Hit &hp, Item &L, int &nq, double &dDot) const
+      {
+         const Item &it = item[k];
+         const Ball &A = ball[it.a];
+         nq = it.b < 0 ? hp.nc : 0;
+         V3 vs;
+         double invQ = 0.0;
+         for (int j = 0; j < nq; j++)
+         {
+            const Part &pq = *part[shape[it.s]->part];
+            const CoordInfo q = pq.Coord(hp.c[j].coord);
+            const double sl = hp.c[j].slope * hp.grad;
+            vs = vs + hp.c[j].V() * q.rate;
+            invQ += sl * sl * (pq.DofOf(hp.c[j].coord) >= 0 ? q.invM : q.blockedSide == 0 || q.blockedSide * sl > 0.0 ? q.invMFree : 0.0);
+         }
+         L = it;
+         if (!it.touching)
+            TakeLaw(L, hp);   // (Preps)
+         if (invQ > 0.0)
+         {
+            L.mRed = 1.0 / (1.0 / A.m + invQ);
+            L.Prep();   // (the law's constants with this mass; else the item's, Prepped when its law was taken: piece 1d)
+         }
+         const V3 vr = it.b >= 0 ? A.v - ball[it.b].v : A.v - vs;
+         dDot = -vr.Dot(hp.n);
+      }
+      // the Hertz contact time at closing speed v (paper p15c tc_of): 2.87 (m^2 / (reff E*^2 v))^(1/5), reff E*^2 = (0.75 kH)^2; v at least 1 mm/s
+      static double HertzTc(const double kH, const double m, const double v)
+      {
+         const double k = 0.75 * kH;
+         return 2.87 * std::pow(m * m / (k * k * std::max(v, 1e-3)), 0.2);
+      }
+      // hit_event F2 (design 3.11, CHANGED 2026-12-02): a hit's contact time from the full series law, the Hertz contact in series with the surface's bend kb (a wire switch):
+      // tc = sqrt(tcH^2 + (pi sqrt(mRed / kb))^2), within 0.26 % of the law's integrated time (paper 16); kb 0: tcH
+      static double HitTc(const double kH, const double kb, const double m, const double v)
+      {
+         const double tH = HertzTc(kH, m, v);
+         if (kb <= 0.0)
+            return tH;
+         const double tB = 3.14159265358979323846 * std::sqrt(m / kb);
+         return std::sqrt(tH * tH + tB * tB);
+      }
+      // hit_event F2: member k's frozen frame. The Hit probed at the freeze (the start of the point: frozen within a point, re-taken at each point's start), shifted linearly to
+      // the trial: a = ball a's move since the freeze (a pair: less ball b's), dq_j each column's coordinate move in the trial (qT: a point is one accepted step, so the move
+      // since the freeze is the trial's own), pm = sum V_j dq_j the surface point's move.
+      // delta += grad (-n . a + sum slope_j dq_j); a term += -n_t . a + slope_t dq_0; a peak, the single peak, a patch (times its grad) and a piece
+      // += n . (pm - a). n, grad, reff, columns, term normals and ids, patch and piece geometry and ids kept as at the freeze (the same pieces for LinkUnion, patch_friction)
+      void FrozenShift(const int k, const Ball *bs, const double *qT, Hit &h) const
+      {
+         const EvFrozen &fz = evFz[(size_t)k];
+         const Item &it = item[k];
+         h = fz.H;
+         V3 a = bs[it.a].c - fz.cA;
+         if (it.b >= 0)
+            a = a - (bs[it.b].c - fz.cB);
+         const int c0 = h.nc > 0 ? coordOff[shape[it.s]->part] : 0;
+         double dq[7] = {}, sq = 0.0;
+         V3 pm;
+         for (int j = 0; j < h.nc; j++)
+         {
+            const int c = c0 + h.c[j].coord;
+            dq[j] = qT[c];
+            sq += h.c[j].slope * dq[j];
+            pm = pm + h.c[j].V() * dq[j];
+         }
+         h.delta += h.grad * (-h.n.Dot(a) + sq);
+         for (int t = 0; t < h.nt; t++)
+            h.t[t].d += -h.t[t].n.Dot(a) + (h.nc > 0 ? h.t[t].slope * dq[0] : 0.0);
+         const V3 rel = pm - a;
+         for (int j = 0; j < h.np; j++)
+            h.pk[j].d += h.pk[j].n.Dot(rel);
+         if (h.one.s != 0.0)
+            h.one.d += h.one.n.Dot(rel);
+         for (int j = 0; j < h.npat; j++)
+            h.pat[j].d += h.pat[j].grad * h.pat[j].n.Dot(rel);
+         for (int j = 0; j < h.npc; j++)
+            if (h.pd[j].d != -1.0)   // (-1: no data)
+               h.pd[j].d += h.pd[j].n.Dot(rel);
+      }
+      // a contact's start probe: a frozen member's frame as taken at the point's start (the state now), else the probe (BeginAttempt and the parts' rows take it)
+      void ProbeStartOf(const int k, Hit &h) const
+      {
+         if (eventMode && k < (int)evFz.size() && evFz[(size_t)k].on)
+            h = evFz[(size_t)k].H;
+         else
+            Probe(item[k], ball, h);
+      }
+      // hit_event F2: freeze member k at the state now (a point's start), only while it presses (an open contact's probe has no pressed patches or pieces: it is probed live
+      // until it presses). live: item k's probe at the state now (EvJudge's SlowForces, the same positions: one geometry read per contact per point), its step-start entries
+      // left out (as Probe). VPX_HIT_FROZEN_CHECK: the frozen slopes against central differences of the live probe (ball a's centre along x, y, z, each column's coordinate,
+      // +-1e-7), relative to the larger of the slope and 1e-3
+      void Freeze(const int k, const Hit &live)
+      {
+         if ((int)evFz.size() < ni)
+            evFz.resize((size_t)ni);
+         EvFrozen &fz = evFz[(size_t)k];
+         const Item &it = item[k];
+         fz.on = false;
+         fz.H = live;
+         fz.H.ne = 0;
+         if (fz.H.delta <= 0.0)
+            return;
+         fz.on = true;
+         fz.cA = ball[it.a].c;
+         fz.cB = it.b >= 0 ? ball[it.b].c : V3();
+         if (!FrozenCheckOn())
+            return;
+         touchStats.hitFreezeChecks++;
+         const double e = 1e-7;
+         std::vector<Ball> bp, bmn;
+         for (int i = 0; i < nb; i++)
+         {
+            bp.push_back(ball[i]);
+            bmn.push_back(ball[i]);
+         }
+         double worst = 0.0;
+         const auto cmp = [&](const Hit &hp, const Hit &hm, const double an, const int t) {   // t -1: delta, else term t
+            const double dp = t < 0 ? hp.delta : hp.t[t].d, dm = t < 0 ? hm.delta : hm.t[t].d;
+            const double fd = (dp - dm) / (2.0 * e);
+            worst = std::max(worst, std::fabs(fd - an) / std::max(std::fabs(an), 1e-3));
+         };
+         for (int i = 0; i < 3; i++)
+         {
+            V3 u;
+            (i == 0 ? u.x : i == 1 ? u.y : u.z) = e;
+            bp[(size_t)it.a].c = ball[it.a].c + u;
+            bmn[(size_t)it.a].c = ball[it.a].c - u;
+            Hit hp, hm;
+            Probe(it, bp.data(), hp);
+            Probe(it, bmn.data(), hm);
+            bp[(size_t)it.a].c = ball[it.a].c;
+            bmn[(size_t)it.a].c = ball[it.a].c;
+            const double nI = i == 0 ? fz.H.n.x : i == 1 ? fz.H.n.y : fz.H.n.z;
+            if (hp.nt == fz.H.nt && hm.nt == fz.H.nt)
+               for (int t = 0; t < fz.H.nt; t++)
+                  cmp(hp, hm, -(i == 0 ? fz.H.t[t].n.x : i == 1 ? fz.H.t[t].n.y : fz.H.t[t].n.z), t);
+            cmp(hp, hm, -fz.H.grad * nI, -1);
+         }
+         if (fz.H.nc > 0)
+         {
+            const Shape *const sh = shape[it.s];
+            const int c0 = coordOff[sh->part];
+            std::vector<double> qp((size_t)nCoord, 0.0);
+            for (int j = 0; j < fz.H.nc; j++)
+            {
+               Hit hp, hm;
+               const size_t cj = (size_t)(c0 + fz.H.c[j].coord);
+               qp[cj] = e;
+               sh->trial = qp.data() + c0;
+               Probe(it, ball, hp);
+               qp[cj] = -e;
+               Probe(it, ball, hm);
+               sh->trial = nullptr;
+               qp[cj] = 0.0;
+               cmp(hp, hm, fz.H.grad * fz.H.c[j].slope, -1);
+               if (j == 0 && hp.nt == fz.H.nt && hm.nt == fz.H.nt)
+                  for (int t = 0; t < fz.H.nt; t++)
+                     cmp(hp, hm, fz.H.t[t].slope, t);
+            }
+         }
+         evWorstFd = std::max(evWorstFd, worst);
+      }
+      // hit_law_end (HitCostDesign E1): member k (touching; a ball on a surface or part) at the state now, hp its probe there, L its law, dDot its closing speed: opening and
+      // its law's normal force F(d) + c(d) grad dDot at 0 or less (the solve's clamp max(0, fe + fd): the law has let go; from here its force stays 0 to depth 0, T4), it goes
+      // open. What its springs hold is booked as the law's loss (squash: normal loss; shear and rolling springs: slip and rolling loss, the friction limit mu N being 0), and
+      // its zero is raised to its raw depth now (ZeroInside): no force until it is clear, the zero following it out (Accept), then normal again. Energy() drops by exactly the
+      // booked loss (it counts touching items only). True: opened
+      bool LawEnd(const int k, const Item &L, const Hit &hp, const double dDot)
+      {
+         const double d = hp.delta, rate = hp.grad * dDot;
+         if (d <= 0.0 || rate >= 0.0 || L.F(d) + L.RateC(d) * rate > 0.0)
+            return false;
+         LawOpen(k);
+         touchStats.hitLawEnds++;
+         return true;
+      }
+      // hit_law_end, local_hit: item k opens by its law's own separation at the state now (LawEnd above; LocalHit's end): what its springs hold is booked as the law's loss,
+      // its zero raised to its raw depth (ZeroInside), its stretch and memory cleared
+      void LawOpen(const int k)
+      {
+         Item &it = item[k];
+         Hit hz;
+         Probe(it, ball, hz);   // (as Energy reads it)
+         books.normalLossJ += it.Energy(hz, set.termEnergy);
+         books.slipJ += it.ShearE(hz.delta);
+         if (set.rollModel == 1)
+            books.rollJ += it.RollE(hz.delta);
+         ZeroInside(it);
+         it.touching = false;
+         it.lasting = false;
+         it.xi = V3();
+         it.ra = RubberContact::RollAngle();
+         it.pm.clear();
+         it.pmMulti = false;
+         it.pmLev = false;
+         it.kStored = false;
+         if (nowStamp == stamp)   // (the next point's freeze and start read the new zero)
+            Probe(it, ball, hNow[k], true);
+      }
+      // hit_event F3, F4: each member judged at the state now (SlowForces' steady forces, the lasting test of 2.4 / 2.8); a member landed in this point (2) is a hit, not judged.
+      // True: every member is open or lasting (the event ends)
+      bool EvJudge()
+      {
+         for (int p = 0; p < np; p++)
+         {
+            paDone[p] = 0;
+            paDoneS[p] = 0;
+         }
+         SlowForces(true);
+         bool end = true;
+         for (int k = 0; k < ni && k < (int)evMem.size(); k++)
+         {
+            if (evMem[(size_t)k] == 0)
+               continue;
+            Item &it = item[k];
+            if (evMem[(size_t)k] == 2)
+            {
+               evMem[(size_t)k] = 1;
+               it.lasting = false;
+               end = false;
+               continue;
+            }
+            const Hit &hp = hNow[k];
+            if (hp.delta <= 0.0)   // open
+            {
+               it.lasting = false;
+               continue;
+            }
+            Item L;
+            int nq = 0;
+            double dDot = 0.0, eV = 0.0, eU = 0.0;
+            ItemNow(k, hp, L, nq, dDot);
+            if (set.hitLawEnd && it.b < 0 && it.touching && LawEnd(k, L, hp, dDot))   // E1: the law's own separation: open
+               continue;
+            it.lasting = LastingTest(it, k, hp, nq, L, hp.delta, dDot, hp.n, eV, eU);
+            if (!it.lasting)
+               end = false;
+         }
+         return end;
+      }
+      // hit_event F2, F3 (design 3.11; paper p15j event()): the hit stepped through. Members: every contact closed now and the touches the step ended on (evNew); none: a
+      // closed contact carried as a hit at a step's start. Points tc / hitPoints long (tc at the touch's closing speed; carried: the shortest over its hit members at
+      // |closing speed|), each a Step of the whole group with no step choice (no touch prediction, stops by today's search), each member in its frame frozen at its freeze
+      // (FrozenShift), a touch inside a point landed on it (Step) and joined; after each point every member judged (EvJudge); the event ends when every member is open or
+      // lasting, or with the cycle (a hit still closed is carried into the next cycle's first step: an event again)
+      template <class CapStep, class AfterStep>
+      bool EventRun(const double dt, double &done, int &guard, const CapStep &capStep, const AfterStep &afterStep)
+      {
+         const bool carried = evNew.empty();
+         const double t0 = done;
+         const long evals0 = evalCount, rounds0 = books.rounds;   // (HitCostDesign counters: Evals and accepted Newton rounds in this event's points)
+         touchStats.hitEvents += carried ? 0 : 1;
+         touchStats.hitCarried += carried ? 1 : 0;
+         evMem.assign((size_t)ni, 0);
+         evFz.assign((size_t)ni, EvFrozen());
+         evWorstLive = evWorstFd = 0.0;
+         evWorstK = -1;
+         evWorstMove = V3();
+         double tc = std::numeric_limits<double>::infinity();
+         double tcKb = 0.0, tcM = 0.0, tcV = 0.0;   // (VPX_HIT_TRACE: the member that set tc, its bend, the mass it meets, its closing speed)
+         const auto takeTc = [&](const double kH, const double kb, const double m, const double v) {
+            const double t = HitTc(kH, kb, m, v);
+            if (t < tc)
+            {
+               tc = t;
+               tcKb = kb;
+               tcM = m;
+               tcV = v;
+            }
+         };
+         std::vector<char> hitStart((size_t)ni, 0);   // (a new touch, or a closed contact carried as a hit: not judged at the start)
+         for (const EvTouch &t : evNew)
+            if (t.k < ni)
+            {
+               evMem[(size_t)t.k] = 1;
+               hitStart[(size_t)t.k] = 1;
+               item[t.k].lasting = false;
+               takeTc(law[t.k].kH, law[t.k].kb, t.mRed, std::fabs(t.v));
+            }
+         for (int k = 0; k < ni; k++)
+            if (item[k].touching)
+            {
+               const bool hitNow = !item[k].lasting && evMem[(size_t)k] == 0;
+               evMem[(size_t)k] = 1;
+               hitStart[(size_t)k] = hitStart[(size_t)k] || hitNow ? 1 : 0;
+               if (carried && hitNow)
+               {
+                  Hit hp;
+                  Probe(item[k], ball, hp);
+                  Item L;
+                  int nq = 0;
+                  double dDot = 0.0;
+                  ItemNow(k, hp, L, nq, dDot);
+                  takeTc(L.kH, L.kb, L.mRed, std::fabs(dDot));
+               }
+            }
+         const int newK = carried ? -1 : evNew[0].k;
+         evNew.clear();
+         {   // (p15j: the members not new and not a hit are judged again at the event's start; a hit or a new touch is not)
+            const std::vector<char> keep(evMem);
+            for (int k = 0; k < ni; k++)
+               if (evMem[(size_t)k] && hitStart[(size_t)k])
+                  evMem[(size_t)k] = 2;
+            EvJudge();
+            evMem = keep;
+         }
+         double hp = std::isfinite(tc) ? tc / std::max(set.hitPoints, 1) : set.hMax;
+         hp = std::max(hp, 1e-7);
+         int pts = 0, landed = 0, joined = 0, members = 0;
+         struct Off { bool &f; explicit Off(bool &b) : f(b) { f = true; } ~Off() { f = false; } } evOff(eventMode);
+         while (done < dt - 1e-12)
+         {
+            for (int k = 0; k < ni && k < (int)evMem.size(); k++)   // F2 (CHANGED 2026-12-02): each member's frame re-taken at the point's start from EvJudge's probe here
+               if (evMem[(size_t)k])
+                  Freeze(k, hNow[k]);
+            evPoint = pts + 1;
+            diag = StepDiag();
+            diag.rule = 20;   // (VPX_STEP_RULE: an event point; item: the touch that started it, -1 carried)
+            diag.item = newK;
+            const double h = capStep(std::min(hp, dt - done));
+            evLanded.clear();
+            const double taken = Step(h);
+            if (books.failed || taken <= 0.0 || ++guard > 3000)
+            {
+               overWhy = books.failed ? 'F' : taken <= 0.0 ? 'Z' : 'G';
+               evPoint = 0;
+               return false;
+            }
+            done += taken;
+            afterStep();
+            pts++;
+            if ((int)evMem.size() < ni)   // (an item joined in the cycle)
+               evMem.resize((size_t)ni, 0);
+            for (const int k : evLanded)
+               if (k < ni && evMem[(size_t)k] == 0)
+               {
+                  evMem[(size_t)k] = 2;
+                  landed++;
+               }
+            for (int k = 0; k < ni; k++)
+               if (item[k].touching && evMem[(size_t)k] == 0)   // (closed in the point with no landing: joins as a hit)
+               {
+                  evMem[(size_t)k] = 2;
+                  joined++;
+               }
+            int m = 0;
+            for (int k = 0; k < ni; k++)
+               m += evMem[(size_t)k] ? 1 : 0;
+            members = std::max(members, m);
+            if (EvJudge())
+               break;
+         }
+         evPoint = 0;
+         TouchStats &ts = touchStats;
+         ts.hitPoints += pts;
+         ts.hitEvals += evalCount - evals0;
+         ts.hitRounds += books.rounds - rounds0;
+         ts.hitLanded += landed;
+         ts.hitJoined += joined;
+         ts.hitMembersMax = std::max(ts.hitMembersMax, (long)members);
+         ts.hitPointsMax = std::max(ts.hitPointsMax, (long)pts);
+         ts.hitBallsMax = std::max(ts.hitBallsMax, (long)nb);
+         ts.hitPartsMax = std::max(ts.hitPartsMax, (long)np);
+         ts.hitLiveMax = std::max(ts.hitLiveMax, evWorstLive);
+         ts.hitFdMax = std::max(ts.hitFdMax, evWorstFd);
+         if (FILE *const f = HitTraceFile())
+            fprintf(f, "%u,%.3f,%s,%d,%d,%d,%d,%d,%.3f,%.4f,%d,%d,%.6g,%d,%.6g,%.3g,%.3f,%.6g,%.6g,%.6g\n", phaseMs, t0 * 1e6, carried ? "carried" : "touch", newK, members, pts, nb, np, (done - t0) * 1e6, hp * 1e6,
+                    landed, joined, evWorstLive * 1e6, evWorstK, evWorstMove.Length() * 1e6, evWorstFd,
+                    std::isfinite(tc) ? tc * 1e6 : -1.0, tcKb, tcM * 1e3, tcV);
+         return true;
+      }
+      // local_hit (HitDesign 2, 4): item k's read hp (at the state now) is a static surface read as ONE flat face: no part, union, peaks, columns, bend or turn, the ball's own
+      // radius (a flat face's Hertz radius); pressed, a static mesh's ONE face with the read's normal its own (as compact_contact); open, no pieces. The read alone cannot
+      // see the faces the ball presses next (open: none listed; pressed: none past its face): LocalHit then asks the shape (Shape::OnePlane, build 2) once the reach is known
+      bool LhFlat(const Item &it, const Hit &hp) const
+      {
+         if (it.b >= 0 || it.s < 0 || shape[it.s] == nullptr || shape[it.s]->part >= 0)
+            return false;
+         const double R = ball[it.a].R;
+         if (hp.nc != 0 || hp.nt != 0 || hp.np != 0 || hp.grad != 1.0 || hp.curvDist != 0.0 || hp.kb != 0.0 || hp.ktb != 0.0 || !(std::fabs(hp.reff - R) <= 1e-12 * R))
+            return false;
+         if (hp.npat == 0)
+            return true;
+         if (hp.npat != 1 || hp.npc != 1 || hp.pc[0] < 0 || hp.pd[0].g.kind != 3 || hp.pat[0].pn != 1)
+            return false;
+         const RubberContact::PieceGeo &g = hp.pd[0].g;
+         const V3 nf = (g.b - g.a).Cross(g.c - g.a);
+         const double ln = nf.Length();
+         return ln > 0.0 && std::fabs(nf.Dot(hp.n)) >= (1.0 - 1e-9) * ln;
+      }
+      // local_hit: the local state s written to the group: ball 0's centre (adds: the local additions since the last write), velocity, spin, its next first guess from the
+      // step's acceleration; each contact pressed on its held plane touching with its stretch, tilt and twist (a touch that starts takes its law, as Accept), else open with
+      // nothing stored; no piece memory (one face: the stretch is the item's own)
+      void LhWrite(const LhSolve &S, const int *ks, const double *s, const int adds, const int bi = 0)   // (build 4: bi the ball, ks[c] < 0 a contact not in this group)
+      {
+         Ball &B = ball[bi];
+         B.c = V3(s[0], s[1], s[2]);
+         B.adds += adds;
+         if (B.finderQ != nullptr && acceptedAt != nullptr)
+            acceptedAt(B.finderQ, B.c);
+         B.v = V3(s[3], s[4], s[5]);
+         B.w = V3(s[6], s[7], s[8]);
+         aLast[bi] = V3(S.acc[0], S.acc[1], S.acc[2]);
+         alphaLast[bi] = V3(S.acc[3], S.acc[4], S.acc[5]);
+         for (int c = 0; c < S.nc; c++)
+         {
+            if (ks[c] < 0)
+               continue;
+            Item &it = item[ks[c]];
+            const double *x = s + 9 + 7 * c;
+            if (S.Depth(c, s) > 0.0)
+            {
+               if (!it.touching)
+               {
+                  Hit hp;
+                  Probe(it, ball, hp);
+                  TakeLaw(it, hp);
+                  it.lasting = false;
+               }
+               it.touching = true;
+               it.xi = V3(x[0], x[1], x[2]);
+               it.ra.th = V3(x[3], x[4], x[5]);
+               it.ra.tw = x[6];
+            }
+            else
+            {
+               it.touching = false;
+               it.lasting = false;
+               it.xi = V3();
+               it.ra = RubberContact::RollAngle();
+            }
+            it.pm.clear();
+            it.pmMulti = false;
+            it.pmLev = false;
+            it.kStored = false;
+         }
+         stamp++;
+      }
+      // local_hit (HitDesign 2-5): the hit stepped as its own problem instead of event points (EventRun). Taken when the group is one ball (no part, field, held or ball force,
+      // brake or pair form) on the static law roll_model 1 / damping_integral / rolling_patch, and every contact closed now or touched now (evNew) is a static surface read as
+      // ONE flat face (LhFlat) with the paper's law (no layer, no bend) and no zero or piece memory; every other surface the ball can reach within local_hit_hold contact times
+      // joins with its gap (flat, else the hit is left to the event points). The hit set: the touches now and the closed contacts not lasting; a contact that closes inside the
+      // hit joins it. Step: tc / local_hit_steps, tc the shortest over the hit set (HitTc at the closing speed the contact's normal energy gives, sqrt(dDot^2 + 2 V(d) / mRed),
+      // a carried hit's own impact speed). Ends: (a) every contact of the hit set opens by its law (LhSolve::Opening): each still overlapped opens there (LawOpen: its stored
+      // energy booked as the law's loss); (b) local_hit_hold contact times with no separation: the state handed to the lasting path as it is, the cycle's later hits on event
+      // points (lhHanded); (c) build 4 (HitDesign 5, the carry): the next step would pass the cycle's end: the state at the last grid point is written (the ball starts the next
+      // cycle that much behind, LhCarry::lag), the local problem saved per ball (LhCarry) and the cycle covered; the next cycle resumes it first (LhCarryIn, cr), on the same grid
+      // with the same depth history and modes. A ball the owner gives no key is cut at the cycle's end as before (lhCut). Each step's losses go to the book (LhSolve::Losses).
+      // A touch that starts or ends inside the hit is written with the state at that step's end and reported (afterStep: the script's hit, R5). The last write of an ended hit is
+      // judged as an event's end (EvJudge: the lasting flags, hit_law_end); a carried one is not (it goes on). cr: a resumed hit (LhCarryIn has checked it and found its contacts,
+      // lhKs). Returns 1: taken (time advanced), 0: left to the event points (nothing changed), -1: the cycle lost (the step guard)
+      template <class AfterStep>
+      int LocalHit(const double dt, double &done, int &guard, const AfterStep &afterStep, const int kind, LhCarry *const cr = nullptr)
+      {
+         TouchStats &ts = touchStats;
+         const auto leave = [&ts](long &why) {
+            why++;
+            ts.lhLeft++;
+            return 0;
+         };
+         if (cr == nullptr)
+         {
+            if (lhHanded)
+               return leave(ts.lhLeftHanded);
+            if (!LhGroupOk(0))
+               return leave(ts.lhLeftGroup);
+         }
+         Ball &B = ball[0];
+         static const bool chk = getenv("VPX_GROUP_STATS") != nullptr;   // (the book check: two Energy() reads per hit, outside the timed part)
+         uint64_t ph[TouchStats::lpN] = {}, tq = __rdtsc();   // (build 3: this hit's phases, TouchStats lhPh)
+         const auto lap = [&ph, &tq](const int p) { const uint64_t t = __rdtsc(); ph[p] += t - tq; tq = t; };
+         const double eChk0 = chk ? Energy() + books.Losses() - books.driveJ : 0.0;
+         lap(TouchStats::lpCheck0);
+         const auto t0 = std::chrono::steady_clock::now();
+         const double done0 = done;   // (build 4: a hit left before anything is written leaves done as it was)
+         LhSolve &S = lhS;
+         constexpr int kC = LhSolve::kC;
+         int ks[kC];
+         bool hitC[kC], prevOn[kC];
+         double s[LhSolve::kS] = {}, y[LhSolve::kS] = {}, dprev[kC] = {}, d0s[kC] = {};
+         double h = 0.0, tHold = 0.0, hPrev = 0.0, tl = 0.0, tLoc = done;   // (tLoc: the local time from the cycle's start; a resumed hit starts lag behind it)
+         bool hasPrev = false;
+         if (cr == nullptr)
+         {
+            S.nc = 0;
+            S.m = B.m;
+            S.I = B.I();
+            S.R = B.R;
+            S.g[0] = set.g.x;
+            S.g[1] = set.g.y;
+            S.g[2] = set.g.z;
+            S.X0[0] = B.c.x;
+            S.X0[1] = B.c.y;
+            S.X0[2] = B.c.z;
+            lhNew.assign((size_t)ni, 0);
+            for (const EvTouch &t : evNew)
+               if (t.k >= 0 && t.k < ni)
+                  lhNew[(size_t)t.k] = 1;
+            double tc = std::numeric_limits<double>::infinity();
+            lhNearK.clear();
+            lhNearD.clear();
+            const auto add = [&](const int k, const Hit &hp, const bool hit) {   // contact c: item k's law now, its plane from hp
+               const int c = S.nc++;
+               Item &L = lhL[c];
+               int nq = 0;
+               double dDot = 0.0;
+               ItemNow(k, hp, L, nq, dDot);
+               ks[c] = k;
+               hitC[c] = hit;
+               prevOn[c] = hp.delta > 0.0;
+               S.n[c][0] = hp.n.x;
+               S.n[c][1] = hp.n.y;
+               S.n[c][2] = hp.n.z;
+               S.dA[c] = hp.delta;
+               if (hit)
+               {
+                  const double vE = std::sqrt(dDot * dDot + (hp.delta > 0.0 ? 2.0 * L.V(hp.delta) / L.mRed : 0.0));
+                  tc = std::min(tc, HitTc(L.kH, 0.0, L.mRed, vE));
+               }
+               return L.cL <= 0.0 && L.kb <= 0.0 && L.ktb <= 0.0 && L.kH > 0.0;   // (the paper's law: Hertz, no layer, no bend)
+            };
+            for (int k = 0; k < ni; k++)
+            {
+               const Item &it = item[k];
+               Hit hp;
+               Probe(it, ball, hp);
+               if (!it.touching && !lhNew[(size_t)k])
+               {
+                  if (LhFlat(it, hp) && it.dZero == 0.0 && it.tZero.empty())
+                     lhNearK.push_back(k);
+                  else
+                     lhNearK.push_back(-1 - k);
+                  lhNearD.push_back(hp.delta);
+                  continue;
+               }
+               if (!LhFlat(it, hp) || it.dZero != 0.0 || !it.tZero.empty() || it.pmMulti || it.pmLev)
+                  return leave(ts.lhLeftShape);
+               if (S.nc >= kC)
+                  return leave(ts.lhLeftMany);
+               if (!add(k, hp, lhNew[(size_t)k] || !it.lasting))
+                  return leave(ts.lhLeftLaw);
+            }
+            lap(TouchStats::lpProbe);
+            if (!std::isfinite(tc) || !(tc > 0.0))
+               return leave(ts.lhLeftGroup);
+            h = tc / std::max(set.localHitSteps, 1.0);
+            tHold = set.localHitHold * tc;
+            hPrev = h;
+            const double tReach = std::min(tHold, dt - done);   // (build 3: over the hold or to the cycle's end, whichever is first; a carried hit's next cycle is checked at its resume)
+            const double reach = (B.v.Length() + set.g.Length() * tReach) * tReach;   // (how far the ball can go toward a surface over the hit: its speed and gravity's)
+            for (size_t j = 0; j < lhNearK.size(); j++)
+            {
+               if (lhNearD[j] <= -reach)
+                  continue;
+               if (lhNearK[j] < 0)
+                  return leave(ts.lhLeftNear);
+               if (S.nc >= kC)
+                  return leave(ts.lhLeftMany);
+               Hit hp;
+               Probe(item[lhNearK[j]], ball, hp);
+               if (!add(lhNearK[j], hp, false))
+                  return leave(ts.lhLeftLaw);
+            }
+            lap(TouchStats::lpNear);
+            for (int c = 0; c < S.nc; c++)   // build 2: each contact's faces the ball can press over the hold are ONE plane, its held one (Shape::OnePlane); else the event points
+               if (!shape[item[ks[c]].s]->OnePlane(B.c, B.R, reach, V3(S.n[c][0], S.n[c][1], S.n[c][2])))
+                  return leave(ts.lhLeftPlane);
+            lap(TouchStats::lpPlane);
+            s[0] = B.c.x;
+            s[1] = B.c.y;
+            s[2] = B.c.z;
+            s[3] = B.v.x;
+            s[4] = B.v.y;
+            s[5] = B.v.z;
+            s[6] = B.w.x;
+            s[7] = B.w.y;
+            s[8] = B.w.z;
+            for (int c = 0; c < S.nc; c++)
+            {
+               S.L[c] = lhL[c];   // (the law's values: plain data)
+               S.rollOn[c] = lhL[c].tanDelta > 0.0 || lhL[c].rollingMu > 0.0;   // (Eval: rolling resistance acts with a loss tangent or a floor)
+               for (int k = 0; k < 3; k++)
+                  S.md[c][k] = LhSolve::Mode();
+               const Item &it = item[ks[c]];
+               double *x = s + 9 + 7 * c;
+               if (it.touching)
+               {
+                  x[0] = it.xi.x;
+                  x[1] = it.xi.y;
+                  x[2] = it.xi.z;
+                  x[3] = it.ra.th.x;
+                  x[4] = it.ra.th.y;
+                  x[5] = it.ra.th.z;
+                  x[6] = it.ra.tw;
+               }
+            }
+            S.Begin();
+         }
+         else   // build 4: the carried hit, as it was at the last grid point (LhCarryIn checked the group, the surfaces in reach and the planes; lhKs its contacts' items)
+         {
+            cr->Into(S);
+            for (int c = 0; c < S.nc; c++)
+            {
+               ks[c] = lhKs[c];
+               hitC[c] = cr->hitC[c];
+               prevOn[c] = cr->prevOn[c];
+               dprev[c] = cr->dprev[c];
+            }
+            std::memcpy(s, cr->s, sizeof(double) * (size_t)(9 + 7 * S.nc));
+            h = cr->h;
+            tHold = cr->tHold;
+            hPrev = cr->hPrev;
+            hasPrev = cr->hasPrev;
+            tl = cr->tl;
+            tLoc = -cr->lag;
+            lap(TouchStats::lpProbe);
+         }
+         S.redo = 0;
+         bool wrOn[kC];   // (build 3: each contact touching as last written to the engine: the loop reads no engine data)
+         for (int c = 0; c < S.nc; c++)
+            wrOn[c] = item[ks[c]].touching;
+         const bool canCarry = B.key != nullptr;   // (build 4: a ball with no key is cut at the cycle's end, as build 3)
+         static const bool impOn = ImpOn();   // (test tooling: each contact's impulse summed in plain data, given to the books at the end)
+         double impF[kC][6] = {}, impG = 0.0;
+         const int ns = 9 + 7 * S.nc;
+         int why = 0, adds = 0;
+         bool wrote = false;
+         long steps = 0, rounds = 0;
+         for (int k = 0; k < 4; k++)
+            S.tk[k] = 0;
+         S.dIts = 0;
+         double lN = 0.0, lS = 0.0, lD = 0.0, lR = 0.0, lT = 0.0, riseMax = -1e30;   // (the hit's losses by kind and largest step rise, to the books at each write)
+         const auto toBooks = [&]() {
+            books.normalLossJ += lN;
+            books.slipJ += lS;
+            books.shearDampJ += lD;
+            books.rollJ += lR;
+            books.twistJ += lT;
+            lN = lS = lD = lR = lT = 0.0;
+            ts.lhRiseMax = std::max(ts.lhRiseMax, riseMax);
+         };
+         lap(TouchStats::lpCopy);
+         while (true)
+         {
+            if (canCarry)
+            {
+               if (tLoc + h > dt + 1e-12)   // (build 4: the next step would pass the cycle's end: carried, the grid kept)
+               {
+                  why = 3;
+                  break;
+               }
+               S.h = h;
+            }
+            else
+            {
+               const double left = dt - done;
+               S.h = h < left - 1e-12 ? h : left;   // (no key: the last step cut at the cycle's end)
+            }
+            lap(TouchStats::lpLoop);
+            const int r = S.Step(s, y, dprev, hPrev, hasPrev, d0s);
+            lap(TouchStats::lpStep);
+            if (r < 0)
+            {
+               if (!wrote && cr == nullptr)   // (nothing written: the event points take the hit from its start; build 4: done as it was)
+               {
+                  done = done0;
+                  return leave(ts.lhLeftFail);
+               }
+               ts.lhFailLate++;
+               why = 4;
+               break;
+            }
+            S.Losses(s, y, lN, lS, lD, lR, lT);
+            if (impOn)
+            {
+               for (int c = 0; c < S.nc; c++)
+               {
+                  double f[6];
+                  S.ContactImp(c, f);
+                  for (int k = 0; k < 6; k++)
+                     impF[c][k] += f[k] * S.h;
+               }
+               impG += S.h;
+            }
+            riseMax = std::max(riseMax, S.rise);
+            hPrev = S.h;
+            hasPrev = true;
+            for (int c = 0; c < S.nc; c++)
+               dprev[c] = d0s[c];
+            std::memcpy(s, y, sizeof(double) * (size_t)ns);
+            tLoc += S.h;
+            done = canCarry ? tLoc : done + S.h;
+            tl += S.h;
+            steps++;
+            rounds += r;
+            adds++;
+            if (++guard > 3000)
+            {
+               toBooks();
+               LhWrite(S, ks, s, adds);
+               LhImp(S, ks, impF, impG, 0);
+               evNew.clear();
+               overWhy = 'G';
+               return -1;
+            }
+            bool flip = false, sep = true;
+            for (int c = 0; c < S.nc; c++)
+            {
+               const bool on = S.Depth(c, s) > 0.0;
+               if (on && !prevOn[c])   // (a contact that closes inside the hit is a hit)
+                  hitC[c] = true;
+               prevOn[c] = on;
+               flip = flip || on != wrOn[c];
+               if (hitC[c] && !S.Opening(c, s))
+                  sep = false;
+            }
+            if (sep)
+            {
+               why = 1;
+               break;
+            }
+            if (!canCarry && done >= dt - 1e-12)
+            {
+               why = 3;
+               break;
+            }
+            if (tl >= tHold * (1.0 - 1e-12))
+            {
+               why = 2;
+               break;
+            }
+            if (flip)   // (a touch that starts or ends: written and reported now, R5)
+            {
+               lap(TouchStats::lpLoop);
+               toBooks();
+               LhWrite(S, ks, s, adds);
+               for (int c = 0; c < S.nc; c++)
+                  wrOn[c] = S.Depth(c, s) > 0.0;
+               adds = 0;
+               if (!wrote)
+                  evNew.clear();
+               wrote = true;
+               ts.lhReports++;
+               afterStep();
+               lap(TouchStats::lpReport);
+            }
+         }
+         lap(TouchStats::lpLoop);
+         toBooks();
+         LhWrite(S, ks, s, adds);
+         LhImp(S, ks, impF, impG, 0);
+         evNew.clear();
+         lhLastSaved = nullptr;
+         if (why == 1)
+         {
+            ts.lhSep++;
+            for (int c = 0; c < S.nc; c++)
+               if (hitC[c] && item[ks[c]].touching)
+                  LawOpen(ks[c]);   // (its law has let go: open, its stored energy the law's loss)
+         }
+         else if (why == 2 || why == 4)
+         {
+            lhHanded = true;
+            ts.lhHand += why == 2 ? 1 : 0;
+         }
+         else if (canCarry)   // build 4: carried into the next cycle (LhCarry), the cycle covered
+         {
+            std::vector<LhCarry> &st = LhStore();
+            st.emplace_back();
+            LhCarry &k = st.back();
+            k.From(S);
+            k.ball = B.key;
+            k.cycle = LhCycle();
+            k.kind = kind;
+            for (int c = 0; c < S.nc; c++)
+            {
+               k.key[c] = shape[item[ks[c]].s]->Key();
+               k.dprev[c] = dprev[c];
+               k.hitC[c] = hitC[c];
+               k.prevOn[c] = prevOn[c];
+            }
+            std::memcpy(k.s, s, sizeof(double) * (size_t)ns);
+            k.h = h;
+            k.hPrev = hPrev;
+            k.hasPrev = hasPrev;
+            k.tHold = tHold;
+            k.tl = tl;
+            k.lag = dt - tLoc;
+            k.c = B.c;
+            k.v = B.v;
+            k.w = B.w;
+            k.us = cr != nullptr ? cr->us : 0.0;
+            k.steps = (cr != nullptr ? cr->steps : 0) + steps;
+            lhLastSaved = &k;
+            done = dt;
+            ts.lhSaved++;
+         }
+         else
+            ts.lhCut++;
+         lap(TouchStats::lpWrite);
+         if (lhLastSaved == nullptr)
+         {
+            evMem.assign((size_t)ni, 0);   // (judged as an event's end: the lasting flags of what still touches)
+            for (int k = 0; k < ni; k++)
+               evMem[(size_t)k] = item[k].touching ? 1 : 0;
+            EvJudge();
+         }
+         lap(TouchStats::lpJudge);
+         afterStep();
+         lap(TouchStats::lpAfter);
+         LhLog(S, ks, hitC, cr != nullptr ? "resume" : "new", why);
+         ts.lhTaken += cr == nullptr ? 1 : 0;
+         ts.lhSteps += steps;
+         lhLastSteps = steps;
+         ts.lhRounds += rounds;
+         ts.lhRiseRedo += S.redo;
+         const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+         ts.lhUs += us;
+         ts.lhUsMax = std::max(ts.lhUsMax, us);
+         if (chk)
+         {
+            const double e = Energy() + books.Losses() - books.driveJ - eChk0;
+            ts.lhBookAbs = std::max(ts.lhBookAbs, std::fabs(e));
+            ts.lhBookGain = std::max(ts.lhBookGain, e);
+            ts.lhBookOver += std::fabs(e) > 1e-6 ? 1 : 0;
+         }
+         lap(TouchStats::lpCheck1);
+         ph[TouchStats::lpSolveR] = S.tk[0];   // (inside lpStep)
+         ph[TouchStats::lpDepth] = S.tk[1];
+         ph[TouchStats::lpFinish] = S.tk[2];
+         ph[TouchStats::lpEnergy] = S.tk[3];
+         for (int p = 0; p < TouchStats::lpN; p++)
+            ts.lhPh[kind][p] += ph[p];
+         ts.lhPhHits[kind] += cr == nullptr ? 1 : 0;
+         ts.lhPhSteps[kind] += steps;
+         ts.lhPhRounds[kind] += rounds;
+         ts.lhPhIts[kind] += S.dIts;
+         return 1;
+      }
+      // local_hit: the group allows a local hit for ball bi (one ball: no part, field, held or ball force, brake or pair form, the static law's settings)
+      bool LhGroupOk(const int bi) const
+      {
+         if (nb != 1 || np != 0 || nform > 0 || set.rollModel != 1 || !set.dampingIntegral || !set.rollingPatch)
+            return false;
+         const Ball &B = ball[bi];
+         return !(B.held || (nf > 0 && B.fieldScale != 0.0) || (nbf > 0 && B.forceScale != 0.0) || B.brakeRate > 0.0 || B.fExt.Dot(B.fExt) > 0.0);
+      }
+      // local_hit build 4, test tooling (VPX_TEST_IMPULSES): the hit's impulses since the last call, by contact (its shape's name, as ImpAccept) and gravity's, into the books
+      void LhImp(const LhSolve &S, const int *ks, double (*impF)[6], double &impG, const int bi)
+      {
+         if (!ImpOn())
+            return;
+         for (int c = 0; c < S.nc; c++)
+         {
+            if (ks[c] >= 0)
+            {
+               const Item &it = item[ks[c]];
+               std::string name;
+               if (shape[it.s] != nullptr)
+                  name = shape[it.s]->Name();
+               if (name.empty())
+                  name = "shape" + std::to_string(it.s);
+               ImpAdd(bi, name, V3(impF[c][0], impF[c][1], impF[c][2]), V3(impF[c][3], impF[c][4], impF[c][5]));
+            }
+            for (int k = 0; k < 6; k++)
+               impF[c][k] = 0.0;
+         }
+         ImpAdd(bi, "gravity", V3(S.g[0], S.g[1], S.g[2]) * (S.m * impG), V3());
+         impG = 0.0;
+      }
+      // local_hit build 4, diagnostic (VPX_LOCALHIT_LOG=<csv>, read once): one row per local hit's part (new, resume, back) and contact it struck: the table time (ms), how the
+      // part ended (1 separation, 2 hold, 3 carried or cut, 4 failed, 0 handed back), the surface's name
+      static FILE *LhLogFile()
+      {
+         static FILE *const f = []() -> FILE * {
+            const char *const e = getenv("VPX_LOCALHIT_LOG");
+            FILE *const o = e != nullptr && *e ? fopen(e, "w") : nullptr;
+            if (o != nullptr)
+               fprintf(o, "t_ms,part,why,surface\n");
+            return o;
+         }();
+         return f;
+      }
+      void LhLog(const LhSolve &S, const int *ks, const bool *hitC, const char *const part, const int why)
+      {
+         FILE *const f = LhLogFile();
+         if (f == nullptr)
+            return;
+         for (int c = 0; c < S.nc; c++)
+            if (hitC[c] && ks[c] >= 0)
+               fprintf(f, "%u,%s,%d,%s\n", phaseMs, part, why, shape[item[ks[c]].s] != nullptr ? shape[item[ks[c]].s]->Name().c_str() : "?");
+         fflush(f);
+      }
+      // local_hit build 4 (HitDesign 5): the carried hits of this group's balls, at the cycle's start, before anything steps them. A carry holds when it was saved in the cycle
+      // before and the ball starts where it was written, under the same gravity (else dropped: lhStale; the ball goes on from its written state, the event points' as any).
+      // Resumed (LocalHit, cr) when the group is that ball alone and holds nothing that is not in the local problem: each held contact's surface found in the group, no other
+      // surface of the group within the reach over the hit's time left (min(hold left, this cycle + lag)), each held contact's faces one plane over that reach. Else handed back
+      // to the event points (LhHandBack). Returns -1: the cycle lost (the step guard)
+      template <class AfterStep>
+      int LhCarryIn(const double dt, double &done, int &guard, const AfterStep &afterStep)
+      {
+         std::vector<LhCarry> &st = LhStore();
+         TouchStats &ts = touchStats;
+         constexpr int kC = LhSolve::kC;
+         for (int bi = 0; bi < nb; bi++)
+         {
+            const void *const key = ball[bi].key;
+            size_t j = 0;
+            while (key != nullptr && j < st.size() && st[j].ball != key)
+               j++;
+            if (key == nullptr || j == st.size())
+               continue;
+            LhCarry cr = st[j];
+            st[j] = st.back();
+            st.pop_back();
+            const Ball &B = ball[bi];
+            const auto same = [](const V3 &a, const V3 &b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+            if (cr.cycle != LhCycle() - 1 || !same(B.c, cr.c) || !same(B.v, cr.v) || !same(B.w, cr.w) || !(set.g.x == cr.g[0] && set.g.y == cr.g[1] && set.g.z == cr.g[2]))
+            {
+               ts.lhStale++;
+               continue;
+            }
+            int ks[kC];
+            bool found = true;
+            for (int c = 0; c < cr.nc; c++)
+            {
+               ks[c] = -1;
+               for (int k = 0; k < ni && ks[c] < 0; k++)
+               {
+                  const Item &it = item[k];
+                  if (it.a == bi && it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->Key() == cr.key[c])
+                     ks[c] = k;
+               }
+               found = found && ks[c] >= 0;
+            }
+            long *back = nullptr;
+            if (!LhGroupOk(bi))
+               back = &ts.lhBackGroup;
+            else if (!found)
+               back = &ts.lhBackMissing;
+            else
+            {
+               const double tR = std::min(cr.tHold - cr.tl, dt + cr.lag);
+               const double reach = (B.v.Length() + set.g.Length() * tR) * tR;
+               for (int k = 0; k < ni && back == nullptr; k++)
+               {
+                  bool held = false;
+                  for (int c = 0; c < cr.nc; c++)
+                     held = held || ks[c] == k;
+                  if (held)
+                     continue;
+                  Hit hp;
+                  Probe(item[k], ball, hp);
+                  if (hp.delta > -reach)
+                     back = &ts.lhBackNear;
+               }
+               for (int c = 0; c < cr.nc && back == nullptr; c++)
+                  if (!shape[item[ks[c]].s]->OnePlane(B.c, B.R, reach, V3(cr.n[c][0], cr.n[c][1], cr.n[c][2])))
+                     back = &ts.lhBackPlane;
+            }
+            if (back != nullptr)
+            {
+               (*back)++;
+               ts.lhBack++;
+               LhHandBack(cr, bi, ks, afterStep);
+               continue;
+            }
+            ts.lhResumed++;
+            for (int c = 0; c < cr.nc; c++)
+               lhKs[c] = ks[c];
+            const auto t0 = std::chrono::steady_clock::now();
+            const int r = LocalHit(dt, done, guard, afterStep, cr.kind, &cr);
+            if (r < 0)
+               return -1;
+            const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+            ts.kSteps[0][cr.kind] += lhLastSteps;
+            ts.kUs[0][cr.kind] += us;
+            XAdd(0, cr.kind, us, lhLastSteps, true);   // (build 5: a resumed piece; kinds 0 and 1 the same in both counters)
+            if (lhLastSaved != nullptr)
+               lhLastSaved->us += us;
+            else
+            {
+               ts.kUsMax[0][cr.kind] = std::max(ts.kUsMax[0][cr.kind], cr.us + us);
+               ts.xUsMax[0][cr.kind] = std::max(ts.xUsMax[0][cr.kind], cr.us + us);
+            }
+         }
+         return 0;
+      }
+      // local_hit build 4: a carried hit handed back to the event points at the cycle's start: its last grid point brought to the cycle's start by one step of the lag (the
+      // same method, its losses booked), written, the law's separation taken if every struck contact opens there, judged as an event's end; the cycle's hits then take the
+      // event points (lhHanded). A step that fails loses the lag (lhBackFail: the ball starts that much behind, no energy can appear)
+      template <class AfterStep>
+      void LhHandBack(const LhCarry &cr, const int bi, const int *ks, const AfterStep &afterStep)
+      {
+         TouchStats &ts = touchStats;
+         static const bool chk = getenv("VPX_GROUP_STATS") != nullptr;
+         const double eChk0 = chk ? Energy() + books.Losses() - books.driveJ : 0.0;
+         LhSolve &S = lhS;
+         cr.Into(S);
+         S.redo = 0;
+         double s[LhSolve::kS] = {}, y[LhSolve::kS] = {}, d0s[LhSolve::kC] = {}, impF[LhSolve::kC][6] = {}, impG = 0.0;
+         const int ns = 9 + 7 * S.nc;
+         std::memcpy(s, cr.s, sizeof(double) * (size_t)ns);
+         int adds = 0;
+         if (cr.lag > 0.0)
+         {
+            S.h = cr.lag;
+            const int r = S.Step(s, y, cr.dprev, cr.hPrev, cr.hasPrev, d0s);
+            if (r < 0)
+               ts.lhBackFail++;
+            else
+            {
+               double lN = 0.0, lS = 0.0, lD = 0.0, lR = 0.0, lT = 0.0;
+               S.Losses(s, y, lN, lS, lD, lR, lT);
+               books.normalLossJ += lN;
+               books.slipJ += lS;
+               books.shearDampJ += lD;
+               books.rollJ += lR;
+               books.twistJ += lT;
+               ts.lhRiseMax = std::max(ts.lhRiseMax, S.rise);
+               if (ImpOn())
+               {
+                  for (int c = 0; c < S.nc; c++)
+                  {
+                     double f[6];
+                     S.ContactImp(c, f);
+                     for (int k = 0; k < 6; k++)
+                        impF[c][k] = f[k] * S.h;
+                  }
+                  impG = S.h;
+               }
+               std::memcpy(s, y, sizeof(double) * (size_t)ns);
+               adds = 1;
+               ts.lhSteps++;
+               ts.lhRounds += r;
+            }
+         }
+         LhWrite(S, ks, s, adds, bi);
+         LhImp(S, ks, impF, impG, bi);
+         bool sep = true;
+         for (int c = 0; c < S.nc; c++)
+            if (cr.hitC[c] && !S.Opening(c, s))
+               sep = false;
+         if (sep)
+            for (int c = 0; c < S.nc; c++)
+               if (cr.hitC[c] && ks[c] >= 0 && item[ks[c]].touching)
+                  LawOpen(ks[c]);
+         evMem.assign((size_t)ni, 0);
+         for (int k = 0; k < ni; k++)
+            evMem[(size_t)k] = item[k].touching ? 1 : 0;
+         EvJudge();
+         afterStep();
+         lhHanded = true;
+         ts.kUsMax[0][cr.kind] = std::max(ts.kUsMax[0][cr.kind], cr.us);
+         ts.xUsMax[0][cr.kind] = std::max(ts.xUsMax[0][cr.kind], cr.us);
+         LhLog(S, ks, cr.hitC, "back", 0);
+         if (chk)
+         {
+            const double e = Energy() + books.Losses() - books.driveJ - eChk0;
+            ts.lhBookAbs = std::max(ts.lhBookAbs, std::fabs(e));
+            ts.lhBookGain = std::max(ts.lhBookGain, e);
+            ts.lhBookOver += std::fabs(e) > 1e-6 ? 1 : 0;
+         }
+      }
+      // local_hit build 5: a ball-ball hit's group (LhPair: the two balls bm[0], bm[1] alone, no part, field, held or ball force, brake or pair form, the static law's
+      // settings, the same mass and radius)
+      bool LhPairOk(const int b0, const int b1) const
+      {
+         if (nb != 2 || np != 0 || nform > 0 || set.rollModel != 1 || !set.dampingIntegral || !set.rollingPatch)
+            return false;
+         for (const int bi : { b0, b1 })
+         {
+            const Ball &B = ball[bi];
+            if (B.held || (nf > 0 && B.fieldScale != 0.0) || (nbf > 0 && B.forceScale != 0.0) || B.brakeRate > 0.0 || B.fExt.Dot(B.fExt) > 0.0)
+               return false;
+         }
+         return ball[b0].m == ball[b1].m && ball[b0].R == ball[b1].R;
+      }
+      // local_hit build 5: the pair hit's state written to the group (as LhWrite): both balls, then each contact (the pair's stretch is ball a's against b)
+      void LhPWrite(const LhPair &P, const int *ks, const double *s, const int adds, const int *bm)
+      {
+         for (int i = 0; i < 2; i++)
+         {
+            Ball &B = ball[bm[i]];
+            B.c = V3(s[3 * i], s[3 * i + 1], s[3 * i + 2]);
+            B.adds += adds;
+            if (B.finderQ != nullptr && acceptedAt != nullptr)
+               acceptedAt(B.finderQ, B.c);
+            B.v = V3(s[6 + 3 * i], s[7 + 3 * i], s[8 + 3 * i]);
+            B.w = V3(s[12 + 3 * i], s[13 + 3 * i], s[14 + 3 * i]);
+            aLast[bm[i]] = V3(P.acc[6 * i], P.acc[6 * i + 1], P.acc[6 * i + 2]);
+            alphaLast[bm[i]] = V3(P.acc[6 * i + 3], P.acc[6 * i + 4], P.acc[6 * i + 5]);
+         }
+         for (int c = 0; c < P.nc; c++)
+         {
+            if (ks[c] < 0)
+               continue;
+            Item &it = item[ks[c]];
+            const double *x = s + 18 + 7 * c;
+            if (P.Depth(c, s) > 0.0)
+            {
+               if (!it.touching)
+               {
+                  Hit hp;
+                  Probe(it, ball, hp);
+                  TakeLaw(it, hp);
+                  it.lasting = false;
+               }
+               it.touching = true;
+               it.xi = V3(x[0], x[1], x[2]);
+               it.ra.th = V3(x[3], x[4], x[5]);
+               it.ra.tw = x[6];
+            }
+            else
+            {
+               it.touching = false;
+               it.lasting = false;
+               it.xi = V3();
+               it.ra = RubberContact::RollAngle();
+            }
+            it.pm.clear();
+            it.pmMulti = false;
+            it.pmLev = false;
+            it.kStored = false;
+         }
+         stamp++;
+      }
+      // local_hit build 5, test tooling (VPX_TEST_IMPULSES): the pair hit's impulses by contact and ball (named as ImpAccept), and gravity's
+      void LhPImp(const LhPair &P, const int *ks, double (*impF)[2][6], double &impG, const int *bm)
+      {
+         if (!ImpOn())
+            return;
+         for (int c = 0; c < P.nc; c++)
+         {
+            if (ks[c] >= 0)
+            {
+               const Item &it = item[ks[c]];
+               for (int i = 0; i < 2; i++)
+               {
+                  if (P.type[c] == 0 && P.ca[c] != i)
+                     continue;
+                  std::string name;
+                  if (it.b >= 0)
+                     name = "#" + std::to_string(i == 0 ? it.b : it.a);
+                  else
+                  {
+                     if (shape[it.s] != nullptr)
+                        name = shape[it.s]->Name();
+                     if (name.empty())
+                        name = "shape" + std::to_string(it.s);
+                  }
+                  ImpAdd(bm[i], name, V3(impF[c][i][0], impF[c][i][1], impF[c][i][2]), V3(impF[c][i][3], impF[c][i][4], impF[c][i][5]));
+               }
+            }
+            for (int i = 0; i < 2; i++)
+               for (int k = 0; k < 6; k++)
+                  impF[c][i][k] = 0.0;
+         }
+         for (int i = 0; i < 2; i++)
+            ImpAdd(bm[i], "gravity", V3(P.g[0], P.g[1], P.g[2]) * (P.m * impG), V3());
+         impG = 0.0;
+      }
+      // local_hit build 5 (HitDesign 2-5, scope a): a ball-ball hit stepped as its own problem (LhPair), as LocalHit for one ball: taken when the group is the two balls alone
+      // (LhPairOk) with their pair item (no zero, no piece memory, the paper's law) and every static contact closed now or touched now a flat face (LhFlat); every other
+      // static surface either ball can reach over the hit joins with its gap (flat, else left). The pair always joins (with its gap when open). Step: tc /
+      // local_hit_pair_steps, tc the shortest over the hit set. Ends as LocalHit: (a) every struck contact opens by its law, (b) local_hit_hold contact times, (c) the carry
+      // (LhPairCarry, both balls). cr: a resumed hit, bm0 / bm1 its balls in this group (LhCarryIn has checked it, lhPKs its contacts). Returns 1 taken, 0 left, -1 the cycle lost
+      template <class AfterStep>
+      int LocalPair(const double dt, double &done, int &guard, const AfterStep &afterStep, const int kind, LhPairCarry *const cr = nullptr, const int bm0 = 0, const int bm1 = 1)
+      {
+         TouchStats &ts = touchStats;
+         const auto leave = [&ts](long &why) {
+            why++;
+            ts.lhLeft++;
+            ts.lhPLeft++;
+            long *const r[8] = { &ts.lhLeftGroup, &ts.lhLeftShape, &ts.lhLeftLaw, &ts.lhLeftNear, &ts.lhLeftMany, &ts.lhLeftHanded, &ts.lhLeftFail, &ts.lhLeftPlane };
+            for (int i = 0; i < 8; i++)
+               ts.lhPWhy[i] += &why == r[i] ? 1 : 0;   // (the pair's own split of the reasons)
+            return 0;
+         };
+         if (cr == nullptr && lhHanded)
+            return leave(ts.lhLeftHanded);
+         static const bool chk = getenv("VPX_GROUP_STATS") != nullptr;
+         uint64_t ph[TouchStats::lpN] = {}, tq = __rdtsc();
+         const auto lap = [&ph, &tq](const int p) { const uint64_t t = __rdtsc(); ph[p] += t - tq; tq = t; };
+         const double eChk0 = chk ? Energy() + books.Losses() - books.driveJ : 0.0;
+         lap(TouchStats::lpCheck0);
+         const auto t0 = std::chrono::steady_clock::now();
+         const double done0 = done;
+         LhPair &P = lhP;
+         constexpr int kC = LhPair::kC;
+         int ks[kC], bm[2] = { bm0, bm1 };
+         bool hitC[kC], prevOn[kC];
+         double s[LhPair::kS] = {}, y[LhPair::kS] = {}, dprev[kC] = {}, d0s[kC] = {};
+         double h = 0.0, tHold = 0.0, hPrev = 0.0, tl = 0.0, tLoc = done;
+         bool hasPrev = false;
+         if (cr == nullptr)
+         {
+            int kp = -1;
+            for (int k = 0; k < ni && kp < 0; k++)
+               if (item[k].b >= 0)
+                  kp = k;
+            if (kp < 0)
+               return leave(ts.lhLeftGroup);
+            bm[0] = item[kp].a;
+            bm[1] = item[kp].b;
+            if (!LhPairOk(bm[0], bm[1]))
+               return leave(ts.lhLeftGroup);
+            const Ball &B0 = ball[bm[0]];
+            P.nc = 0;
+            P.m = B0.m;
+            P.I = B0.I();
+            P.R = B0.R;
+            P.g[0] = set.g.x;
+            P.g[1] = set.g.y;
+            P.g[2] = set.g.z;
+            lhNew.assign((size_t)ni, 0);
+            for (const EvTouch &t : evNew)
+               if (t.k >= 0 && t.k < ni)
+                  lhNew[(size_t)t.k] = 1;
+            double tc = std::numeric_limits<double>::infinity();
+            lhNearK.clear();
+            lhNearD.clear();
+            const auto add = [&](const int k, const Hit &hp, const bool hit) {
+               const int c = P.nc++;
+               Item &L = lhL[c];
+               int nq = 0;
+               double dDot = 0.0;
+               ItemNow(k, hp, L, nq, dDot);
+               const Item &it = item[k];
+               ks[c] = k;
+               hitC[c] = hit;
+               prevOn[c] = hp.delta > 0.0;
+               P.type[c] = it.b >= 0 ? 1 : 0;
+               P.ca[c] = it.b >= 0 || it.a == bm[0] ? 0 : 1;
+               const Ball &Bc = ball[it.a];
+               P.n[c][0] = hp.n.x;
+               P.n[c][1] = hp.n.y;
+               P.n[c][2] = hp.n.z;
+               P.dA[c] = hp.delta;
+               P.X0[c][0] = Bc.c.x;
+               P.X0[c][1] = Bc.c.y;
+               P.X0[c][2] = Bc.c.z;
+               if (hit)
+               {
+                  const double vE = std::sqrt(dDot * dDot + (hp.delta > 0.0 ? 2.0 * L.V(hp.delta) / L.mRed : 0.0));
+                  tc = std::min(tc, HitTc(L.kH, 0.0, L.mRed, vE));
+               }
+               return L.cL <= 0.0 && L.kb <= 0.0 && L.ktb <= 0.0 && L.kH > 0.0;
+            };
+            for (int k = 0; k < ni; k++)
+            {
+               const Item &it = item[k];
+               Hit hp;
+               Probe(it, ball, hp);
+               if (it.b >= 0)   // (the pair: always in the problem, with its gap when open)
+               {
+                  if (k != kp)
+                     return leave(ts.lhLeftGroup);
+                  if (it.dZero != 0.0 || !it.tZero.empty() || it.pmMulti || it.pmLev)
+                     return leave(ts.lhLeftShape);
+                  if (P.nc >= kC)
+                     return leave(ts.lhLeftMany);
+                  if (!add(k, hp, lhNew[(size_t)k] || (it.touching && !it.lasting)))
+                     return leave(ts.lhLeftLaw);
+                  continue;
+               }
+               if (!it.touching && !lhNew[(size_t)k])
+               {
+                  if (LhFlat(it, hp) && it.dZero == 0.0 && it.tZero.empty())
+                     lhNearK.push_back(k);
+                  else
+                     lhNearK.push_back(-1 - k);
+                  lhNearD.push_back(hp.delta);
+                  continue;
+               }
+               if (!LhFlat(it, hp) || it.dZero != 0.0 || !it.tZero.empty() || it.pmMulti || it.pmLev)
+                  return leave(ts.lhLeftShape);
+               if (P.nc >= kC)
+                  return leave(ts.lhLeftMany);
+               if (!add(k, hp, lhNew[(size_t)k] || !it.lasting))
+                  return leave(ts.lhLeftLaw);
+            }
+            lap(TouchStats::lpProbe);
+            if (!std::isfinite(tc) || !(tc > 0.0))
+               return leave(ts.lhLeftGroup);
+            h = tc / std::max(set.localHitPairSteps, 1.0);
+            tHold = set.localHitHold * tc;
+            hPrev = h;
+            const double tReach = std::min(tHold, dt - done);
+            double reach[2];
+            for (int i = 0; i < 2; i++)
+               reach[i] = (ball[bm[i]].v.Length() + set.g.Length() * tReach) * tReach;
+            for (size_t j = 0; j < lhNearK.size(); j++)
+            {
+               const int k = lhNearK[j] >= 0 ? lhNearK[j] : -1 - lhNearK[j];
+               if (lhNearD[j] <= -reach[item[k].a == bm[0] ? 0 : 1])
+                  continue;
+               if (lhNearK[j] < 0)
+                  return leave(ts.lhLeftNear);
+               if (P.nc >= kC)
+                  return leave(ts.lhLeftMany);
+               Hit hp;
+               Probe(item[k], ball, hp);
+               if (!add(k, hp, false))
+                  return leave(ts.lhLeftLaw);
+            }
+            lap(TouchStats::lpNear);
+            for (int c = 0; c < P.nc; c++)
+               if (P.type[c] == 0 && !shape[item[ks[c]].s]->OnePlane(ball[bm[P.ca[c]]].c, P.R, reach[P.ca[c]], V3(P.n[c][0], P.n[c][1], P.n[c][2])))
+                  return leave(ts.lhLeftPlane);
+            lap(TouchStats::lpPlane);
+            for (int i = 0; i < 2; i++)
+            {
+               const Ball &B = ball[bm[i]];
+               s[3 * i] = B.c.x;
+               s[3 * i + 1] = B.c.y;
+               s[3 * i + 2] = B.c.z;
+               s[6 + 3 * i] = B.v.x;
+               s[7 + 3 * i] = B.v.y;
+               s[8 + 3 * i] = B.v.z;
+               s[12 + 3 * i] = B.w.x;
+               s[13 + 3 * i] = B.w.y;
+               s[14 + 3 * i] = B.w.z;
+            }
+            for (int c = 0; c < P.nc; c++)
+            {
+               P.L[c] = lhL[c];
+               P.rollOn[c] = lhL[c].tanDelta > 0.0 || lhL[c].rollingMu > 0.0;
+               for (int k = 0; k < 3; k++)
+                  P.md[c][k] = LhSolve::Mode();
+               const Item &it = item[ks[c]];
+               double *x = s + 18 + 7 * c;
+               if (it.touching)
+               {
+                  x[0] = it.xi.x;
+                  x[1] = it.xi.y;
+                  x[2] = it.xi.z;
+                  x[3] = it.ra.th.x;
+                  x[4] = it.ra.th.y;
+                  x[5] = it.ra.th.z;
+                  x[6] = it.ra.tw;
+               }
+            }
+            P.Begin();
+         }
+         else   // the carried pair hit, as it was at the last grid point
+         {
+            P = cr->P;
+            for (int c = 0; c < P.nc; c++)
+            {
+               ks[c] = lhPKs[c];
+               hitC[c] = cr->hitC[c];
+               prevOn[c] = cr->prevOn[c];
+               dprev[c] = cr->dprev[c];
+            }
+            std::memcpy(s, cr->s, sizeof(double) * (size_t)(18 + 7 * P.nc));
+            h = cr->P.h;
+            tHold = cr->tHold;
+            hPrev = cr->hPrev;
+            hasPrev = cr->hasPrev;
+            tl = cr->tl;
+            tLoc = -cr->lag;
+            lap(TouchStats::lpProbe);
+         }
+         P.redo = 0;
+         bool wrOn[kC];
+         for (int c = 0; c < P.nc; c++)
+            wrOn[c] = item[ks[c]].touching;
+         const bool canCarry = ball[bm[0]].key != nullptr && ball[bm[1]].key != nullptr;
+         static const bool impOn = ImpOn();
+         double impF[kC][2][6] = {}, impG = 0.0;
+         const int ns = 18 + 7 * P.nc;
+         int why = 0, adds = 0;
+         bool wrote = false;
+         long steps = 0, rounds = 0;
+         for (int k = 0; k < 4; k++)
+            P.tk[k] = 0;
+         P.dIts = 0;
+         double lN = 0.0, lS = 0.0, lD = 0.0, lR = 0.0, lT = 0.0, riseMax = -1e30;
+         const auto toBooks = [&]() {
+            books.normalLossJ += lN;
+            books.slipJ += lS;
+            books.shearDampJ += lD;
+            books.rollJ += lR;
+            books.twistJ += lT;
+            lN = lS = lD = lR = lT = 0.0;
+            ts.lhRiseMax = std::max(ts.lhRiseMax, riseMax);
+         };
+         lap(TouchStats::lpCopy);
+         while (true)
+         {
+            if (canCarry)
+            {
+               if (tLoc + h > dt + 1e-12)
+               {
+                  why = 3;
+                  break;
+               }
+               P.h = h;
+            }
+            else
+            {
+               const double left = dt - done;
+               P.h = h < left - 1e-12 ? h : left;
+            }
+            lap(TouchStats::lpLoop);
+            const int r = P.Step(s, y, dprev, hPrev, hasPrev, d0s);
+            lap(TouchStats::lpStep);
+            if (r < 0)
+            {
+               if (!wrote && cr == nullptr)
+               {
+                  done = done0;
+                  return leave(ts.lhLeftFail);
+               }
+               ts.lhFailLate++;
+               why = 4;
+               break;
+            }
+            P.Losses(s, y, lN, lS, lD, lR, lT);
+            if (impOn)
+            {
+               for (int c = 0; c < P.nc; c++)
+                  for (int i = 0; i < 2; i++)
+                  {
+                     double f[6];
+                     P.ContactImp(c, i, f);
+                     for (int k = 0; k < 6; k++)
+                        impF[c][i][k] += f[k] * P.h;
+                  }
+               impG += P.h;
+            }
+            riseMax = std::max(riseMax, P.rise);
+            hPrev = P.h;
+            hasPrev = true;
+            for (int c = 0; c < P.nc; c++)
+               dprev[c] = d0s[c];
+            std::memcpy(s, y, sizeof(double) * (size_t)ns);
+            tLoc += P.h;
+            done = canCarry ? tLoc : done + P.h;
+            tl += P.h;
+            steps++;
+            rounds += r;
+            adds++;
+            if (++guard > 3000)
+            {
+               toBooks();
+               LhPWrite(P, ks, s, adds, bm);
+               LhPImp(P, ks, impF, impG, bm);
+               evNew.clear();
+               overWhy = 'G';
+               return -1;
+            }
+            bool flip = false, sep = true;
+            for (int c = 0; c < P.nc; c++)
+            {
+               const bool on = P.Depth(c, s) > 0.0;
+               if (on && !prevOn[c])
+                  hitC[c] = true;
+               prevOn[c] = on;
+               flip = flip || on != wrOn[c];
+               if (hitC[c] && !P.Opening(c, s))
+                  sep = false;
+            }
+            if (sep)
+            {
+               why = 1;
+               break;
+            }
+            if (!canCarry && done >= dt - 1e-12)
+            {
+               why = 3;
+               break;
+            }
+            if (tl >= tHold * (1.0 - 1e-12))
+            {
+               why = 2;
+               break;
+            }
+            if (flip)
+            {
+               lap(TouchStats::lpLoop);
+               toBooks();
+               LhPWrite(P, ks, s, adds, bm);
+               for (int c = 0; c < P.nc; c++)
+                  wrOn[c] = P.Depth(c, s) > 0.0;
+               adds = 0;
+               if (!wrote)
+                  evNew.clear();
+               wrote = true;
+               ts.lhReports++;
+               afterStep();
+               lap(TouchStats::lpReport);
+            }
+         }
+         lap(TouchStats::lpLoop);
+         toBooks();
+         LhPWrite(P, ks, s, adds, bm);
+         LhPImp(P, ks, impF, impG, bm);
+         evNew.clear();
+         lhPLastSaved = nullptr;
+         if (why == 1)
+         {
+            ts.lhSep++;
+            for (int c = 0; c < P.nc; c++)
+               if (hitC[c] && item[ks[c]].touching)
+                  LawOpen(ks[c]);
+         }
+         else if (why == 2 || why == 4)
+         {
+            lhHanded = true;
+            ts.lhHand += why == 2 ? 1 : 0;
+         }
+         else if (canCarry)
+         {
+            std::vector<LhPairCarry> &st = LhPStore();
+            st.emplace_back();
+            LhPairCarry &k = st.back();
+            k.P = P;
+            k.P.h = h;
+            k.ball[0] = ball[bm[0]].key;
+            k.ball[1] = ball[bm[1]].key;
+            k.cycle = LhCycle();
+            k.kind = kind;
+            for (int c = 0; c < P.nc; c++)
+            {
+               k.sk[c] = P.type[c] == 0 ? shape[item[ks[c]].s]->Key() : nullptr;
+               k.dprev[c] = dprev[c];
+               k.hitC[c] = hitC[c];
+               k.prevOn[c] = prevOn[c];
+            }
+            std::memcpy(k.s, s, sizeof(double) * (size_t)ns);
+            k.hPrev = hPrev;
+            k.hasPrev = hasPrev;
+            k.tHold = tHold;
+            k.tl = tl;
+            k.lag = dt - tLoc;
+            for (int i = 0; i < 2; i++)
+            {
+               k.c[i] = ball[bm[i]].c;
+               k.v[i] = ball[bm[i]].v;
+               k.w[i] = ball[bm[i]].w;
+            }
+            k.us = cr != nullptr ? cr->us : 0.0;
+            k.steps = (cr != nullptr ? cr->steps : 0) + steps;
+            lhPLastSaved = &k;
+            done = dt;
+            ts.lhSaved++;
+            ts.lhPSaved++;
+         }
+         else
+            ts.lhCut++;
+         lap(TouchStats::lpWrite);
+         if (lhPLastSaved == nullptr)
+         {
+            evMem.assign((size_t)ni, 0);
+            for (int k = 0; k < ni; k++)
+               evMem[(size_t)k] = item[k].touching ? 1 : 0;
+            EvJudge();
+         }
+         lap(TouchStats::lpJudge);
+         afterStep();
+         lap(TouchStats::lpAfter);
+         ts.lhTaken += cr == nullptr ? 1 : 0;
+         ts.lhPTaken += cr == nullptr ? 1 : 0;
+         ts.lhSteps += steps;
+         lhLastSteps = steps;
+         ts.lhRounds += rounds;
+         ts.lhRiseRedo += P.redo;
+         const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+         ts.lhUs += us;
+         ts.lhUsMax = std::max(ts.lhUsMax, us);
+         if (chk)
+         {
+            const double e = Energy() + books.Losses() - books.driveJ - eChk0;
+            ts.lhBookAbs = std::max(ts.lhBookAbs, std::fabs(e));
+            ts.lhBookGain = std::max(ts.lhBookGain, e);
+            ts.lhBookOver += std::fabs(e) > 1e-6 ? 1 : 0;
+            ts.lhPBookAbs = std::max(ts.lhPBookAbs, std::fabs(e));
+         }
+         ts.lhPRiseMax = std::max(ts.lhPRiseMax, riseMax);
+         lap(TouchStats::lpCheck1);
+         ph[TouchStats::lpSolveR] = P.tk[0];
+         ph[TouchStats::lpDepth] = P.tk[1];
+         ph[TouchStats::lpFinish] = P.tk[2];
+         ph[TouchStats::lpEnergy] = P.tk[3];
+         for (int p = 0; p < TouchStats::lpN; p++)
+            ts.lhPh[3][p] += ph[p];
+         ts.lhPhHits[3] += cr == nullptr ? 1 : 0;
+         ts.lhPhSteps[3] += steps;
+         ts.lhPhRounds[3] += rounds;
+         ts.lhPhIts[3] += P.dIts;
+         return 1;
+      }
+      // local_hit build 5: a carried pair hit handed back to the event points at the cycle's start (as LhHandBack: one step of the lag, written, the law's separation if
+      // every struck contact opens there, judged as an event's end)
+      template <class AfterStep>
+      void LhHandBackPair(const LhPairCarry &cr, const int *bm, const int *ks, const AfterStep &afterStep)
+      {
+         TouchStats &ts = touchStats;
+         static const bool chk = getenv("VPX_GROUP_STATS") != nullptr;
+         const double eChk0 = chk ? Energy() + books.Losses() - books.driveJ : 0.0;
+         LhPair &P = lhP;
+         P = cr.P;
+         P.redo = 0;
+         double s[LhPair::kS] = {}, y[LhPair::kS] = {}, d0s[LhPair::kC] = {}, impF[LhPair::kC][2][6] = {}, impG = 0.0;
+         const int ns = 18 + 7 * P.nc;
+         std::memcpy(s, cr.s, sizeof(double) * (size_t)ns);
+         int adds = 0;
+         if (cr.lag > 0.0)
+         {
+            P.h = cr.lag;
+            const int r = P.Step(s, y, cr.dprev, cr.hPrev, cr.hasPrev, d0s);
+            if (r < 0)
+               ts.lhBackFail++;
+            else
+            {
+               double lN = 0.0, lS = 0.0, lD = 0.0, lR = 0.0, lT = 0.0;
+               P.Losses(s, y, lN, lS, lD, lR, lT);
+               books.normalLossJ += lN;
+               books.slipJ += lS;
+               books.shearDampJ += lD;
+               books.rollJ += lR;
+               books.twistJ += lT;
+               ts.lhRiseMax = std::max(ts.lhRiseMax, P.rise);
+               ts.lhPRiseMax = std::max(ts.lhPRiseMax, P.rise);
+               if (ImpOn())
+               {
+                  for (int c = 0; c < P.nc; c++)
+                     for (int i = 0; i < 2; i++)
+                     {
+                        double f[6];
+                        P.ContactImp(c, i, f);
+                        for (int k = 0; k < 6; k++)
+                           impF[c][i][k] = f[k] * P.h;
+                     }
+                  impG = P.h;
+               }
+               std::memcpy(s, y, sizeof(double) * (size_t)ns);
+               adds = 1;
+               ts.lhSteps++;
+               ts.lhRounds += r;
+            }
+         }
+         LhPWrite(P, ks, s, adds, bm);
+         LhPImp(P, ks, impF, impG, bm);
+         bool sep = true;
+         for (int c = 0; c < P.nc; c++)
+            if (cr.hitC[c] && !P.Opening(c, s))
+               sep = false;
+         if (sep)
+            for (int c = 0; c < P.nc; c++)
+               if (cr.hitC[c] && ks[c] >= 0 && item[ks[c]].touching)
+                  LawOpen(ks[c]);
+         evMem.assign((size_t)ni, 0);
+         for (int k = 0; k < ni; k++)
+            evMem[(size_t)k] = item[k].touching ? 1 : 0;
+         EvJudge();
+         afterStep();
+         lhHanded = true;
+         ts.xUsMax[0][3] = std::max(ts.xUsMax[0][3], (double)cr.us);
+         if (chk)
+         {
+            const double e = Energy() + books.Losses() - books.driveJ - eChk0;
+            ts.lhBookAbs = std::max(ts.lhBookAbs, std::fabs(e));
+            ts.lhBookGain = std::max(ts.lhBookGain, e);
+            ts.lhBookOver += std::fabs(e) > 1e-6 ? 1 : 0;
+            ts.lhPBookAbs = std::max(ts.lhPBookAbs, std::fabs(e));
+         }
+      }
+      // local_hit build 5: the carried pair hits of this group's balls at the cycle's start (as LhCarryIn): stale unless saved in the cycle before with both balls where they
+      // were written; split (dropped) when this group holds one ball of the pair; resumed (LocalPair) when the group is the two balls alone (LhPairOk) with every held contact
+      // found (the pair with the same a and b), no other surface within reach and each held face one plane over it; else handed back (LhHandBackPair). -1: the cycle lost
+      template <class AfterStep>
+      int LhPairIn(const double dt, double &done, int &guard, const AfterStep &afterStep)
+      {
+         std::vector<LhPairCarry> &st = LhPStore();
+         TouchStats &ts = touchStats;
+         constexpr int kC = LhPair::kC;
+         size_t j = 0;
+         while (j < st.size())
+         {
+            int bm[2] = { -1, -1 };
+            if (st[j].cycle == LhCycle())   // (saved in this cycle, by a pair resumed above: not a carry into it)
+            {
+               j++;
+               continue;
+            }
+            for (int bi = 0; bi < nb; bi++)
+               for (int i = 0; i < 2; i++)
+                  if (ball[bi].key != nullptr && ball[bi].key == st[j].ball[i])
+                     bm[i] = bi;
+            if (bm[0] < 0 && bm[1] < 0)
+            {
+               j++;
+               continue;
+            }
+            lhPCr = st[j];
+            LhPairCarry &cr = lhPCr;
+            st[j] = st.back();
+            st.pop_back();
+            if (bm[0] < 0 || bm[1] < 0)
+            {
+               ts.lhPSplit++;
+               continue;
+            }
+            const auto same = [](const V3 &a, const V3 &b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+            bool fresh = cr.cycle == LhCycle() - 1 && set.g.x == cr.P.g[0] && set.g.y == cr.P.g[1] && set.g.z == cr.P.g[2];
+            for (int i = 0; i < 2; i++)
+               fresh = fresh && same(ball[bm[i]].c, cr.c[i]) && same(ball[bm[i]].v, cr.v[i]) && same(ball[bm[i]].w, cr.w[i]);
+            if (!fresh)
+            {
+               ts.lhStale++;
+               continue;
+            }
+            int ks[kC];
+            bool found = true;
+            for (int c = 0; c < cr.P.nc; c++)
+            {
+               ks[c] = -1;
+               for (int k = 0; k < ni && ks[c] < 0; k++)
+               {
+                  const Item &it = item[k];
+                  if (cr.P.type[c] == 1 ? it.a == bm[0] && it.b == bm[1] : it.a == bm[cr.P.ca[c]] && it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->Key() == cr.sk[c])
+                     ks[c] = k;
+               }
+               found = found && ks[c] >= 0;
+            }
+            long *back = nullptr;
+            if (!LhPairOk(bm[0], bm[1]))
+               back = &ts.lhBackGroup;
+            else if (!found)
+               back = &ts.lhBackMissing;
+            else
+            {
+               const double tR = std::min(cr.tHold - cr.tl, dt + cr.lag);
+               for (int k = 0; k < ni && back == nullptr; k++)
+               {
+                  bool held = false;
+                  for (int c = 0; c < cr.P.nc; c++)
+                     held = held || ks[c] == k;
+                  if (held)
+                     continue;
+                  const Ball &B = ball[item[k].a];
+                  Hit hp;
+                  Probe(item[k], ball, hp);
+                  if (hp.delta > -(B.v.Length() + set.g.Length() * tR) * tR)
+                     back = &ts.lhBackNear;
+               }
+               for (int c = 0; c < cr.P.nc && back == nullptr; c++)
+               {
+                  if (cr.P.type[c] != 0)
+                     continue;
+                  const Ball &B = ball[bm[cr.P.ca[c]]];
+                  if (!shape[item[ks[c]].s]->OnePlane(B.c, B.R, (B.v.Length() + set.g.Length() * tR) * tR, V3(cr.P.n[c][0], cr.P.n[c][1], cr.P.n[c][2])))
+                     back = &ts.lhBackPlane;
+               }
+            }
+            if (back != nullptr)
+            {
+               (*back)++;
+               ts.lhBack++;
+               LhHandBackPair(cr, bm, ks, afterStep);
+               continue;
+            }
+            ts.lhResumed++;
+            for (int c = 0; c < cr.P.nc; c++)
+               lhPKs[c] = ks[c];
+            const auto t0 = std::chrono::steady_clock::now();
+            const int r = LocalPair(dt, done, guard, afterStep, cr.kind, &cr, bm[0], bm[1]);
+            if (r < 0)
+               return -1;
+            const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+            XAdd(0, 3, us, lhLastSteps, true);
+            if (lhPLastSaved != nullptr)
+               lhPLastSaved->us += us;
+            else
+               ts.xUsMax[0][3] = std::max(ts.xUsMax[0][3], cr.us + us);
+         }
+         return 0;
+      }
+      static std::vector<LhPairCarry> &LhPStore()
+      {
+         static std::vector<LhPairCarry> st;
+         return st;
+      }
+      // local_hit build 5: the carry stores' purge at a cycle's start (ContactSystem::Step, after LhCycle moved on): a carry not saved in the cycle just ended can never be
+      // resumed (its ball removed, or not stepped by a group with the key on): dropped. Returns how many
+      static long LhPurge()
+      {
+         const long c = LhCycle() - 1;
+         std::vector<LhCarry> &a = LhStore();
+         std::vector<LhPairCarry> &b = LhPStore();
+         const size_t n = a.size() + b.size();
+         a.erase(std::remove_if(a.begin(), a.end(), [c](const LhCarry &k) { return k.cycle != c; }), a.end());
+         b.erase(std::remove_if(b.begin(), b.end(), [c](const LhPairCarry &k) { return k.cycle != c; }), b.end());
+         return (long)(n - a.size() - b.size());
+      }
+      // build 5 counters (TouchStats x*): one event's time by path (0 local hit, 1 event points) and kind (TouchStats::xKind), its steps or points; carried: a resumed piece
+      void XAdd(const int path, const int kx, const double us, const long n, const bool carried)
+      {
+         TouchStats &ts = touchStats;
+         ts.xHits[path][kx]++;
+         ts.xCarried[path][kx] += carried ? 1 : 0;
+         ts.xPts[path][kx] += n;
+         ts.xUs[path][kx] += us;
+         ts.xList[path][kx].push_back((float)us);
+      }
+      // local_hit build 4: the carried hits, per ball (LhCarry), and the owner's cycle count (ContactSystem::Step moves it on: a carry holds into the next cycle only)
+      static std::vector<LhCarry> &LhStore()
+      {
+         static std::vector<LhCarry> st;
+         return st;
+      }
+      static long &LhCycle()
+      {
+         static long n = 0;
+         return n;
+      }
+      // the time a ball starts this cycle behind (a hit carried into it, LhCarry::lag; 0: none): its travel this cycle is over the cycle and this (the owner's travel bounds)
+      static double LhLag(const void *const ballKey)
+      {
+         for (const LhCarry &k : LhStore())
+            if (k.ball == ballKey && k.cycle == LhCycle() - 1)
+               return k.lag;
+         for (const LhPairCarry &k : LhPStore())   // (build 5: a ball of a carried pair hit)
+            if ((k.ball[0] == ballKey || k.ball[1] == ballKey) && k.cycle == LhCycle() - 1)
+               return k.lag;
+         return 0.0;
+      }
       // Steps until dt is covered. capStep: the caller's own bound on a step; afterStep: after each. False: a step failed, and done says how far it got (time is lost, no energy can appear)
       template <class CapStep, class AfterStep>
       bool StepsOver(const double dt, double &done, const CapStep &capStep, const AfterStep &afterStep)
@@ -2055,12 +5183,134 @@ namespace GroupStep
          struct CycOff { bool &f; explicit CycOff(bool &b) : f(b) {} ~CycOff() { f = false; } } cycOff(cycOn);   // part finder: the cycle's lists end with it
          FinderCycleStart(dt);
          SkipCycleStart();
+         const bool ev = EvOn();
+         if (ev)
+            tpArmed.assign((size_t)ni, 1);
+         lhHanded = false;   // (local_hit: a hand-over holds for its own cycle)
+         evNew.clear();
+         if (ev && set.localHit && !LhStore().empty() && LhCarryIn(dt, done, guard, afterStep) < 0)   // (local_hit build 4: a carried hit goes on before anything else steps its ball)
+            return false;
+         if (ev && set.localHit && !LhPStore().empty() && LhPairIn(dt, done, guard, afterStep) < 0)   // (build 5: and a carried ball-ball hit)
+            return false;
          while (done < dt - 1e-12)
          {
-            const double hChoice = std::min(ChooseStep(), dt - done);
+            if (ev)   // hit_event F2, F3: a touch the last step ended on, or a closed contact carried as a hit: the event
+            {
+               bool hit = !evNew.empty();
+               for (int k = 0; !hit && k < ni; k++)
+                  hit = item[k].touching && !item[k].lasting;
+               if (hit)
+               {
+                  TouchStats &ts = touchStats;
+                  const uint64_t kq0 = __rdtsc();   // (build 3: the kind judgement's time, lhPh)
+                  int kind = nb == 1 && np == 0 ? 0 : 2;   // (build 2 counters: the hit's kind, TouchStats kHits; judged before LocalHit clears evNew)
+                  for (int k = 0; kind < 2 && k < ni; k++)
+                  {
+                     bool struck = item[k].touching && !item[k].lasting;
+                     for (const EvTouch &t : evNew)
+                        struck = struck || t.k == k;
+                     if (!struck)
+                        continue;
+                     const Item &it = item[k];
+                     if (it.b >= 0 || it.s < 0 || shape[it.s] == nullptr || shape[it.s]->part >= 0)
+                        kind = 2;
+                     else if (!shape[it.s]->Floor())
+                        kind = 1;
+                  }
+                  const bool xCarry = evNew.empty();   // (build 5: the event's kind by what it holds, TouchStats x*; judged before LocalHit or EventRun changes the state)
+                  int xKind = kind;
+                  if (kind == 2)
+                  {
+                     if (nb >= 2)
+                        xKind = np > 0 ? 6 : 3;
+                     else
+                     {
+                        int rank = 0;   // (the struck member that names it: 4 ring, 3 flipper, 2 skirt, 1 other part or no shape, 0 static only)
+                        for (int k = 0; k < ni; k++)
+                        {
+                           bool struck = item[k].touching && !item[k].lasting;
+                           for (const EvTouch &t : evNew)
+                              struck = struck || t.k == k;
+                           if (!struck)
+                              continue;
+                           const Item &it = item[k];
+                           int r = 0;
+                           if (it.b >= 0 || it.s < 0 || shape[it.s] == nullptr)
+                              r = 1;
+                           else if (shape[it.s]->part >= 0)
+                           {
+                              static const int rOf[4] = { 1, 4, 2, 3 };   // (Shape::PartSurfaceKind: 0 other, 1 ring, 2 skirt, 3 flipper)
+                              const int pk = shape[it.s]->PartSurfaceKind();
+                              r = rOf[pk >= 0 && pk < 4 ? pk : 0];
+                           }
+                           rank = std::max(rank, r);
+                        }
+                        static const int kOf[5] = { 7, 5, 8, 4, 2 };
+                        xKind = np == 0 && rank == 0 ? 5 : kOf[rank];
+                     }
+                  }
+                  const auto kT0 = std::chrono::steady_clock::now();
+                  if (set.localHit)   // local_hit (HitDesign): the hit as its own problem when it qualifies (LocalHit; build 5: two balls alone, LocalPair), else the event points
+                  {
+                     const uint64_t kq1 = __rdtsc();
+                     if (ts.lhTsc0 == 0)   // (build 3: the phase clock's zero)
+                     {
+                        ts.lhTsc0 = kq1;
+                        ts.lhClk0 = kT0;
+                     }
+                     const bool pair = nb == 2 && np == 0;
+                     const int lh = pair ? LocalPair(dt, done, guard, afterStep, kind) : LocalHit(dt, done, guard, afterStep, kind);
+                     if (lh < 0)
+                        return false;
+                     if (lh > 0)
+                     {
+                        const int pk = pair ? 3 : kind;   // (lhPh: kind 3 the pair hits)
+                        ts.lhPh[pk][TouchStats::lpKind] += kq1 - kq0;
+                        ts.lhPh[pk][TouchStats::lpTotal] += __rdtsc() - kq0;
+                        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - kT0).count();
+                        ts.kHits[0][kind]++;
+                        ts.kSteps[0][kind] += lhLastSteps;
+                        ts.kUs[0][kind] += us;
+                        XAdd(0, xKind, us, lhLastSteps, false);
+                        double *const savedUs = pair ? (lhPLastSaved != nullptr ? &lhPLastSaved->us : nullptr) : (lhLastSaved != nullptr ? &lhLastSaved->us : nullptr);
+                        if (savedUs != nullptr)   // (build 4: a carried hit's worst is its whole time, taken when it ends)
+                           *savedUs += us;
+                        else
+                        {
+                           ts.kUsMax[0][kind] = std::max(ts.kUsMax[0][kind], us);
+                           ts.xUsMax[0][xKind] = std::max(ts.xUsMax[0][xKind], us);
+                        }
+                        continue;
+                     }
+                  }
+                  const long pts0 = ts.hitPoints;
+                  const auto evT0 = std::chrono::steady_clock::now();   // (local_hit counters: an event-point event's whole time, its points' afterStep included)
+                  if (!EventRun(dt, done, guard, capStep, afterStep))
+                     return false;
+                  const auto evT1 = std::chrono::steady_clock::now();
+                  const double evUs = std::chrono::duration<double, std::micro>(evT1 - evT0).count(), kUs = std::chrono::duration<double, std::micro>(evT1 - kT0).count();
+                  touchStats.evTimed++;
+                  touchStats.evUs += evUs;
+                  touchStats.evUsMax = std::max(touchStats.evUsMax, evUs);
+                  ts.kHits[1][kind]++;
+                  ts.kSteps[1][kind] += ts.hitPoints - pts0;
+                  ts.kUs[1][kind] += kUs;
+                  ts.kUsMax[1][kind] = std::max(ts.kUsMax[1][kind], kUs);
+                  XAdd(1, xKind, kUs, ts.hitPoints - pts0, xCarry);
+                  ts.xUsMax[1][xKind] = std::max(ts.xUsMax[1][xKind], kUs);
+                  continue;
+               }
+            }
+            const uint64_t epT0 = EvProfOn() ? __rdtsc() : 0;   // (VPX_EVAL_PROF: the step's raw time, ChooseStep to Step's return)
+            double hChoice;
+            {
+               EpScope eps(epChoose);
+               hChoice = std::min(ChooseStep(), dt - done);
+            }
             double h;
             {
                PhaseScope ps(phDiag);   // (the owner's cap and its STEP_RULE row)
+               EpScope eps(epCap);
                h = capStep(hChoice);
             }
             double usIn[phN];
@@ -2072,7 +5322,17 @@ namespace GroupStep
                   usIn[i] = Clock().us[i];
                tStep = std::chrono::steady_clock::now();
             }
+            const long epR0 = books.rounds;
             const double taken = Step(h);
+            if (EvProfOn())   // (VPX_EVAL_PROF: the step's raw time and counts; the file rewritten every 20000 steps)
+            {
+               EvProf &ep = EP();
+               ep.rawStep += __rdtsc() - epT0;
+               ep.steps++;
+               ep.rounds += books.rounds - epR0;
+               if (ep.steps % 20000 == 0)
+                  EpWrite();
+            }
             if (ClampFile() != nullptr)
                ClampFlush();
             double stepUs = 0.0, inStep = 0.0;
@@ -2088,6 +5348,14 @@ namespace GroupStep
                return false;
             }
             done += taken;
+            if (ev)   // hit_event F1: every item armed by this step but the prediction that set it and ended with no touch
+            {
+               if ((int)tpArmed.size() < ni)
+                  tpArmed.resize((size_t)ni, 1);
+               std::fill(tpArmed.begin(), tpArmed.end(), (char)1);
+               if (evDisarm >= 0 && evDisarm < ni)
+                  tpArmed[(size_t)evDisarm] = 0;
+            }
             {
                PhaseScope ps(phAfter);
                afterStep();
@@ -2117,6 +5385,33 @@ namespace GroupStep
             vs = vs + hp.c[j].V() * part[sh.part]->Coord(hp.c[j].coord).rate;
          return vs;
       }
+      // a ball's contact with a surface or part that has stored nothing at the depth it is at now: its zero is its raw depth now (its energy 0); counts from there, the zero
+      // following it out (Accept). patch_zero (Z4): a zero per raw patch; a union of terms: each term its own raw depth
+      void ZeroInside(Item &it) const
+      {
+         Hit hp;
+         it.dZero = 0.0;
+         it.tZero.clear();
+         if (shape[it.s]->patchZero)
+         {
+            FirstSightPatches(it, hp);
+            return;
+         }
+         Probe(it, ball, hp);
+         it.dZero = std::max(hp.delta, 0.0);
+         if (it.dZero > 0.0 && hp.nt > 0)   // a union of terms: each term takes its own raw depth as its zero
+         {
+            it.dZero = 0.0;
+            for (int t = 0; t < hp.nt; t++)
+               if (hp.t[t].d > 0.0)
+               {
+                  it.tZero.emplace_back(hp.t[t].id, hp.t[t].d);
+                  it.dZero = std::max(it.dZero, hp.t[t].d);
+               }
+            if (set.jointZeroFloor)
+               it.FloorJointZeros(hp);
+         }
+      }
       // After Configure: a part's own contact goes on as it was kept (touching, stretch, zero); one not touching that is already inside has stored nothing, its depth is its zero
       void SetShapeItem(const int k, const bool wasTouching, const double zero, const V3 &xi, const RubberContact::RollAngle &ra = RubberContact::RollAngle(),
                         const std::vector<std::pair<int, double>> *tZero = nullptr, const std::vector<RubberContact::PieceMem> *pm = nullptr, const bool pmMulti = false)
@@ -2125,25 +5420,8 @@ namespace GroupStep
          Hit hp;
          it.dZero = 0.0;
          it.tZero.clear();
-         if (!wasTouching && zero <= 0.0 && shape[it.s]->patchZero)   // patch_zero (Z4): a zero per raw patch
-            FirstSightPatches(it, hp);
-         else if (!wasTouching && zero <= 0.0)
-         {
-            Probe(it, ball, hp);
-            it.dZero = std::max(hp.delta, 0.0);
-            if (it.dZero > 0.0 && hp.nt > 0)   // a union of terms: each term takes its own raw depth as its zero
-            {
-               it.dZero = 0.0;
-               for (int t = 0; t < hp.nt; t++)
-                  if (hp.t[t].d > 0.0)
-                  {
-                     it.tZero.emplace_back(hp.t[t].id, hp.t[t].d);
-                     it.dZero = std::max(it.dZero, hp.t[t].d);
-                  }
-               if (set.jointZeroFloor)
-                  it.FloorJointZeros(hp);
-            }
-         }
+         if (!wasTouching && zero <= 0.0)
+            ZeroInside(it);
          else
          {
             it.dZero = zero;
@@ -2161,6 +5439,7 @@ namespace GroupStep
          it.kStored = false;
          Probe(it, ball, hp);
          it.touching = hp.delta > 0.0;
+         it.lasting = false;   // (lasting_rule: the caller restores it with the stretch)
          if (it.touching)
             TakeLaw(it, hp);
          else
@@ -2188,6 +5467,7 @@ namespace GroupStep
          {
             it.xi = V3();
             it.ra = RubberContact::RollAngle();
+            it.lasting = false;
          }
       }
 
@@ -2202,9 +5482,39 @@ namespace GroupStep
          double unsteadyVal = 0.0, unsteadyLim = 0.0;   // that test's value and limit (m/s, m/s^2, m/s)
          int term = -1;                      // >= 0: the contact's term (Hit::t) whose arrival set the step (termArrival); delta and dDot are then that term's
          int entry = -1;                     // >= 0: the contact's entry (Hit::en, step pieces) that set the step; rule is then its own + 10 (11 stiffness, 13 arrival, 17 steady clock); delta and dDot its
+         // lasting_rule (VPX_STEP_RULE): the contact that would have set the step under the old rule (the contacts' rules only; a part's rule is not in it), that step (s),
+         // its lasting state (-1 not tested, 0 a hit, 1 lasting) and its E_vib, E_unload (J)
+         int oldItem = -1, oldLasting = -1;
+         double oldH = 0.0, oldEVib = 0.0, oldEUnload = 0.0;
       };
       mutable StepDiag diag;
+      mutable bool stepLasting = false;   // lasting_rule: the step ChooseStep chose has a lasting contact (its halvings are booked apart)
 
+      // lasting_rule: the slow balance depth on law L, F(d) = f (F rising from 0). Newton from above the root (F convex in the Hertz part: it comes down to it), bisection as its net
+      static double BalanceDepth(const Item &L, const double f)
+      {
+         if (!(f > 0.0) || !(L.kH > 0.0))
+            return 0.0;
+         double hi = std::pow(f / L.kH, 2.0 / 3.0) + (L.kb > 0.0 ? f / L.kb : 0.0);   // above the root: a layer only makes it shallower; the bend's share in series
+         if (L.cL > 0.0)
+            hi = std::min(hi, L.hL * (1.0 - 1e-9));
+         double lo = 0.0, d = hi;
+         for (int i = 0; i < 100; i++)
+         {
+            const double r = L.F(d) - f;
+            (r > 0.0 ? hi : lo) = d;
+            if (std::fabs(r) <= 1e-13 * f)
+               break;
+            const double k = L.K(d);
+            double dn = k > 0.0 ? d - r / k : 0.5 * (lo + hi);
+            if (!(dn > lo && dn < hi))
+               dn = 0.5 * (lo + hi);
+            if (std::fabs(dn - d) <= 1e-15 * d)
+               break;
+            d = dn;
+         }
+         return d;
+      }
       // the depth an approach at closing speed v reaches on law L (all the closing energy into the squash): the stiffness while it lasts (ChooseStep; touch_predict's size d)
       double ReachDepth(const Item &L, const double v) const { return ReachDepth(L, v, L.mRed); }
       double ReachDepth(const Item &L, const double v, const double mRed) const   // (mRed: the mass the touch meets, a part's body with the ball's: ChooseStep's L.mRed)
@@ -2258,6 +5568,176 @@ namespace GroupStep
       mutable int tpSet = -1;     // the prediction that set the step (-1 none) and its h
       mutable double tpH = 0.0;
       bool tpCounted = false;     // (Step: the step's prediction is counted once)
+      // hit_event (design 3.11 F1-F4): on with touch_predict and lasting_rule, never under VPX_GROUP_HFIX
+      bool EvOn() const { return set.hitEvent && set.touchPredict && set.lastingRule && GroupFixedStepS() <= 0.0; }
+      struct EvTouch { int k; double v, mRed; };   // a touch the accepted step ended on: its item, closing speed at the end (m/s), the mass it meets (kg)
+      mutable std::vector<EvTouch> evNew;   // (TouchEnd: the last solve's touches; the step's own once accepted)
+      mutable int evDisarm = -1;            // (TouchEnd: the prediction that set the step, not touched at its end: disarmed for the next step)
+      mutable std::vector<char> tpArmed;    // per item: its prediction may set a step (F1: off after its own step ended without its touch, until a step that did not end on it)
+      static constexpr int kEvBacks = 8;    // go-backs after which a past touch is taken where it is
+      // the running event: eventMode (Step: a touch in a point is landed, F3), members (evMem: 0 none, 1 member, 2 landed this point: not judged at it), each member's frozen
+      // frame (F2: the Hit probed at the point's start and the ball centres then; re-taken at each point's start)
+      bool eventMode = false;
+      std::vector<char> evMem;
+      std::vector<int> evLanded;   // (Step: items landed in this point)
+      struct EvFrozen { bool on = false; Hit H; V3 cA, cB; };
+      std::vector<EvFrozen> evFz;
+      // local_hit: a hit handed to the lasting path in this cycle (the cycle's later hits on event points); the local problem, its contacts' laws; scratch
+      bool lhHanded = false;
+      long lhLastSteps = 0;   // (build 2 counters: the last local hit's steps)
+      LhCarry *lhLastSaved = nullptr;   // (build 4: the carry the last LocalHit saved, for its time; nullptr: it ended)
+      int lhKs[LhSolve::kC] = {};       // (build 4: a resumed hit's contacts' items, LhCarryIn to LocalHit)
+      LhSolve lhS;
+      LhPair lhP;                       // (build 5: the pair hit's problem, a resumed one's carry, its contacts' items, the carry the last LocalPair saved)
+      LhPairCarry lhPCr;
+      int lhPKs[LhPair::kC] = {};
+      LhPairCarry *lhPLastSaved = nullptr;
+      Item lhL[LhSolve::kC];
+      std::vector<char> lhNew;
+      std::vector<int> lhNearK;
+      std::vector<double> lhNearD;
+      // compact_contact (runs/2026-12-03-compact): an item pressed on the inside of one face of a static mesh at the attempt's start. H its start read (no entries), c0 ball a's
+      // centre there, v / m the face's corners and in-plane inward edge normals (the foot of c is inside the face while (c - v_i) . m_i > 0), gap2 the square of how far the
+      // centre may move from c0 with that face still the surface's nearest piece (CompactBegin). Kept per attempt; off once a read leaves it (one switch per attempt at most)
+      struct CompactRec { bool on = false; long stamp = -1; Hit H; V3 c0, v[3], m[3]; double gap2 = 0.0; };   // (stamp: the positions it was taken at; any change ends it)
+      mutable std::vector<CompactRec> cpRec;
+      static bool CompactCheckOn() { static const bool on = []() { const char *const e = getenv("VPX_COMPACT_CHECK"); return e != nullptr && atoi(e) != 0; }(); return on; }
+      static void CpCount(std::atomic<long long> &n, const long long add, const char *what, const unsigned ms)   // running totals, logged at 1, 2, 4, ... (the bench never closes the table)
+      {
+         if (add <= 0)
+            return;
+         const long long was = n.fetch_add(add), c = was + add;
+         if (was == 0 || (c ^ was) > was)
+            PLOGI << "compact_contact: " << c << " " << what << " (table time " << ms << " ms)";
+      }
+      // compact_contact: item k's record from its start read h0 (fromNow: the step-start read with the other pieces' entries). On when ball a touches a static mesh's ONE face
+      // with its centre's foot strictly inside it (the read's own normal is the face's: kind 0), no union, peaks, columns, per-patch zero or groups carried from the last step.
+      // The face's depth there is d(c) = d0 - n . (c - c0), exact: the plane's distance is linear in c. Today's read answers with the surface's deepest piece, so this face
+      // stays its answer while d(c) beats every other piece's depth; each depth moves at most as far as the centre (a distance is 1-Lipschitz), so the centre may move
+      // (d0 - d_j) / 2 for every entry j (the other pieces in the ball's list, their depths at c0), and stay inside the ball's face query (QueryRoom: a face outside it is at
+      // least room0 - |c - c0| beyond R, so also (d0 + room0) / 2). Pieces not listed as entries: this face's flat group (coplanar: never nearer while the foot is inside this
+      // face) and the faces past its convex edges (their nearest point lies on this face's edge); the check mode tests both (VPX_COMPACT_CHECK)
+      void CompactBegin(const int k, const Hit &h0, const bool fromNow)
+      {
+         if ((int)cpRec.size() < ni)
+            cpRec.resize((size_t)ni);
+         CompactRec &r = cpRec[(size_t)k];
+         r.on = false;
+         if (!set.compactContact || !fromNow)
+            return;
+         const Item &it = item[k];
+         if (it.b >= 0 || it.s < 0 || !it.touching || it.pmMulti || PatchZeroItem(it) || shape[it.s] == nullptr || shape[it.s]->part >= 0)
+            return;
+         if (eventMode && k < (int)evFz.size() && evFz[(size_t)k].on)
+            return;
+         if (!(h0.delta > 0.0) || h0.npat != 1 || h0.npc != 1 || h0.pc[0] < 0 || h0.pd[0].g.kind != 3 || h0.np != 0 || h0.nt != 0 || h0.nc != 0 || h0.grad != 1.0
+             || h0.curvDist != 0.0 || !(h0.pat[0].d > 0.0) || h0.pat[0].pn != 1)
+            return;
+         const RubberContact::PieceGeo &g = h0.pd[0].g;
+         const V3 v[3] = { g.a, g.b, g.c };
+         V3 nf = (v[1] - v[0]).Cross(v[2] - v[0]);
+         const double ln = nf.Length();
+         if (!(ln > 0.0))
+            return;
+         nf = nf * (1.0 / ln);
+         if (std::fabs(nf.Dot(h0.n)) < 1.0 - 1e-9)   // (the read's normal is the face's: its inside, not an edge or a corner)
+            return;
+         const V3 c0 = ball[it.a].c;
+         V3 m[3];
+         for (int i = 0; i < 3; i++)
+         {
+            const V3 e = v[(i + 1) % 3] - v[i];
+            m[i] = h0.n.Cross(e);
+            if (m[i].Dot(v[(i + 2) % 3] - v[i]) < 0.0)
+               m[i] = m[i] * -1.0;
+            if (!((c0 - v[i]).Dot(m[i]) > 0.0))   // the foot of c0 strictly inside the face
+               return;
+         }
+         const double room0 = shape[it.s]->QueryRoom(c0), d0 = h0.delta;
+         if (!(room0 > 0.0))
+            return;
+         double gap = std::min(room0, 0.5 * (d0 + room0));
+         for (int j = 0; j < h0.ne; j++)
+            gap = std::min(gap, 0.5 * (d0 - h0.en[j].d));
+         if (!(gap > 0.0))
+            return;
+         r.on = true;
+         r.H = h0;
+         r.H.ne = 0;
+         r.c0 = c0;
+         r.gap2 = gap * gap;
+         r.stamp = stamp;
+         for (int i = 0; i < 3; i++)
+         {
+            r.v[i] = v[i];
+            r.m[i] = m[i];
+         }
+      }
+      // compact_contact: item k's reads at this move were compact (its record on at these positions; a read outside its region turns it off)
+      bool CompactOn(const int k) const
+      {
+         return set.compactContact && k < (int)cpRec.size() && cpRec[(size_t)k].on && cpRec[(size_t)k].stamp == stamp && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on);
+      }
+      // compact_contact: item k's read at the trial positions bs from its record (FrozenShift's arithmetic with no columns: each depth by its own normal); false = outside the
+      // record's region (today's read takes it)
+      bool CompactRead(const int k, const Ball *bs, Hit &h) const
+      {
+         const CompactRec &r = cpRec[(size_t)k];
+         const V3 c = bs[item[k].a].c;
+         const V3 a = c - r.c0;
+         if (!(a.Dot(a) < r.gap2))
+            return false;
+         for (int i = 0; i < 3; i++)
+            if (!((c - r.v[i]).Dot(r.m[i]) > 0.0))
+               return false;
+         h = r.H;
+         h.delta += h.grad * -h.n.Dot(a);
+         const V3 rel = a * -1.0;
+         if (h.one.s != 0.0)
+            h.one.d += h.one.n.Dot(rel);
+         for (int j = 0; j < h.npat; j++)
+            h.pat[j].d += h.pat[j].grad * h.pat[j].n.Dot(rel);
+         for (int j = 0; j < h.npc; j++)
+            if (h.pd[j].d != -1.0)   // (-1: no data)
+               h.pd[j].d += h.pd[j].n.Dot(rel);
+         return true;
+      }
+      // VPX_COMPACT_CHECK (diagnostic): today's read beside a compact one; a miss = depth apart by more than 1e-12 m or the normal by more than 1e-9 (the first 20 logged)
+      void CompactCheck(const Item &it, const Ball *bs, const Hit &hc, const char *where) const
+      {
+         static std::atomic<long long> nChk { 0 }, nMiss { 0 }, nPieces { 0 };
+         Hit l;
+         Probe(it, bs, l);
+         const double dd = std::fabs(l.delta - hc.delta), dn = (l.n - hc.n).Length();
+         CpCount(nChk, 1, "compact reads checked against today's read", pfMs);
+         CpCount(nPieces, l.npc != hc.npc || l.npat != hc.npat ? 1 : 0, "checked reads whose patches or pieces differ in number (not a miss: a coplanar or convex neighbour within R)", pfMs);
+         if (dd > 1e-12 || dn > 1e-9)
+         {
+            const long long c = ++nMiss;
+            if (c <= 20 || (c & (c - 1)) == 0)   // (the first 20, then running totals at 2^n)
+               PLOGW << "compact_contact check MISS " << c << " (" << where << "): ms " << pfMs << " ball " << it.a << " s " << it.s << " c (" << bs[it.a].c.x << ", " << bs[it.a].c.y << ", " << bs[it.a].c.z
+                     << ") depth compact " << hc.delta * 1e6 << " today " << l.delta * 1e6 << " um, n compact (" << hc.n.x << ", " << hc.n.y << ", " << hc.n.z << ") today (" << l.n.x << ", " << l.n.y << ", " << l.n.z
+                     << "), today's patches " << l.npat << " pieces " << l.npc << " first piece " << (l.npc > 0 ? l.pc[0] : -1) << " vs " << (hc.npc > 0 ? hc.pc[0] : -1);
+         }
+      }
+      int evPoint = 0;   // (VPX_EVAL_COST: the point of the running event being stepped, from 1; 0 = an ordinary step)
+      mutable double evWorstLive = 0.0, evWorstFd = 0.0;
+      mutable int evWorstK = -1;
+      mutable V3 evWorstMove;   // (the worst live-frozen difference's item and its ball's move since the freeze)
+      static bool FrozenCheckOn() { static const bool on = []() { const char *const e = getenv("VPX_HIT_FROZEN_CHECK"); return e != nullptr && atoi(e) != 0; }(); return on; }
+      static FILE *HitTraceFile()   // VPX_HIT_TRACE=<csv> (diagnostic, read once): one row per event
+      {
+         static FILE *const f = []() -> FILE * {
+            const char *const e = getenv("VPX_HIT_TRACE");
+            if (e == nullptr || !*e)
+               return nullptr;
+            FILE *const o = fopen(e, "w");
+            if (o != nullptr)
+               fprintf(o, "t_ms,done_us,kind,new_item,members,points,balls,parts,dur_us,h_point_us,landed,joined,live_frozen_um,worst_item,worst_move_um,fd_rel,tc_us,tc_kb_Npm,tc_mRed_g,tc_v_mps\n");
+            return o;
+         }();
+         return f;
+      }   // (VPX_HIT_FROZEN_CHECK: this event's worst |live - frozen| depth, m, and worst FD relative error at a freeze)
       // touch_predict design 3.8: each part's armed stops at the step's start, as the part stated them (StopNow, no acceleration: a = 0). No time limit:
       // the Step checks each solve's end against them and goes back (StopEnd). The next Step reads them while the positions are the same (tpStamp == stamp); a part freed in
       // the step states its own again (ListStops)
@@ -2414,13 +5894,20 @@ namespace GroupStep
       mutable Buf<double> paX, paRes, paJ, paQ, paAcc;
       mutable Buf<V3> paF, paM;
       mutable Buf<unsigned char> paSave;
-      mutable Buf<char> paDone;
-      const double *PartAccel(const int p) const
+      mutable Buf<char> paDone, paDoneS;
+      mutable Buf<double> paAccS;
+      mutable Buf<char> lastStart;   // lasting_rule: each item's lasting flag at ChooseStep's start (the loop rewrites the flags in place)
+      mutable Buf<V3> fSlowS;        // lasting_rule: each ball's net force from steady forces only now (ChooseStep)
+      // lasting_rule (brief2): PartAccelSlow, the same from steady forces only: the balls' loads of the items lasting at the step's start only (lastStart), the part's Eval
+      // with steadyOnly (no seat or compliant stop reaction), then SteadyHold (a seat or stop the steady forces press it onto holds it). Its own buffers (touch_predict's kept)
+      const double *PartAccelSlow(const int p) const { return PartAccel(p, true); }
+      const double *PartAccel(const int p, const bool slow = false) const
       {
-         double *const acc = (double *)paAcc + coordOff[p];
-         if (paDone[p])
+         double *const acc = (double *)(slow ? paAccS : paAcc) + coordOff[p];
+         char &done = slow ? paDoneS[p] : paDone[p];
+         if (done)
             return acc;
-         paDone[p] = 1;
+         done = 1;
          Part &P = *part[p];
          const int nc = P.NumCoords();
          for (int c = 0; c < nc; c++)
@@ -2462,7 +5949,7 @@ namespace GroupStep
          {
             const Item &it = item[k];
             const Hit &hk = hNow[k];
-            if (it.b >= 0 || !it.touching || hk.delta <= 0.0 || it.s < 0 || shape[it.s] == nullptr || shape[it.s]->part != p)
+            if (it.b >= 0 || !it.touching || hk.delta <= 0.0 || it.s < 0 || shape[it.s] == nullptr || shape[it.s]->part != p || (slow && !lastStart[k]))
                continue;
             const V3 f = hk.n * it.F(hk.delta) - it.xi * it.Kt(hk.delta);
             loadP = loadP - f;
@@ -2472,6 +5959,7 @@ namespace GroupStep
          P.guessAccel = set.partGuessAccel;
          P.gripInStep = set.gripInStep;
          P.WipeAttemptWork();
+         P.steadyOnly = slow;
          bool ok = P.BeginStep(ball, nb, h, X, off);
          for (int c = 0; ok && c < nc; c++)   // the free move (BeginStep's guess may carry the last step's acceleration: part_guess_accel)
             if (const int d = P.DofOf(c); d >= 0)
@@ -2527,23 +6015,45 @@ namespace GroupStep
                if (const int d = P.DofOf(c); d >= 0 && P.Coord(c).invM != 0.0)
                   acc[c] = 2.0 * b[d] / (h * h);
          }
+         P.steadyOnly = false;
          P.RestoreRecords(paSave);
          P.AfterRestore();
+         if (slow && ok)
+            P.SteadyHold(acc);   // (the state now: put back)
          return acc;
       }
 
-      // The step choice from the state now (accuracy only)
-      double ChooseStep() const
+      // lasting_rule (design 2.4 revised, brief2): the test of item k at depth delta > 0, closing speed dDot along n, from fSlowS and lastStart (SlowForces) and its probe hp
+      // (nq: a carried surface's columns; L: its law, L.mRed the mass the touch meets): E_vib < E_unload (ChooseStep's, and hit_event's JudgeItem)
+      bool LastingTest(const Item &it, const int k, const Hit &hp, const int nq, const Item &L, const double delta, const double dDot, const V3 &n, double &kEVib, double &kEUnload) const
       {
-         PhaseScope ps(phChoose);
-         double h = set.hMax;
-         StepDiag dg;
-         const bool tpOn = set.touchPredict && GroupFixedStepS() <= 0.0;   // (touch_predict; never under VPX_GROUP_HFIX)
-         tpList.clear();
-         tpSet = -1;
-         spList.clear();
-         for (int p = 0; tpOn && p < np; p++)   // (piece 2: no part's start acceleration formed yet)
-            paDone[p] = 0;
+         const V3 *const fSlow = fSlowS;
+         const Ball &A = ball[it.a];
+         V3 aSlow = fSlow[it.a] * (1.0 / A.m);   // (brief2: steady forces only)
+         if (it.b >= 0)
+            aSlow = aSlow - (ball[it.b].held ? ball[it.b].heldA : fSlow[it.b] * (1.0 / ball[it.b].m));
+         double aN = aSlow.Dot(n);
+         if (nq > 0)
+         {
+            const double *const qa = PartAccelSlow(shape[it.s]->part);
+            V3 aPt;
+            for (int j = 0; j < nq; j++)
+               aPt = aPt + hp.c[j].V() * qa[hp.c[j].coord];
+            aN -= aPt.Dot(n);
+         }
+         const double mR = L.mRed;
+         const double fOwn = it.touching && lastStart[k] ? it.F(delta) : 0.0;   // (fSlow's and PartAccelSlow's: a touching item lasting at the step's start only)
+         const double fBal = std::max(0.0, fOwn - mR * aN);
+         const double dBal = BalanceDepth(L, fBal);
+         const double uBal = L.V(dBal);
+         kEVib = 0.5 * mR * dDot * dDot + L.V(delta) - uBal - fBal * (delta - dBal);
+         kEUnload = fBal * dBal - uBal;
+         return kEVib < kEUnload || (kEVib == 0.0 && kEUnload == 0.0) || (it.lasting && fBal == 0.0);
+      }
+      // ChooseStep's start (also hit_event's judging, JudgeItem): fNetS, each ball's net force now, and fSlowS (lasting_rule), the same from steady forces only, with lastStart,
+      // each item's lasting flag now; hNow, each item's step-start probe at the positions now
+      void SlowForces(const bool tpOn) const
+      {
          V3 *const fNet = fNetS;   // the net force on each ball now: gravity, each touching contact's spring and shear stretch; with touch_predict each part's own force (BallForceNow)
          for (int i = 0; i < nb; i++)
          {
@@ -2558,6 +6068,14 @@ namespace GroupStep
             }
          }
          FormEnergy(ball, fNet);
+         // lasting_rule (brief2, design 2.4 revised): fSlow, each ball's net force from steady forces only: gravity, the held outside force, the fields (as fNet), the
+         // contacts lasting at the step's start (lastStart: their flags before this step's tests) and, with touch_predict, the parts' own forces (a cord's stretch and grip).
+         // Never a contact judged a hit (or untested) at the step's start
+         V3 *const fSlow = fSlowS;
+         for (int i = 0; set.lastingRule && i < nb; i++)
+            fSlow[i] = fNet[i];
+         for (int k = 0; set.lastingRule && k < ni; k++)
+            lastStart[k] = item[k].lasting ? 1 : 0;
          for (int k = 0; k < ni; k++)
          {
             const Item &it = item[k];
@@ -2569,11 +6087,44 @@ namespace GroupStep
                fNet[it.a] = fNet[it.a] + f;
                if (it.b >= 0)
                   fNet[it.b] = fNet[it.b] - f;
+               if (set.lastingRule && lastStart[k])
+               {
+                  fSlow[it.a] = fSlow[it.a] + f;
+                  if (it.b >= 0)
+                     fSlow[it.b] = fSlow[it.b] - f;
+               }
             }
          }
          if (tpOn)   // touch_predict: each part's own force on a ball now, not through an item (a cord's stretch and grip; design.md 2.7)
             for (int p = 0; p < np; p++)
+            {
                part[p]->BallForceNow(ball, nb, fNet);
+               if (set.lastingRule)
+                  part[p]->BallForceNow(ball, nb, fSlow);
+            }
+      }
+      // The step choice from the state now (accuracy only)
+      double ChooseStep() const
+      {
+         PhaseScope ps(phChoose);
+         double h = set.hMax;
+         StepDiag dg;
+         const bool tpOn = set.touchPredict && GroupFixedStepS() <= 0.0;   // (touch_predict; never under VPX_GROUP_HFIX)
+         const bool ev = EvOn();   // (hit_event, design 3.11 F1, F4)
+         if (ev && (int)tpArmed.size() < ni)   // (an item joined in the cycle: armed)
+            tpArmed.resize((size_t)ni, 1);
+         tpList.clear();
+         tpSet = -1;
+         spList.clear();
+         for (int p = 0; (tpOn || set.lastingRule) && p < np; p++)   // (piece 2, lasting_rule: no part's start acceleration formed yet)
+            paDone[p] = 0;
+         for (int p = 0; set.lastingRule && p < np; p++)
+            paDoneS[p] = 0;
+         stepLasting = false;
+         double hOld = set.hMax;   // (lasting_rule diagnostics: the contacts' step under the old rule)
+         SlowForces(tpOn);
+         V3 *const fNet = fNetS;
+         V3 *const fSlow = fSlowS;
          for (int k = 0; k < ni; k++)
          {
             const Item &it = item[k];
@@ -2593,6 +6144,8 @@ namespace GroupStep
             }
             // one object, or one entry of it (step pieces: another convex piece or a ridge of a static surface, Hit::en): the same rule. delta, n, curvDist: its depth,
             // normal and turning distance; e: its entry, -1 the object (runs/2026-11-22-ringcap design 2.5)
+            int kLast = -1;   // (lasting_rule: the item's test, -1 not tested, 0 a hit, 1 lasting, and its energies: its entries follow it)
+            double kEVib = 0.0, kEUnload = 0.0;
             const auto one = [&](const double delta, const V3 &n, const double curvDist, const int e) {
                const V3 vr = it.b >= 0 ? A.v - ball[it.b].v : A.v - vs;
                const double dDot = -vr.Dot(n);   // closing speed
@@ -2612,12 +6165,19 @@ namespace GroupStep
                for (int t = 0; terms && !termNear && t < hp.nt; t++)
                   termNear = hp.t[t].d > 0.0 || -hp.t[t].d < reach(std::max(termDot(hp.t[t]), set.vFloor), hp.t[t].n) + 1e-9;
                if (delta <= 0.0 && -delta >= reach(vc, n) + 1e-9 && !termNear)
+               {
+                  if (e < 0)
+                     it.lasting = false;   // (lasting_rule: open)
                   return;   // cannot be reached within the longest step
+               }
                Item L = it;
                if (!it.touching || e >= 0)   // (an entry: an untouched contact of the same material, its law from the item's probe)
-                  TakeLaw(L, hp);
+                  TakeLaw(L, hp);   // (Preps)
                if (invQ > 0.0)
+               {
                   L.mRed = 1.0 / (1.0 / A.m + invQ);
+                  L.Prep();   // (the law's constants with this mass; else the item's, Prepped when its law was taken: piece 1d)
+               }
                // the depth an approach at closing speed v reaches (all the closing energy into the squash): the stiffness while it lasts
                const auto reachDepth = [&](const double v) { return ReachDepth(L, v); };
                const double lo = reachDepth(vc);
@@ -2657,7 +6217,7 @@ namespace GroupStep
                      if (it.b >= 0)
                         aRel = aRel - (ball[it.b].held ? ball[it.b].heldA : fNet[it.b] * (1.0 / ball[it.b].m));
                      const double omNow = std::sqrt(L.K(delta) / L.mRed);
-                     steady = std::fabs(dDot) <= set.vSteady && std::fabs(aRel.Dot(n)) <= set.vSteady * omNow && (slipNow <= set.vSteady || (set.slideFree && slipNow * std::sqrt(ktE * L.mt) > L.mu * L.F(dE)));
+                     steady = std::fabs(dDot) <= set.vSteady && std::fabs(aRel.Dot(n)) <= set.vSteady * omNow && (slipNow <= set.vSteady || (set.slideFree && slipNow * std::sqrt(ktE * L.mt) > L.ShearLimC() * L.F(dE)));
                      if (!steady)
                      {
                         if (std::fabs(dDot) > set.vSteady)
@@ -2689,7 +6249,38 @@ namespace GroupStep
                   if (set.swingCap && 2.0 * amp <= set.epsRest)
                      hs = set.hMax;
                }
+               // lasting_rule (runs/2026-11-23-long-step/design.md 2.3, 2.4 revised, brief2): once per item, on its union depth (its entries follow it). The preload Fbal holds
+               // the pair's relative normal acceleration at 0 from the STEADY forces but this contact's own: aSlow (fSlow's balls, a carried surface's point by PartAccelSlow:
+               // gravity, springs, preloads, drives, the contacts lasting at the step's start; no hit, no seat or stop reaction) carries +n F / mRed of its own force only when it
+               // was lasting at the start (fSlow: +n F on a, -n F on b; PartAccelSlow: its load), so Fbal = max(0, F_own [lasting at start, else 0] - mRed aSlow . n), L.mRed = 1 / (1/mA + 1/mB or invQ)
+               // (a held ball: mA). d_bal: F(d_bal) = Fbal on the law; U the law's stored energy V (the one Gonzalez steps). E_vib = 1/2 mRed dDot^2 + U(d) - U(d_bal) - Fbal (d - d_bal),
+               // E_unload = Fbal d_bal - U(d_bal). Lasting when E_vib < E_unload, or both 0, or it was lasting and Fbal is 0 (until it opens: d <= 0 clears it)
+               if (set.lastingRule && e < 0 && !ev)   // (hit_event F4: judged only at touches and event ends, EventRun; carried here)
+               {
+                  bool last = false;
+                  if (delta > 0.0)
+                  {
+                     last = LastingTest(it, k, hp, nq, L, delta, dDot, n, kEVib, kEUnload);
+                     kLast = last ? 1 : 0;
+                  }
+                  it.lasting = last;
+               }
+               const bool lasting = set.lastingRule && it.lasting;
+               if (lasting)
+                  stepLasting = true;
+               const auto oldLim = [&](const double c) {   // (diagnostics: the contacts' step under the old rule)
+                  if (c < hOld)
+                  {
+                     hOld = c;
+                     dg.oldItem = k;
+                     dg.oldH = c;
+                     dg.oldLasting = kLast;
+                     dg.oldEVib = kEVib;
+                     dg.oldEUnload = kEUnload;
+                  }
+               };
                const auto lim = [&](const double c, const int rule) {
+                  oldLim(c);
                   if (c < h)
                   {
                      h = c;
@@ -2721,6 +6312,18 @@ namespace GroupStep
                   const bool arrives = va2 >= 0.0 && (v > 0.0 || a > 0.0);
                   const double va = arrives ? std::sqrt(va2) : 0.0;
                   d = reachDepth(va);
+                  if (ev)   // hit_event F1 (paper p15j gap0_t / j5_t0): every touch, within d at the start or not, ends the step at its gap-0 time under the constant closing a,
+                  {         // 2 gap / (v + va); none (no limit, still checked at the end) when it does not arrive or the root is not > 0 (no zero-length step)
+                     t = std::numeric_limits<double>::infinity();
+                     const double q = v + va;
+                     if (arrives && q > 0.0)
+                     {
+                        const double t0 = 2.0 * gap / q;
+                        if (t0 > 0.0 && t0 < t)
+                           t = t0;
+                     }
+                     return true;
+                  }
                   if (!(gap > d && (!arrives || va >= set.vSteady)))   // (within d at the start, closing or receding: on it, today's rule (design 2.4, user 2026-11-23: a receding touch within d went back step after step, 750 chunk strp2 hung)
                      return false;
                   const double s = gap - 0.5 * d, disc = v * v + 2.0 * a * s;
@@ -2738,6 +6341,8 @@ namespace GroupStep
                const auto record = [&](TouchPred &tp) {
                   tp.mRed = L.mRed;
                   tpList.push_back(tp);
+                  if (ev && !tpArmed[(size_t)tp.k])   // (hit_event F1: disarmed, its own step ended without its touch: no limit until a step that did not end on it)
+                     return false;
                   if (tp.t < h)
                   {
                      lim(tp.t, 9);
@@ -2773,13 +6378,20 @@ namespace GroupStep
                      tpDone = true;
                   }
                }
-               if (!tpDone && delta < 0.0 && dDot > 0.0)   // reached in about two steps, not overshot
+               if (ev && !tpDone && e < 0 && it.touching)   // hit_event F4: a closed contact sets no clock (lasting: none; a hit: an event, EventRun)
+                  oldLim(hs);
+               else if (!tpDone && delta < 0.0 && dDot > 0.0)   // reached in about two steps, not overshot
                {
                   const double ha = set.arrivalShare * -delta / dDot;
                   lim(std::max(ha, hs), ha > hs ? 3 : 1);
                }
                else if (!tpDone)
-                  lim(hs, steady ? 7 : 1);
+               {
+                  if (!lasting)
+                     lim(hs, steady ? 7 : 1);
+                  else
+                     oldLim(hs);   // (lasting_rule: its clock sets no step; design 2.3)
+               }
                // termArrival: each term not yet pressing is an approaching contact of its own: the arrival rule with the clock an untouched contact gets there
                // (unsteady, at the depth its own closing speed reaches), not the contact's (a resting contact's clock can be hMax)
                // touch_predict (piece 2): on an untouched item each term not pressing takes the root rule instead, by its own normal and slope: closing speed termDot, closing
@@ -2983,6 +6595,9 @@ namespace GroupStep
          };
          if (stage >= 2)
             return 0.0;
+         const bool ev = EvOn();
+         evNew.clear();   // (hit_event: this solve's touches; kept only if the step is accepted on it)
+         evDisarm = -1;
          const bool counting = stage == 0 && !tpCounted && tpSet >= 0 && hTry == tpH;
          double hBack = std::numeric_limits<double>::infinity(), hNet = hBack, setG = 0.0, setV = 0.0, setD = 0.0;
          bool anyPast = false, anyBack = false, dipBack = false;
@@ -3012,6 +6627,50 @@ namespace GroupStep
             // and its own face moved along its start normal
             const double gEnd = p.e < 0 ? -d1 : std::max(-d1, p.gap + dc.Dot(p.n) - qMove);
             const bool past = gEnd < 0.0, dips = stage == 0 && !past && HermiteDips(p.gap, -p.v, gEnd, -vEnd, h);   // (past: touching at the end)
+            if (ev)   // hit_event F1, F3 (paper p15j): the prediction that set the step, or one that went back, at gap <= 1e-15 m or within d (at the end's speed) and closing is
+            {         // the touch (no go-back; pressed in is taken: the event's first point covers it); any other past or dipping goes back to its gap-0 crossing (Hermite,
+                      // short side) and on that solve is its touch; past with no root (inside at the start) is its touch; the set one not touched is disarmed (ChooseStep)
+               const double dE = farNow[p.k] ? p.d : ReachDepth(law[p.k], std::max(vEnd, 0.0), p.mRed);
+               const bool isSet = (int)j == tpSet, touchOK = gEnd <= 1e-15 || (gEnd <= dE && vEnd > 0.0);
+               if (isSet)
+               {
+                  setG = gEnd;
+                  setV = vEnd;
+                  setD = dE;
+               }
+               if ((isSet || p.past || backs >= kEvBacks) && touchOK)
+               {
+                  evNew.push_back(EvTouch{ p.k, vEnd, p.mRed });
+                  row(p, dE, gEnd, vEnd, "ev_touch");
+                  continue;
+               }
+               if (!isSet && stage == 0 && (past || dips) && backs < kEvBacks)
+               {
+                  const double s0 = HermiteFirst(p.gap, -p.v, gEnd, -vEnd, h, 0.0);
+                  if (s0 > 0.0)
+                  {
+                     anyBack = true;
+                     p.past = true;
+                     if (s0 < hBack)
+                     {
+                        hBack = s0;
+                        dipBack = dips;
+                        kindBack = StatKind(p.kind);
+                     }
+                     row(p, dE, gEnd, vEnd, past ? "ev_past" : "ev_dip");
+                     continue;
+                  }
+               }
+               if (past)
+               {
+                  evNew.push_back(EvTouch{ p.k, vEnd, p.mRed });
+                  row(p, dE, gEnd, vEnd, "ev_inside");
+                  continue;
+               }
+               if (isSet && hTry == tpH)   // (the step ended where it predicted)
+                  evDisarm = p.k;
+               continue;
+            }
             if (past && p.hToday < hNet)
             {
                hNet = p.hToday;
@@ -3149,6 +6808,7 @@ namespace GroupStep
       // otherwise a stop passed shortens the step to end on it.
       double Step(double hTry)
       {
+         EpScope eps(epStepPre);   // (VPX_EVAL_PROF)
          const NearOff nearOff(nearOn);
          for (int p = 0; p < np; p++)   // what a part keeps over one step's attempts starts afresh (PartRecords)
             part[p]->WipeStepWork();
@@ -3175,6 +6835,9 @@ namespace GroupStep
             touchStats.springOut += n;
          }
          const SpringsBackIn backIn{ *this };   // (every left-out spring back in when the step returns)
+         evNew.clear();   // (hit_event: set by TouchEnd on this step's solves)
+         evDisarm = -1;
+         bool evLandTried = false;   // (hit_event F3: a point's landing is tried once)
          nHalveDiag = 0;
          joinRounds = 0;
          lwCuts = 0;
@@ -3184,6 +6847,7 @@ namespace GroupStep
          {
             if (Solve(h))
             {
+               EpLap(epStepEnd);   // (VPX_EVAL_PROF: the end checks: merges, link order, touch / stop / spring go-backs)
                {
                   bool freed = false;
                   for (int p = 0; p < np; p++)
@@ -3282,11 +6946,57 @@ namespace GroupStep
                   }
                   if (spPath && !spList.empty())
                      touchStats.stop[TouchStats::kShort]++;   // (an ordinary end with armed stops)
+                  if (eventMode && !evLandTried)   // hit_event F3 (paper p15j land_ex): a contact open at the point's start, pressed at its end and not a member: the point
+                  {                                // ends on its touch (Illinois false position on the point's length to a depth in (0, 2e-8] m, at most 8 solves), it joins
+                     evLandTried = true;
+                     int kl = -1;
+                     double fr = 2.0;
+                     for (int k = 0; k < ni; k++)
+                        if (!farNow[k] && (k >= (int)evMem.size() || evMem[(size_t)k] == 0) && d0s[k] <= 0.0 && ie[k].d1 > 0.0)
+                        {
+                           const double f = -d0s[k] / (ie[k].d1 - d0s[k]);
+                           if (f < fr)
+                              fr = f, kl = k;
+                        }
+                     if (kl >= 0)
+                     {
+                        double lo = 0.0, hi = h, dlo = d0s[kl], dhi = ie[kl].d1, hb = h;
+                        for (int itr = 0; itr < 8; itr++)
+                        {
+                           double hm = lo + (hi - lo) * (-dlo) / (dhi - dlo);
+                           hm = std::min(std::max(hm, lo + 1e-3 * (hi - lo)), hi - 1e-3 * (hi - lo));
+                           if (!Solve(hm))
+                              break;
+                           const double dm = farNow[kl] ? -1.0 : ie[kl].d1;
+                           if (dm > 0.0)
+                           {
+                              hi = hm;
+                              dhi = dm;
+                              hb = hm;
+                           }
+                           else
+                           {
+                              lo = hm;
+                              dlo = dm;
+                              dhi *= 0.5;
+                           }
+                           if (dhi > 0.0 && dhi < 2e-8 && hb < h)
+                              break;
+                        }
+                        if (hb < h)
+                           evLanded.push_back(kl);
+                        h = hb;
+                        continue;   // (the point solved again at its landed length; the checks after the solve as any step)
+                     }
+                  }
                   Accept(h, false);
                   return h;
                }
                // the step that ends on the stop (Illinois false position on the step length), then solved again there (its end state is the one taken)
             stopSearch:   // (patch_zero, F8: a merge's re-solve at hBelow that passes a stop searches again from that solve)
+               EpLap(epStopSearch);   // (VPX_EVAL_PROF)
+               evNew.clear();   // (hit_event: the search's end is not the solve TouchEnd judged)
+               evDisarm = -1;
                const double *const zero = zeroS;
                // each stop on its own (one rule for every part): only the stops this step's move carries a body past count. A stop the body is on and leaving is none of
                // them: taken with the others it held the search's start at 0 and every step ended after ~1e-29 s (bench F4: 3000 steps, the cycle lost)
@@ -3480,6 +7190,8 @@ namespace GroupStep
             }
             h *= 0.5;
             books.halvings++;
+            if (stepLasting)
+               books.lastingHalvings++;
             if (h < set.hMin)
                return EnergyStep(hTry);
          }
@@ -3869,6 +7581,8 @@ namespace GroupStep
       // an energy step's momentum change (EnergyStepCore): its own entry, the impulses of the Accepts inside it dropped (some are restored)
       double EnergyStep(const double hTry)
       {
+         evNew.clear();   // (hit_event: no touch is taken from a step that fell to the energy step)
+         evDisarm = -1;
          if (!ImpOn())
             return EnergyStepCore(hTry);
          const std::map<std::pair<int, std::string>, ImpSum> imp0 = imp;
@@ -3921,7 +7635,8 @@ namespace GroupStep
       {
          V3 n, nD, xi;
          RubberContact::RollAngle ra;
-         double d0 = 0.0, d1 = 0.0, dm = 0.0, fe = 0.0, fd = 0.0, N = 0.0, aE = 0.0, dadfE = 0.0, kc = 0.0, kn = 0.0, gm[3 + 7] = {};   // (gm: on the ball's centre, then a carried surface's columns: P3b piece 2)
+         double d0 = 0.0, d1 = 0.0, dm = 0.0, fe = 0.0, fd = 0.0, N = 0.0, aE = 0.0, dadfE = 0.0, kc = 0.0, kn = 0.0, gm[3 + 7] = {};
+         Law::Path P;   // the group's depth path d0 -> d1 (contactlaw.h; GroupLoad, or the merged contact's for one group)   // (gm: on the ball's centre, then a carried surface's columns: P3b piece 2)
          bool touching = false;
          int trCmn = -1, trFound = -1;   // (VPX_PATCH_TRACE: hm patches sharing a piece with the group (0: its reference plane); GroupMemory's start patches found in it.pm (-1 not called, -2 not touching))
          // results
@@ -4339,24 +8054,108 @@ namespace GroupStep
       // the probes of a move: at its end and its middle (a carried surface moves with its part's coordinates)
       void ProbeMove(const Item &it, const Ball *b1, const Ball *bm, Hit &h1, Hit &hm) const
       {
+         if (eventMode)   // hit_event F2: an event member pressed at its freeze: its frame frozen there, shifted to the trial (FrozenShift), no probe
+         {
+            const int k = (int)(&it - &item[0]);
+            if (k >= 0 && k < ni && k < (int)evFz.size() && evFz[(size_t)k].on)
+            {
+               FrozenShift(k, b1, (const double *)qEnd, h1);
+               FrozenShift(k, bm, (const double *)qMid, hm);
+               if (FrozenCheckOn())   // (diagnostic: the live probe beside it; its worst depth difference over the event)
+               {
+                  const Shape *const sh = it.b < 0 ? (const Shape *)shape[it.s] : nullptr;
+                  Hit l1;
+                  if (sh != nullptr && sh->part >= 0)
+                     sh->trial = (const double *)qEnd + coordOff[sh->part];
+                  Probe(it, b1, l1);
+                  if (sh != nullptr)
+                     sh->trial = nullptr;
+                  if (std::max(l1.delta, h1.delta) > 0.0 && std::fabs(l1.delta - h1.delta) > evWorstLive)
+                  {
+                     evWorstLive = std::fabs(l1.delta - h1.delta);
+                     evWorstK = k;
+                     evWorstMove = b1[it.a].c - evFz[(size_t)k].cA;
+                  }
+               }
+               return;
+            }
+         }
+         if (set.compactContact)   // compact_contact: a face's inside, read by the plane's exact shift (CompactBegin); else, or once outside its region, today's read
+         {
+            const int k = (int)(&it - &item[0]);
+            if (k >= 0 && k < ni && k < (int)cpRec.size() && cpRec[(size_t)k].on && cpRec[(size_t)k].stamp == stamp)
+            {
+               static std::atomic<long long> nRead { 0 }, nOff { 0 };
+               if (CompactRead(k, b1, h1) && CompactRead(k, bm, hm))
+               {
+                  CpCount(nRead, 1, "compact read pairs (end + mid)", pfMs);
+                  if (CompactCheckOn())
+                  {
+                     CompactCheck(it, b1, h1, "end");
+                     CompactCheck(it, bm, hm, "mid");
+                  }
+                  return;
+               }
+               cpRec[(size_t)k].on = false;
+               CpCount(nOff, 1, "compact records ended by a trial outside their region (today's read for the rest of the attempt)", pfMs);
+            }
+         }
          PhaseScope ps(Clock().cur == phEvalRest ? phProbeEval : phProbeOther);
          const Shape *const sh = it.b < 0 ? (const Shape *)shape[it.s] : nullptr;
          if (sh != nullptr && sh->part >= 0)
          {
             sh->trial = (const double *)qEnd + coordOff[sh->part];
-            Probe(it, b1, h1);
+            {
+               const EpRead epr(false, 2);   // (VPX_EVAL_PROF: the end read)
+               Probe(it, b1, h1);
+            }
             if (RoundTraceOn())   // diagnostics: each probe's pieces, for the round trace (Eval clears it)
                probeTrace += "    probe p" + std::to_string(sh->part) + " ball " + std::to_string(it.a) + " s" + std::to_string(it.s) + " end: " + part[sh->part]->LastProbeNote() + "\n";
             sh->trial = (const double *)qMid + coordOff[sh->part];
-            Probe(it, bm, hm);
+            {
+               const EpRead epr(true, 2);   // (VPX_EVAL_PROF: the mid read)
+               Probe(it, bm, hm);
+            }
             if (RoundTraceOn())
                probeTrace += "    probe p" + std::to_string(sh->part) + " ball " + std::to_string(it.a) + " s" + std::to_string(it.s) + " mid: " + part[sh->part]->LastProbeNote() + "\n";
             sh->trial = nullptr;
             return;
          }
-         Probe(it, b1, h1);
-         Probe(it, bm, hm);
+         const int epK = it.b >= 0 ? 3 : 1;
+         {
+            const EpRead epr(false, epK);   // (VPX_EVAL_PROF: the end read)
+            Probe(it, b1, h1);
+            if (epr.on && epK == 1)
+               RubberContact::EpHook().patches += h1.npat;
+         }
+         {
+            const EpRead epr(true, epK);   // (VPX_EVAL_PROF: the mid read)
+            Probe(it, bm, hm);
+            if (epr.on && epK == 1)
+               RubberContact::EpHook().patches += hm.npat;
+         }
       }
+      // VPX_EVAL_PROF (brief2): one probe read's scope: its sections (epPr*) in the item's kind, + 4 for the mid read; opens the probe's laps (EpHook().in) and counts the read
+      struct EpRead
+      {
+         const bool on;
+         EpScope sc;
+         bool inSaved = false;
+         EpRead(const bool mid, const int kind) : on(EvProfOn()), sc(epPrRead, on ? kind + (mid ? 4 : 0) : -1)
+         {
+            if (!on)
+               return;
+            RubberContact::EvalProfHook &hk = RubberContact::EpHook();
+            inSaved = hk.in;
+            hk.in = true;
+            hk.reads[(kind == 1 ? 0 : 2) + (mid ? 1 : 0)]++;
+         }
+         ~EpRead()
+         {
+            if (on)
+               RubberContact::EpHook().in = inSaved;
+         }
+      };
       // the coordinates as this attempt has them (after the parts' BeginStep)
       void CoordsNow()
       {
@@ -4992,6 +8791,8 @@ namespace GroupStep
       // start: the step-start probe (ChooseStep): a shape's ProbeStart, which may write entries; every other probe writes none
       void Probe(const Item &it, const Ball *bs, Hit &hp, const bool start = false) const
       {
+         if (EvalCostOn())   // (VPX_EVAL_COST: the row's geometry reads)
+            ECost().probes++;
          const Ball &A = bs[it.a];
          hp.ne = 0;   // (step pieces: hits are kept and reused; only ProbeStart writes entries)
          hp.kb = 0.0;
@@ -5073,6 +8874,7 @@ namespace GroupStep
          it.mu = rp.mu;
          it.rollingMu = rp.rollingMu;
          it.twist = rp.twist;
+         it.Prep();   // the contact's constants, once (contactlaw.h)
       }
       // the depth a move may not reach: a layer squashed to nothing
       bool InRange(const double *xv)
@@ -5129,9 +8931,87 @@ namespace GroupStep
             *cfZero = cf == 0.0;
       }
       // The same elimination over the nonzero entries of each pivot row: a group's bodies touch few others
+      // VPX_EVAL_COST (diagnostic; reads the group, writes only local copies and the cost book): the contact the law evaluates (active at this round's Eval) with the most
+      // unknowns (its ball's 6 + the partner ball's 6 or its part's coordinate unknowns); its rows and columns of this round's Jacobian copied K = 25 times, each copy solved
+      void EcSmallSolve(const Jac J) const
+      {
+         EvalCost &c = ECost();
+         const auto tA = std::chrono::steady_clock::now();
+         int idxU[64], nS = 0;
+         for (int k = 0; k < ni; k++)
+         {
+            if (!ie[k].active || farNow[k])
+               continue;
+            const Item &it = item[k];
+            int u[64], n = 0;
+            const auto addBall = [&](const int b) {
+               if (b >= 0 && !ball[b].held)
+                  for (int a = 0; a < 6; a++)
+                     u[n++] = 6 * b + a;
+            };
+            addBall(it.a);
+            if (it.b >= 0)
+               addBall(it.b);
+            else
+            {
+               const int p = shape[it.s] != nullptr ? shape[it.s]->part : -1;
+               for (int q = 0; p >= 0 && q < part[p]->NumCoords() && n < 64; q++)
+                  if (cUnk[coordOff[p] + q] >= 0)
+                     u[n++] = cUnk[coordOff[p] + q];
+            }
+            if (n > nS)
+            {
+               nS = n;
+               std::copy(u, u + n, idxU);
+            }
+         }
+         if (nS > 0)
+         {
+            constexpr int K = 25;
+            std::vector<double> m((size_t)K * nS * nS), rhs((size_t)K * nS, 1.0);
+            std::vector<int> piv((size_t)nS);
+            for (int kk = 0; kk < K; kk++)
+               for (int r = 0; r < nS; r++)
+                  for (int q = 0; q < nS; q++)
+                     m[(size_t)kk * nS * nS + (size_t)r * nS + q] = J[idxU[r]][idxU[q]];
+            c.inSmall = true;
+            const auto t1 = std::chrono::steady_clock::now();
+            for (int kk = 0; kk < K; kk++)
+               SolveLinear(Jac(m.data() + (size_t)kk * nS * nS, nS), rhs.data() + (size_t)kk * nS, nS, piv.data());
+            const auto t2 = std::chrono::steady_clock::now();
+            c.inSmall = false;
+            c.smallUs = (EcUs(t1, t2) - c.ovRegion) / K;
+            c.smallN = nS;
+            c.smallDone = true;
+         }
+         c.diagUs += EcUs(tA, std::chrono::steady_clock::now());
+      }
       static bool SolveLinear(const Jac A, double *b, int n, int *const idx)
       {
          PhaseScope ps(phLinear);
+         EpScope eps(epLinear);   // (VPX_EVAL_PROF)
+         struct EcLin   // VPX_EVAL_COST (diagnostic): the step's linear solves, their wall time and size (the timed copies' solves not counted)
+         {
+            const bool on;
+            const int n;
+            std::chrono::steady_clock::time_point t0;
+            explicit EcLin(const int n_) : on(EvalCostOn() && !ECost().inSmall), n(n_)
+            {
+               if (on)
+                  t0 = std::chrono::steady_clock::now();
+            }
+            ~EcLin()
+            {
+               if (!on)
+                  return;
+               EvalCost &c = ECost();
+               c.linUs += EcUs(t0, std::chrono::steady_clock::now()) - c.ovRegion;
+               c.lin++;
+               c.linSize += n;
+               c.linSizeMax = std::max(c.linSizeMax, (long)n);
+               c.reads += 2;
+            }
+         } ecLin(n);
          for (int col = 0; col < n; col++)
          {
             int piv = col;
@@ -5201,34 +9081,19 @@ namespace GroupStep
       {
          const double d0 = G.d0, d1 = G.d1, dm = G.dm;
          const bool di = set.dampingIntegral;
-         const double fe = feIn >= 0.0 ? feIn : L.Chord(d0, d1);
-         const double kc = std::fabs(d1 - d0) > 1e-13 ? (L.F(d1) - fe) / (d1 - d0) : 0.5 * L.K(std::max(std::max(dm, d1), 0.0));
-         double cD, kkJac = 0.0, cDs = 0.0;
-         bool hcChord = false;
-         if (di)
+         G.P = L.PathOf(L.At(d0), L.At(d1));   // the group's path (contactlaw.h: each end's one square root; a friction group's depths: not held, so the contact's own stay held)
+         double fe, kc;
+         if (feIn >= 0.0)   // (a terms contact: the terms' load, its slope (F(d1) - load) / (d1 - d0) as before)
          {
-            double sl = 0.0;
-            if (L.gammaKK > 0.0)
-            {
-               cD = L.KKStep(d0, d1, sl);
-               cDs = sl;
-            }
-            else if (L.kb > 0.0)
-            {
-               cD = L.HCBendStep(d0, d1, sl);
-               cDs = sl;
-            }
-            else
-            {
-               cD = 1.5 * L.alpha * fe;
-               hcChord = true;
-            }
-            if (L.normalLoss && L.tanDelta > 0.0)
-            {
-               cD += L.LossStep(d0, d1, sl);
-               cDs += sl;
-            }
+            fe = feIn;
+            kc = std::fabs(d1 - d0) > 1e-13 ? (L.FP(G.P.p1) - fe) / (d1 - d0) : 0.5 * L.K(std::max(std::max(dm, d1), 0.0));
          }
+         else
+            L.ElasticP(G.P, fe, kc);
+         double cD, kkJac = 0.0, cDs = 0.0;
+         const bool hcChord = false;   // (DampingP: Hunt-Crossley's chord slope in cDs)
+         if (di)
+            L.DampingP(G.P, fe, kc, cD, cDs);   // the law's integrated damping on the group's path
          else if (L.gammaKK > 0.0)
          {
             cD = L.KKStepMid(d0, d1, dm, kkJac);
@@ -5245,7 +9110,7 @@ namespace GroupStep
          G.aE = G.dadfE = 0.0;
          if (di || set.rollingPatch)
             L.PatchOfForce(fe, G.aE, G.dadfE);
-         const double cDp = L.gammaKK > 0.0 ? (dm > 0.0 ? 0.5 * L.gammaKK * 0.5 * std::sqrt(L.reff / dm) : 0.0) : 1.5 * L.alpha * kc;
+         const double cDp = L.gammaKK > 0.0 ? 0.0 : 1.5 * L.alpha * kc;   // (Hunt-Crossley's; KK's was never read: its slope is kkJac or dSl, piece 1d)
          const double dSl = cDs + (hcChord ? 1.5 * L.alpha * (fe + kc * dd) : 0.0);
          G.kn = fe + fd <= 0.0 ? 0.0 : di ? h * kc + dSl : L.gammaKK > 0.0 ? h * kc + kkJac : h * kc + cD + cDp * dd;
       }
@@ -5737,10 +9602,9 @@ namespace GroupStep
       // the stiffnesses of a level form lev (u^p summed with roles): Kt = ktPerA sqrt(reff) u^0.5, Kr = kH reff u^1.5, Ktw = 16/3 0.35 0.75 Kr (patch_path's ktU, krU, kwU)
       static void LevK(const Item &L, const Item::Pows &lev, double &kt, double &kr, double &kw)
       {
-         const double ktU = L.ktPerA * std::sqrt(L.reff), krU = L.kH * L.reff, kwU = 16.0 / 3.0 * 0.35 * 0.75 * krU;
-         kt = ktU * lev.p05;
-         kr = krU * lev.p15;
-         kw = kwU * lev.p15;
+         kt = L.KtU() * lev.p05;
+         kr = L.KrU() * lev.p15;
+         kw = L.KtwU() * lev.p15;
       }
       // MergeBars' level form on n pieces (paper/p2b_avg.py roles()): the pressed (d > 0) taken deepest first (ties on index); a piece that touches two groups joins them at its own
       // depth, the shallower group's peak passing there (a group's peak is its root). role[i]: +1 a peak, -1 per pass, 0 none; a peak passing at its own depth adds nothing.
@@ -5960,9 +9824,6 @@ namespace GroupStep
                l[x] = t == 1.0 ? d1[x] : t == 0.0 ? d0[x] : d0[x] + t * (d1[x] - d0[x]);
          };
          role.resize(n);
-         const auto rate = [&L](const double d) { return L.PowRate(d); };
-         const auto integral = [&L](const double d) { return L.PowIntegral(d); };
-         const auto rateSlope = [&L](const double d) { return L.PowSlope(d); };
          int onePeak = -1;   // the one peak's piece while every segment has just it (-2: more, or a change)
          for (size_t s = 0; s + 1 < ts.size(); s++)
          {
@@ -5982,9 +9843,14 @@ namespace GroupStep
                cnt++;
                top = role[x] == 1 ? x : -2;
                const double v = (double)role[x], w = tb - ta;
-               const Item::Pows mo = Item::MeanOver(la[x], lb[x], rate, integral);
+               // the piece's means over its segment and their slopes in each end (the law's PatchMeansP; the mean is symmetric, so its slope in the start la is the
+               // path's taken the other way)
+               const Law::Pt pa = L.PtOf(la[x]), pb = L.PtOf(lb[x]);   // (a piece's depths, not the contact's own: not held, piece 1d)
+               Item::Pows mo, sB, sA, mo2;
+               L.PatchMeansP(L.PathOf(pa, pb), mo, sB);
+               L.PatchMeansP(L.PathOf(pb, pa), mo2, sA);
                B.m = B.m + (w * v) * mo;
-               const Item::Pows sl = tb * Item::MeanSlope(la[x], lb[x], rate, rateSlope, mo) + ta * Item::MeanSlope(lb[x], la[x], rate, rateSlope, mo);
+               const Item::Pows sl = tb * sB + ta * sA;
                const V3 gE = nE[x] * (-w * v);
                B.s05 = B.s05 + gE * sl.p05;
                B.s025 = B.s025 + gE * sl.p025;
@@ -6119,7 +9985,47 @@ namespace GroupStep
       bool Eval(double h, const double *xv, double *Res, const Jac J, bool useCache)
       {
          PhaseScope ps(phEvalRest);
+         EpScope eps(epEvalPre, 0);   // (VPX_EVAL_PROF: Eval's sections below are laps in this scope)
+         if (EvProfOn())
+         {
+            EP().evals++;
+            if (J)
+               EP().evalsJ++;
+         }
          evalCount++;
+         struct EcEval   // VPX_EVAL_COST (diagnostic): this Eval's wall time, before the item loop and after it (the parts' own Eval apart); read only by the cost row
+         {
+            const bool on = EvalCostOn();
+            std::chrono::steady_clock::time_point t0, tL0, tL1;
+            bool l0 = false, l1 = false;
+            EcEval()
+            {
+               if (!on)
+                  return;
+               t0 = std::chrono::steady_clock::now();
+               EvalCost &c = ECost();
+               c.curTouch = c.curOff = c.curFar = 0;
+            }
+            void LoopStart() { if (on) { tL0 = std::chrono::steady_clock::now(); l0 = true; } }
+            void LoopEnd() { if (on) { tL1 = std::chrono::steady_clock::now(); l1 = true; } }
+            ~EcEval()
+            {
+               if (!on)
+                  return;
+               const auto t1 = std::chrono::steady_clock::now();
+               EvalCost &c = ECost();
+               c.evals++;
+               c.evalUs += EcUs(t0, t1);
+               c.reads += 2 + (l0 ? 1 : 0) + (l1 ? 1 : 0);
+               if (l0)
+                  c.preUs += EcUs(t0, tL0);
+               if (l1)
+                  c.postUs += EcUs(tL1, t1);   // (the parts' own Eval is booked apart and taken out below)
+               c.lastTouch = c.curTouch;
+               c.lastOff = c.curOff;
+               c.lastFar = c.curFar;
+            }
+         } ecEval;
          if (RoundTraceOn())
             probeTrace.clear();
          const int nU = nUnk;
@@ -6263,9 +10169,50 @@ namespace GroupStep
             for (int i = 0; i < nb; i++)
                impForm[i] = F[i] - impForm[i];
 
+         ecEval.LoopStart();
          for (int k = 0; k < ni; k++)
          {
+            struct EcItem   // VPX_EVAL_COST (diagnostic): this item's body, by kind at its end (out of reach / probed, not touching / touching, with or without the Jacobian)
+            {
+               const bool on;
+               const bool isFar, jac;
+               const ItemEnd &e;
+               std::chrono::steady_clock::time_point t0;
+               EcItem(const bool far_, const bool jac_, const ItemEnd &e_) : on(EvalCostOn()), isFar(far_), jac(jac_), e(e_)
+               {
+                  if (on)
+                     t0 = std::chrono::steady_clock::now();
+               }
+               ~EcItem()
+               {
+                  if (!on)
+                     return;
+                  EvalCost &c = ECost();
+                  const double us = EcUs(t0, std::chrono::steady_clock::now()) - c.ovRegion;
+                  c.regions++;
+                  c.reads += 2;
+                  if (isFar)
+                  {
+                     c.nFar++;
+                     c.curFar++;
+                     c.farUs += us;
+                  }
+                  else if (e.active)
+                  {
+                     c.curTouch++;
+                     (jac ? c.nTouchJ : c.nTouch)++;
+                     (jac ? c.touchJUs : c.touchUs) += us;
+                  }
+                  else
+                  {
+                     c.nOff++;
+                     c.curOff++;
+                     c.offUs += us;
+                  }
+               }
+            } ecItem(farNow[k] != 0, J ? true : false, ie[k]);
             const Item &it = item[k];
+            EpLap(epItemHead, it.b >= 0 ? 3 : (shape[it.s] != nullptr && shape[it.s]->part >= 0) ? 2 : 1);   // (VPX_EVAL_PROF: this item's kind)
             // impOn: this contact's force and torque on its balls, by the change it makes to F and M (taken on every way out of the loop's body)
             struct ImpItem
             {
@@ -6306,9 +10253,12 @@ namespace GroupStep
                e.active = false;
                e.d0 = d0s[k];
                e.d1 = -1.0;
+               if (EvProfOn())
+                  EP().itFar++;
                continue;
             }
             e = ItemEnd();
+            EpLap(epProbe);
             Hit h1, hm;
             if (useCache && L.cL > 0.0)
             {
@@ -6317,6 +10267,8 @@ namespace GroupStep
             }
             else
                ProbeMove(it, b1, bm, h1, hm);
+            const bool cpt = CompactOn(k);   // compact_contact: one face's inside, read by its plane: one friction group, no patch work (below)
+            EpLap(epOpen);
             const double d0 = d0s[k], d1 = h1.delta, dm = hm.delta;
             e.d0 = d0;
             e.d1 = d1;
@@ -6329,9 +10281,17 @@ namespace GroupStep
                            d1 * 1e6);
                   clampCon += ln;
                }
+               if (EvProfOn())
+                  EP().itOff++;
                continue;
             }
             e.active = true;
+            EpLap(epSetup);
+            if (EvProfOn())
+            {
+               EP().itTouch++;
+               EP().itTouchK[EP().kind & 3]++;
+            }
             const bool pr = it.b >= 0;
             const int na = pr ? 6 : 3;
             const int nq = pr ? 0 : hm.nc;   // a carried surface's columns
@@ -6361,39 +10321,19 @@ namespace GroupStep
             std::vector<std::array<double, 4>> &tgE = tgES;   // each term's end gradient (endGradSlope; else = tg): the column side of its slope
             std::vector<std::array<double, 4>> &tgF = tgFS;   // each term's force direction gdT (termForceRows; else = tg): the row side of its slope
             std::vector<std::array<double, 4>> &tFv = tFvS;   // each term's elastic force (patch_friction on a wire shape: the groups' loads)
+            EpLap(epElastic);
             const Item::ElasticEnd el = L.Elastic(h0, h1, hm, d0, dq, iM, na, nq, noiseD, set, clampDump, J ? true : false, gm, gd, tg, tk, tOn, tgE, tgF, tFv);
             const bool terms = el.terms, cf0U = el.cf0U;
             const uint64_t tCf0 = el.tCf0;
             const double dd = el.dd, feT = el.feT, fe = el.fe;
+            EpLap(epDamp);
             // [Contact] damping_integral (di): each damping by its integrated form over the step; cDs its exact slope d(c (d1 - d0))/d d1 (Hunt-Crossley without a bend: its
             // chord's, 1.5 alpha (fe + kc dd), taken in the slope below: hcChord). 0: the committed forms (KK by KKStepMid, the loss tangent and the bend factor at dm)
             const bool di = set.dampingIntegral;
             double cD, kkJac = 0.0, cDs = 0.0;
-            bool hcChord = false;
+            const bool hcChord = false;   // (the law's DampingP gives Hunt-Crossley's chord slope 1.5 alpha (fe + kc dd) in cDs)
             if (di)
-            {
-               double sl = 0.0;
-               if (L.gammaKK > 0.0)
-               {
-                  cD = L.KKStep(d0, d1, sl);
-                  cDs = sl;
-               }
-               else if (L.kb > 0.0)
-               {
-                  cD = L.HCBendStep(d0, d1, sl);
-                  cDs = sl;
-               }
-               else
-               {
-                  cD = 1.5 * L.alpha * fe;
-                  hcChord = true;
-               }
-               if (L.normalLoss && L.tanDelta > 0.0)
-               {
-                  cD += L.LossStep(d0, d1, sl);
-                  cDs += sl;
-               }
-            }
+               L.DampingP(el.P, fe, el.kc, cD, cDs);   // the law's integrated damping on the step's path (contactlaw.h)
             else if (L.gammaKK > 0.0)
             {
                cD = L.KKStepMid(d0, d1, dm, kkJac);
@@ -6411,6 +10351,7 @@ namespace GroupStep
             const double fd = cD * dd / h;
             const double N = std::max(0.0, fe + fd);   // a contact pushes, it cannot pull (Hertz, no adhesion)
             e.normalLoss = (N - fe) * dd;              // (cD dd^2 / h while it pushes; all the spring's release once damping would make it pull)
+            EpLap(epPatch);
             // The per-patch friction (piece 2b-1; plan runs/2026-11-22-per-peak 2.1, 2.4, 2.5b): a static mesh's or tube's friction, damping, rolling and twist per friction group
             // (FrictionGroups: the start and end patches linked by shared pieces), each with its own normal, depths, load fe + fd and memory (GroupMemory). One group: today's inputs,
             // the same arithmetic: the block below runs once per group and keeps its results in fgS for the slope. The push (gd N) stays the merged contact's. Not in this build:
@@ -6434,7 +10375,9 @@ namespace GroupStep
                   fcm = bm[it.a].c;
                }
             }
-            const int ngF = pfPath ? FrictionGroups(h0, h1, hm, fc0, fc1, fcm, k) : 0;
+            // compact_contact: one piece pressed at the start, the same at the end: FrictionGroups' one group (its start patch pressed), B-lin off by its own rule (one piece),
+            // no GroupMemory (no groups carried: CompactBegin), so none of them runs; the !multiF fill below is the group, and fgEnd / gStart / joins are not read for it
+            const int ngF = cpt ? 1 : pfPath ? FrictionGroups(h0, h1, hm, fc0, fc1, fcm, k) : 0;
             const bool multiF = ngF > 1;
             const int ngLoop = multiF ? ngF : 1;
             if (fgS.empty())
@@ -6443,7 +10386,7 @@ namespace GroupStep
                blS.resize(std::max(ngF, 1));
             for (int g = 0; g < std::max(ngF, 1); g++)   // level_stiffness: each group's B-lin (one group too: a split happens inside a one-group step)
                blS[g].on = false;
-            if (ngF > 0 && LevelOn(L))
+            if (ngF > 0 && !cpt && LevelOn(L))
                for (int g = 0; g < ngF; g++)
                   BLinGroup(L, h0, h1, g, fc0, fc1, blS[g]);
             if (ngF > 0 && LevelOn(L) && terms && nq > 0)   // P3 code 2: a wire shape's pieces are in the body frame (TermPatches), so B-lin's slopes are too: turned to world at the
@@ -6484,6 +10427,7 @@ namespace GroupStep
                G.d0 = d0;
                G.d1 = d1;
                G.dm = dm;
+               G.P = el.P;
                G.fe = fe;
                G.fd = fd;
                G.N = N;
@@ -6540,9 +10484,9 @@ namespace GroupStep
                      LevK(L, blS[g].lev0, Gg.k0p, Gg.kr0p, Gg.kw0p);
                   else
                   {
-                     Gg.k0p = L.Kt(Gg.d0);
-                     Gg.kr0p = L.Kr(Gg.d0);
-                     Gg.kw0p = L.Ktw(Gg.d0);
+                     Gg.k0p = L.KtP(Gg.P.p0);
+                     Gg.kr0p = L.KrP(Gg.P.p0);
+                     Gg.kw0p = L.KtwP(Gg.P.p0);
                   }
                }
                if (!multiF && !(ngF == 1 && it.pmMulti))   // the item's one stretch: stored at kt1, kr1, kw1
@@ -6571,6 +10515,7 @@ namespace GroupStep
                      Gg.kws += s2 > 0.0 ? r.kw * Gg.kw0p / s2 : 0.0;
                   }
             }
+            EpLap(epPush);
             F[it.a] = F[it.a] - V3(gd[0], gd[1], gd[2]) * N;   // the push (a massless part's contact: its spring is in the part's U*, only the damping here)
             if (pr)
                F[it.b] = F[it.b] - V3(gd[3], gd[4], gd[5]) * N;
@@ -6582,6 +10527,7 @@ namespace GroupStep
                loadF[shape[it.s]->part] = loadF[shape[it.s]->part] + V3(gd[0], gd[1], gd[2]) * N;
             for (int gF = 0; gF < ngLoop; gF++)
             {
+            EpLap(epTang);
             FG &GF = fgS[gF];
             const V3 &nm = GF.n;
             const double dm = GF.dm, d0 = GF.d0, d1 = GF.d1, fe = GF.fe, fd = GF.fd, N = GF.N, aE = GF.aE, dadfE = GF.dadfE;
@@ -6618,7 +10564,7 @@ namespace GroupStep
                const double lp = xp.Length();
                xi0 = lp > 1e-300 ? xp * (l0 / lp) : V3();
             }
-            // the patch rule (rubbercontact.h ContactCore): a patch that grows holds the force, one that shrinks holds the stretch; the spring's fall is a loss.
+            // the patch rule (contactlaw.h): a patch that grows holds the force, one that shrinks holds the stretch; the spring's fall is a loss.
             // [Contact] patch_path (pp): the step's spring kS and damper ct are their means over the depth path (u^0.5, u^0.25: Item::PatchMeans; kSp, ctSp their slopes in d1);
             // the stretch goes from k0 to kS by the rule here, and from kS to k1 after the move (below). 0: kS = k1 = Kt(d1), the damper from k1
             const bool pp = set.patchPath;
@@ -6627,8 +10573,8 @@ namespace GroupStep
             if (BL != nullptr)
                pM = BL->m;
             else if (pp)
-               L.PatchMeans(d0, d1, pM, pS);
-            const double ktU = pp ? L.ktPerA * std::sqrt(L.reff) : 0.0, ctU = pp ? L.shearTan * std::sqrt(ktU * L.mt) : 0.0;   // Kt and its damper per u^0.5, u^0.25
+               L.PatchMeansP(GF.P, pM, pS);
+            const double ktU = pp ? L.KtU() : 0.0, ctU = pp ? L.ShearCU() : 0.0;   // Kt and its damper per u^0.5, u^0.25 (the contact's constants, Prep)
             double k0 = 0.0, k1 = 0.0, kr0L = 0.0, kr1L = 0.0, kw0L = 0.0, kw1L = 0.0;   // (B-lin: the level form's at the start and the end, shear, rolling, twist)
             if (BL != nullptr)
             {
@@ -6637,8 +10583,8 @@ namespace GroupStep
             }
             else
             {
-               k0 = L.Kt(d0);
-               k1 = L.Kt(d1);
+               k0 = L.KtP(GF.P.p0);
+               k1 = L.KtP(GF.P.p1);
             }
             double kS = pp ? ktU * pM.p05 : k1, kSp = pp ? ktU * pS.p05 : 0.0, ctSp = pp ? ctU * pS.p025 : 0.0;
             // a bend across in series (Item::ktb, a wire switch's bent wire): Kt is no power of u, so its mean over the path is by the quadrature or its integral (Item::MeanOver,
@@ -6648,7 +10594,7 @@ namespace GroupStep
             {
                kS = Item::MeanOver(d0, d1, [&L](const double d) { return L.Kt(d); }, [&L](const double d) { return L.KtIntegral(d); });
                kSp = Item::MeanSlope(d0, d1, [&L](const double d) { return L.Kt(d); }, [&L](const double d) { return L.KtSlope(d); }, kS);
-               ctSp = kS > 0.0 ? 0.5 * L.shearTan * std::sqrt(L.mt / kS) * kSp : 0.0;
+               ctSp = L.ShearCSlope(kS) * kSp;
             }
             if (GF.ks > 0.0 && k0 > GF.ks)   // plan 2.4's memory rule: from the stiffness it was stored at to k0 (grows: holds the force; shrinks: holds the stretch), a loss (booked below)
                xi0 = xi0 * (GF.ks / k0);
@@ -6666,10 +10612,10 @@ namespace GroupStep
             if (kS > 0.0)
             {
                const V3 xtr = xi0 + ut * h;
-               ct = bendT ? L.shearTan * std::sqrt(kS * L.mt) : pp ? ctU * pM.p025 : L.shearTan * std::sqrt(k1 * L.mt);
+               ct = bendT ? L.ShearC(kS) : pp ? ctU * pM.p025 : L.ShearC(k1);
                Ft = (xi0 + xtr) * (0.5 * kS) + ut * ct;
                FsTr = Ft;
-               const double lim = L.mu * N, fl = Ft.Length();
+               const double lim = L.ShearLimC() * N, fl = Ft.Length();
                limS = lim;
                flTr = fl;
                e.ut2 = ut.Dot(ut);   // (diagnostics, copies only: the halved line's contact states)
@@ -6711,6 +10657,7 @@ namespace GroupStep
                qf[j] += Ft.Dot(multiF && nq == 1 ? GF.Vg : hm.c[j].V());   // (P3: the group's own point speed)
             if (nq > 0)
                loadF[shape[it.s]->part] = loadF[shape[it.s]->part] + Ft;
+            EpLap(epTangTrace);   // (VPX_EVAL_PROF)
             if (ContactTraceNow() || HistoryTraceOn())   // (diagnostics: copies only)
             {
                if ((int)cDiag.size() < ni)
@@ -6729,11 +10676,12 @@ namespace GroupStep
                cd.qN = nq > 0 ? -gd[3] * N : 0.0;
                cd.qF = nq > 0 ? Ft.Dot(hm.c[0].V()) : 0.0;
             }
+            EpLap(epRollTwist);   // (VPX_EVAL_PROF)
             // twist and rolling resistance on the mid-step spin (relative to the other ball, or the surface)
             V3 wr = pr ? wm[it.a] - wm[it.b] : wm[it.a];
             for (int j = 0; j < nq; j++)
                wr = wr - hm.c[j].W() * (dq[3 + j] / h);
-            const double am = L.A(dm);
+            const double am = !rpP || !di || set.rollModel != 1 ? L.A(dm) : 0.0;   // (the mid depth's patch: read only by rolling_patch 0, damping_integral 0 or roll_model 0; piece 1d)
             double kTw = 0.0, sRo = 0.0, rhoR = 0.0, wlR = 0.0, kkTw = 0.0;
             double limN = 0.0;   // rolling at the limit (roll_model 1): d lim / dN = muRr R, the torque along mhR (leverRollSlope)
             double limF = 0.0;   // rolling_patch: rolling at the limit, d lim / dfe through the patch aE (muRr between its floor and cap), on h dfe/du; limN then R (muRr + N dmuRr/dN)
@@ -6761,9 +10709,8 @@ namespace GroupStep
                }
                // patch_path: the step's springs krS, kwS and dampers are their means over the depth path (u^1.5, u^0.75), the patch rule from the start's to them here and
                // from them to the end's after each move; 0: krS = kr1, kwS = kw1, the dampers from them
-               const double kr0 = BL != nullptr ? kr0L : L.Kr(d0), kr1 = BL != nullptr ? kr1L : L.Kr(d1), kw0 = BL != nullptr ? kw0L : L.Ktw(d0), kw1 = BL != nullptr ? kw1L : L.Ktw(d1);   // (B-lin: the level form's)
-               const double Ir = L.mRed * A.R * A.R;   // with 1.4: the ball's inertia about its contact point; with 0.4: about its centre (the contact's mass)
-               const double krU = pp ? L.kH * L.reff : 0.0, kwU = 16.0 / 3.0 * 0.35 * 0.75 * krU;   // Kr, Ktw per u^1.5 (a^3 = reff^1.5 u^1.5)
+               const double kr0 = BL != nullptr ? kr0L : L.KrP(GF.P.p0), kr1 = BL != nullptr ? kr1L : L.KrP(GF.P.p1), kw0 = BL != nullptr ? kw0L : L.KtwP(GF.P.p0), kw1 = BL != nullptr ? kw1L : L.KtwP(GF.P.p1);   // (B-lin: the level form's)
+               const double krU = pp ? L.KrU() : 0.0, kwU = pp ? L.KtwU() : 0.0;   // Kr, Ktw per u^1.5 (a^3 = reff^1.5 u^1.5)
                const double krS = pp ? krU * pM.p15 : kr1, kwS = pp ? kwU * pM.p15 : kw1;
                if (GF.krs > 0.0 && kr0 > GF.krs)   // plan 2.4's memory rule (rolling and twist), as the shear's above
                   r0.th = r0.th * (GF.krs / kr0);
@@ -6779,11 +10726,11 @@ namespace GroupStep
                if (di ? L.twist && kwS > 0.0 && N > 0.0 : L.twist && kwS > 0.0 && N > 0.0 && am > 0.0)   // (damping_integral: no switch on dm; with no patch on the step's path, kwS = 0, there is no twist spring or damper)
                {
                   const double wn = wr.Dot(nm);
-                  const double cwU = pp ? L.shearTan * std::sqrt(kwU * 0.4 * Ir) : 0.0;   // patch_path: the damper per u^0.75
-                  const double cw = pp ? cwU * pM.p075 : L.shearTan * std::sqrt(kw1 * 0.4 * Ir);
+                  const double cwU = pp ? L.TwistCU(A.R) : 0.0;   // patch_path: the damper per u^0.75 (Prep's constant)
+                  const double cw = pp ? cwU * pM.p075 : L.TwistC(kw1, A.R);
                   const double twTr = r0.tw + wn * h;
                   double Mw = 0.5 * kwS * (r0.tw + twTr) + cw * wn;
-                  const double limW = 3.0 * kPi / 16.0 * L.mu * (di ? aE : am) * N;
+                  const double limW = L.TwistLimC(di ? aE : am) * N;
                   double tw1 = twTr;
                   kkTw = 0.5 * kwS * h + cw;   // the resisting torque's slope in wn while it sticks; 0 at the limit
                   if (std::fabs(Mw) > limW)
@@ -6796,7 +10743,7 @@ namespace GroupStep
                      twSt = 2;
                      if (set.twistSlope)   // Mw = s 3 pi/16 mu a(dm) N: its change with dm and with N (damping_integral: a(fe) N, with fe and N)
                      {
-                        const double cl = (Mw > 0.0 ? 1.0 : -1.0) * 3.0 * kPi / 16.0 * L.mu;
+                        const double cl = (Mw > 0.0 ? 1.0 : -1.0) * L.TwistLimCSlope();
                         if (di)
                         {
                            twF = cl * dadfE * N;
@@ -6821,9 +10768,8 @@ namespace GroupStep
                            twD1 = kwU * pS.p15 * ((kwS > kw0 ? 0.0 : r0.tw) + 0.5 * h * wn) + cwU * pS.p075 * wn;
                         else
                         {
-                           const double a1 = L.A(d1);
-                           const double kw1p = a1 > 0.0 ? 3.0 * kw1 * L.ASlope(d1) / a1 : 0.0;
-                           const double cwp = 0.5 * cw * kw1p / kw1;
+                           const double kw1p = L.KtwSlopeP(GF.P.p1);
+                           const double cwp = L.TwistCSlope(kw1, A.R) * kw1p;
                            twD1 = kw1p * ((kw1 > kw0 ? 0.0 : r0.tw) + 0.5 * h * wn) + cwp * wn;
                         }
                      }
@@ -6848,11 +10794,10 @@ namespace GroupStep
                if ((L.tanDelta > 0.0 || L.rollingMu > 0.0) && N > 0.0 && aR > 0.0 && krS > 0.0)   // (rolling_patch: no switch on dm, the patch aE of the step's fe)
                {
                   const V3 wt = wr - nm * wr.Dot(nm);
-                  const double pa = N / (kPi * aR * aR);
-                  const double muP = 2.34 * (pa / L.E) * L.tanDelta;   // the law's own value, before its cap and floor
-                  const double muRr = std::max(std::min(muP, RubberContact::kRollingMuMax), L.rollingMu);
+                  const double muP = L.RollMuP(N, aR);   // the law's own value, before its cap and floor
+                  const double muRr = L.RollMu(muP);
                   const double lim = muRr * A.R * N;
-                  const double cr = pp ? L.shearTan * std::sqrt(krU * 1.4 * Ir) * pM.p075 : L.shearTan * std::sqrt(kr1 * 1.4 * Ir);   // (patch_path: the damper's mean, u^0.75)
+                  const double cr = pp ? L.RollCU(A.R) * pM.p075 : L.RollC(kr1, A.R);   // (patch_path: the damper's mean, u^0.75; Prep's constant)
                   const V3 thTr = r0.th + wt * h;
                   V3 Mr = (r0.th + thTr) * (0.5 * krS) + wt * cr;
                   V3 th1 = thTr;
@@ -6872,11 +10817,12 @@ namespace GroupStep
                         for (int j = 0; j < 3; j++)
                            RmS.a[i][j] = lim / ml * sl * (Pt.a[i][j] - Q.a[i][j]);
                      limN = muRr * A.R;
-                     // rolling_patch: muRr = 2.34 tanDelta N / (pi aE^2 E) between floor and cap: dmuRr/dN = muRr / N, dmuRr/daE = -2 muRr / aE (0 at the cap or the floor)
-                     if (rpP && muP < RubberContact::kRollingMuMax && muP > L.rollingMu)
+                     // rolling_patch: muRr = 2.34 tanDelta N / (pi aE^2 E) between floor and cap: the limit's slopes in N and aE (muRr held at the cap or the floor)
+                     if (rpP)
                      {
-                        limN = 2.0 * muRr * A.R;
-                        limF = -2.0 * muRr * A.R * N / aR * dadfE;
+                        double limA;
+                        L.RollLimSlopes(muP, N, aR, A.R, limN, limA);
+                        limF = limA * dadfE;
                      }
                      mhR = mh;
                   }
@@ -6906,7 +10852,7 @@ namespace GroupStep
             else if (L.twist && N > 0.0 && am > 0.0)
             {
                const double wn = wr.Dot(nm);
-               kTw = 3.0 * kPi / 16.0 * L.mu * am * N;
+               kTw = L.TwistLimC(am) * N;
                const double Mtw = -kTw * std::tanh(wn / 2.0);
                M[it.a] = M[it.a] + nm * Mtw;
                if (pr)
@@ -6919,9 +10865,7 @@ namespace GroupStep
             {
                const V3 wt = wr - nm * wr.Dot(nm);
                const double wl = wt.Length();
-               const double pa = N / (kPi * aR * aR);
-               const double muRr = std::max(std::min(2.34 * (pa / L.E) * L.tanDelta, RubberContact::kRollingMuMax), L.rollingMu);
-               const double rho = muRr * A.R * N;
+               const double rho = L.RollLimC(N, aR, A.R) * N;
                sRo = wl > 1e-9 ? rho * std::tanh(wl / set.rollSmooth) / wl : rho / set.rollSmooth;
                rhoR = rho;
                wlR = wl;
@@ -6934,6 +10878,7 @@ namespace GroupStep
                   qf[j] -= Mr.Dot(hm.c[j].W());
                e.roll = sRo * wt.Dot(wt) * h;
             }
+            EpLap(epGroupStore);   // (VPX_EVAL_PROF)
             GF.Ft = Ft;
             GF.xi0 = xi0;
             GF.xi1 = xi1;
@@ -6984,6 +10929,7 @@ namespace GroupStep
                accTwist += e.twist;
             }
             }
+            EpLap(epPatchPost);   // (VPX_EVAL_PROF)
             if (pmEnd.size() < (size_t)ni)
             {
                pmEnd.resize(ni);
@@ -6996,9 +10942,9 @@ namespace GroupStep
                pmEndJoin.resize(ni, 0);
                pmEndSplit.resize(ni, 0);
             }
-            pmEndJoin[k] = (signed char)(ngF > 0 ? std::min(fgJoins, 127) : 0);
-            pmEndSplit[k] = (signed char)(ngF > 0 ? std::min(fgSplits, 127) : 0);
-            if (ngF > 0 && trLines < 400 && PatchTraceWin(pfMs))   // (VPX_PATCH_TRACE: this Eval's friction groups)
+            pmEndJoin[k] = (signed char)(ngF > 0 && !cpt ? std::min(fgJoins, 127) : 0);   // (compact_contact: one start and one end patch, neither)
+            pmEndSplit[k] = (signed char)(ngF > 0 && !cpt ? std::min(fgSplits, 127) : 0);
+            if (ngF > 0 && !cpt && trLines < 400 && PatchTraceWin(pfMs))   // (VPX_PATCH_TRACE: this Eval's friction groups)
             {
                trLines++;
                char b[512];
@@ -7035,7 +10981,7 @@ namespace GroupStep
                e.memLossS = lS > 0.0 ? lS : 0.0;   // (a negative one is not booked: it shows in the held check)
                e.memLossR = lR > 0.0 ? lR : 0.0;
             }
-            if (pfPath && RubberContact::PatchCheckEnv() && trFd == 0)   // VPX_PATCH_CHECK: the groups' held energy at the start vs the book's (Energy: ShearE, Kr / Ktw at the depth), once per attempt
+            if (pfPath && !cpt && RubberContact::PatchCheckEnv() && trFd == 0)   // VPX_PATCH_CHECK: the groups' held energy at the start vs the book's (Energy: ShearE, Kr / Ktw at the depth), once per attempt
             {
                if ((int)chkAtt.size() < ni)
                   chkAtt.resize(ni, -1);
@@ -7142,12 +11088,12 @@ namespace GroupStep
             {
                for (int j = 0; j < h1.npat; j++)
                {
-                  const int g = fgEnd[j];
+                  const int g = cpt ? (h1.pat[j].d > 0.0 ? 0 : -1) : fgEnd[j];   // (compact_contact: FrictionGroups' answer, its one group while the end patch presses)
                   if (g < 0)
                      continue;
                   const HitPatch &P = h1.pat[j];
                   for (int q = 0; q < P.pn; q++)
-                     pmEnd[k].push_back({ h1.pc[P.p0 + q], fgS[g].xi1, fgS[g].ra1, fgS[g].k1, fgS[g].blin ? fgS[g].kr1L : L.Kr(fgS[g].d1), fgS[g].blin ? fgS[g].kw1L : L.Ktw(fgS[g].d1), g });
+                     pmEnd[k].push_back({ h1.pc[P.p0 + q], fgS[g].xi1, fgS[g].ra1, fgS[g].k1, fgS[g].blin ? fgS[g].kr1L : L.KrP(fgS[g].P.p1), fgS[g].blin ? fgS[g].kw1L : L.KtwP(fgS[g].P.p1), g });
                }
                if (multiF)   // the item's one stretch and angles (the energy book, a following one-group step's start): the groups' by the parallel rule at their end stiffness
                {
@@ -7162,7 +11108,7 @@ namespace GroupStep
                      const FG &Gg = fgS[g];
                      if (Gg.d1 <= 0.0)
                         continue;
-                     const double kt = Gg.blin ? Gg.k1 : L.Kt(Gg.d1), kr = Gg.blin ? Gg.kr1L : L.Kr(Gg.d1), kw = Gg.blin ? Gg.kw1L : L.Ktw(Gg.d1);   // (B-lin: the level form's end stiffness, the next step's start)
+                     const double kt = Gg.blin ? Gg.k1 : L.KtP(Gg.P.p1), kr = Gg.blin ? Gg.kr1L : L.KrP(Gg.P.p1), kw = Gg.blin ? Gg.kw1L : L.KtwP(Gg.P.p1);   // (B-lin: the level form's end stiffness, the next step's start)
                      e.pmEs += 0.5 * kt * Gg.xi1.Dot(Gg.xi1);   // (plan_p2b1 A4: the book's springs, one per group)
                      e.pmEr += 0.5 * kr * Gg.ra1.th.Dot(Gg.ra1.th) + 0.5 * kw * Gg.ra1.tw * Gg.ra1.tw;
                      sx = sx + Gg.xi1 * kt;
@@ -7181,8 +11127,8 @@ namespace GroupStep
                e.kStored = !multiF;   // (plan 2.4: the one group's end stiffness, B-lin's or the merged depth's)
                e.kt1 = fgS[0].k1;
                e.kReff = L.reff;
-               e.kr1 = fgS[0].blin ? fgS[0].kr1L : L.Kr(fgS[0].d1);
-               e.kw1 = fgS[0].blin ? fgS[0].kw1L : L.Ktw(fgS[0].d1);
+               e.kr1 = fgS[0].blin ? fgS[0].kr1L : L.KrP(fgS[0].P.p1);
+               e.kw1 = fgS[0].blin ? fgS[0].kw1L : L.KtwP(fgS[0].P.p1);
                e.pmLev = !multiF && fgS[0].blin;   // level_stiffness, one group on B-lin: the book's springs at its level-form end stiffness (Item::pmLev), not Kt(merged depth)
                if (e.pmLev)
                {
@@ -7191,6 +11137,7 @@ namespace GroupStep
                   e.pmEr = 0.5 * G0.kr1L * G0.ra1.th.Dot(G0.ra1.th) + 0.5 * G0.kw1L * G0.ra1.tw * G0.ra1.tw;
                }
             }
+            EpLap(epMassless);   // (VPX_EVAL_PROF)
             // (one group, or the first: the code below until the slope reads these; the slope runs per group)
             const V3 &Ft = fgS[0].Ft, &xi0 = fgS[0].xi0, &xi1 = fgS[0].xi1, &ut = fgS[0].ut, &rA = fgS[0].rA, &rB = fgS[0].rB;
             const bool slipping = fgS[0].slipping;
@@ -7248,12 +11195,13 @@ namespace GroupStep
                         terms ? on.c_str() : "-", terms ? cf.c_str() : "-", wSum > 0.0 ? 1e3 / wSum : -1.0, L.K(d1), cD, vn0, "-sl"[twSt], twM, twLim);
                clampCon += ln;
             }
+            EpLap(epJac);   // (VPX_EVAL_PROF)
             if (J)
             {
                // normal: h dfN/dd1 g g^T on the centres; the chord's exact slope (F(d1) - chord) / (d1 - d0) (K / 2 for a vanishing change), the damping's
                // c / h and its change with the end depth (Hunt-Crossley 1.5 alpha x the chord's slope; Kuwabara-Kono gamma a' at dm, which moves half as far as d1)
                const double kc = el.kc;   // (the elastic seam's)
-               const double cDp = L.gammaKK > 0.0 ? (dm > 0.0 ? 0.5 * L.gammaKK * 0.5 * std::sqrt(L.reff / dm) : 0.0) : 1.5 * L.alpha * kc;
+               const double cDp = L.gammaKK > 0.0 ? 0.0 : 1.5 * L.alpha * kc;   // (Hunt-Crossley's; KK's was never read: its slope is kkJac or dSl, piece 1d)
                const double dSl = cDs + (hcChord ? 1.5 * L.alpha * (fe + kc * dd) : 0.0);   // damping_integral: the damping's exact slope (all its laws)
                const double kn = fe + fd <= 0.0 ? 0.0 : di ? h * kc + dSl : L.gammaKK > 0.0 ? h * kc + kkJac : h * kc + cD + cDp * (d1 - d0);
                int ix[kGradMax];   // each gradient entry's unknown; -1 = a given move
@@ -7356,7 +11304,7 @@ namespace GroupStep
                      if (el.S > 0.0)
                      {
                         depthHess(h1, d1, g1, H1);
-                        const double kM = L.K(dm), k1 = L.K(d1);
+                        const double kM = L.KP(el.pm), k1 = L.KP(el.P.p1);   // (the mid and end points' s: no root, piece 1d)
                         for (int p = 0; p < 3; p++)
                            for (int q = 0; q < 3; q++)
                            {
@@ -7561,7 +11509,7 @@ namespace GroupStep
                   // the spring's and damper's change with d1: patch_path, the means' exact slopes (kSp, ctSp); 0: at d1, KtSlope and ct's through it
                   const double kp = pp ? kSp : L.KtSlope(d1);
                   const V3 g = ((kS > k0 ? V3() : xi0) + ut * (0.5 * h)) * kp;
-                  const V3 gc = pp ? ut * ctSp : ut * (0.5 * L.shearTan * std::sqrt(L.mt / k1) * kp);
+                  const V3 gc = pp ? ut * ctSp : ut * (L.ShearCSlope(k1) * kp);
                   const double C = 0.5 * kS * h + ct;
                   if (!slipping)
                   {
@@ -7588,11 +11536,11 @@ namespace GroupStep
                                  Pf.a[2][0] * gt.x + Pf.a[2][1] * gt.y + Pf.a[2][2] * gt.z);
                      if (terms)
                      {
-                        fN = fh * L.mu;
+                        fN = fh * L.ShearLimC();
                         fd1 = Pg * r;
                      }
                      else
-                        fd1 = fh * (L.mu * dN) + Pg * r;
+                        fd1 = fh * (L.ShearLimC() * dN) + Pg * r;
                   }
                   M3 Dn = M3::Outer(fd1, nD);   // (patch_friction: the group's end gradient; one group: nm, today's)
                   if (GF.blin)   // level_stiffness (B-lin): kS and ct change with the end position through each piece (kSpV, ctSpV), h dF/dc1 = a1 kSpV^T + a2 ctSpV^T, on Dn's -h
@@ -7627,7 +11575,7 @@ namespace GroupStep
                      sr.on = true;
                      sr.a = FsTr;
                      sr.C = C;
-                     sr.mu = L.mu;
+                     sr.mu = L.ShearLimC();
                      sr.N0 = N;
                      sr.A = it.a;
                      sr.B = pr ? it.b : -1;
@@ -7876,12 +11824,37 @@ namespace GroupStep
                   }
             }
          }
+         ecEval.LoopEnd();
+         EpLap(epEvalPost, 0);   // (VPX_EVAL_PROF: after the item loop)
          if (anyMassless)
             MasslessEnergy(xv, dc, F, J, h);
          if (carried)
             for (int p = 0; p < np; p++)
                if (part[p]->NumCoords() > 0)
                   part[p]->Loads((const double *)qF + coordOff[p], loadF[p]);
+         struct EcParts   // VPX_EVAL_COST (diagnostic): the parts' own Eval, booked apart from the rest after the loop
+         {
+            const bool on = EvalCostOn();
+            std::chrono::steady_clock::time_point t0;
+            EcParts()
+            {
+               if (on)
+                  t0 = std::chrono::steady_clock::now();
+            }
+            ~EcParts()
+            {
+               if (!on)
+                  return;
+               EvalCost &c = ECost();
+               const double us = EcUs(t0, std::chrono::steady_clock::now());
+               c.partsUs += us;
+               c.postUs -= us;
+               c.reads += 2;
+            }
+         };
+         std::optional<EcParts> ecParts;
+         EpLap(epParts, 2);   // (VPX_EVAL_PROF: the parts' own Eval, kind part)
+         ecParts.emplace();
          for (int p = 0; p < np; p++)
          {
             if (impOn)
@@ -7902,6 +11875,8 @@ namespace GroupStep
                   impPM[(size_t)p * nb + i] = M[i] - impPM[(size_t)p * nb + i];
                }
          }
+         EpLap(epResid, 0);   // (VPX_EVAL_PROF)
+         ecParts.reset();
          if (carried)
             for (int c = 0; c < nCoord; c++)
             {
@@ -7991,7 +11966,7 @@ namespace GroupStep
             if (nowStamp == stamp && it.nearK < 0)   // (as BeginAttempt takes the start)
                h0 = hNow[k];
             else
-               Probe(it, ball, h0);
+               ProbeStartOf(k, h0);   // (hit_event: a frozen member's frame)
             double a = d0s[k] - h0.grad * h0.n.Dot(V3(x[6 * it.a], x[6 * it.a + 1], x[6 * it.a + 2]));
             for (int j = 0; j < h0.nc; j++)
             {
@@ -8389,6 +12364,7 @@ namespace GroupStep
       // The start of an attempt: the law of each touch, the first guess
       bool BeginAttempt(double h)
       {
+         EpScope eps(epBegin);   // (VPX_EVAL_PROF)
          PhaseScope ps(phBegin);
          const int nU = nUnk = NumUnk();
          BuildNear(h);
@@ -8407,10 +12383,13 @@ namespace GroupStep
          for (int k = 0; k < ni; k++)
          {
             Hit h0;
-            if (nowStamp == stamp && item[k].nearK < 0)   // (a listed contact's start takes its list's terms: probed again)
+            const bool fromNow = nowStamp == stamp && item[k].nearK < 0;
+            if (fromNow)   // (a listed contact's start takes its list's terms: probed again)
                h0 = hNow[k];
             else
-               Probe(item[k], ball, h0);
+               ProbeStartOf(k, h0);   // (hit_event: a frozen member's frame)
+            if (set.compactContact)
+               CompactBegin(k, h0, fromNow);   // (compact_contact: this attempt's record, or none)
             d0s[k] = h0.delta;
             if (h0.nt > 0)
                h0s[k] = h0;
@@ -8488,6 +12467,8 @@ namespace GroupStep
             x[6 * i] = g0.x; x[6 * i + 1] = g0.y; x[6 * i + 2] = g0.z;
             x[6 * i + 3] = w0.x; x[6 * i + 4] = w0.y; x[6 * i + 5] = w0.z;
          }
+         if (eventMode && set.squashFirst)   // (squash_first, HitCostDesign E2: the balls' normal moves from their contacts' normal rows; a start guess only)
+            SquashFirst(h);
          for (int p = 0; p < np; p++)
          {
             part[p]->guessAccel = set.partGuessAccel;
@@ -8515,6 +12496,144 @@ namespace GroupStep
          }
          return true;
       }
+      // squash_first (HitCostDesign E2; paper runs/2026-12-04-hitcost forma6.scalar, formD.py): each ball not held whose pressed contacts (start depth > 0) are all static
+      // surfaces on their frozen frame (an event point's members: depth d1 = d0 - grad n . dc exactly, FrozenShift) and none a union of terms, and that touches no part and no
+      // ball: its move along each contact's normal n solved from that normal row alone, m (2 s / h - 2 v0 . n) = h (N(d0, d1) grad + m g . n + the other pressed contacts'
+      // normal forces along n, held per sweep), s = n . dc, the tangential move held at the carried guess. N = max(0, fe + fd), the solve's own normal law (Eval: the chord fe,
+      // the damping cD dd / h with damping_integral's means, or the committed forms), its slope dN/dd1 = kc + d(cD dd)/dd1 / h (damping_integral 0: the coefficient's own
+      // slope left out). Scalar Newton per contact to m max(|v1n|, 1) |dv1n| < 1e-9 J, Gauss-Seidel sweeps over a ball's contacts (one sweep for one contact). A start guess
+      // only: a ball whose solve does not converge keeps the carried guess (counted)
+      void SquashFirst(const double h)
+      {
+         thread_local std::vector<int> sk;
+         thread_local std::vector<double> nk;
+         thread_local std::vector<Law::Pt> p0q;   // each solved contact's start point (d0s), once per squash solve (contactlaw.h)
+         p0q.resize((size_t)ni);
+         const auto normal = [&](const int k, const V3 &dcv, double &slope) -> double {
+            touchStats.hitSqEvals++;
+            const Item &L = law[k];
+            const Hit &h0 = h0s[k];
+            const double d0 = d0s[k], d1 = d0 - h0.grad * h0.n.Dot(dcv), dd = d1 - d0;
+            const Law::Path P = L.PathOf(p0q[(size_t)k], L.At(d1));   // (the start point once per squash solve: p0q)
+            double fe, kc;
+            L.ElasticP(P, fe, kc);
+            double cD = 0.0, cS = 0.0;   // cS: d(cD dd)/dd1
+            if (set.dampingIntegral)
+               L.DampingP(P, fe, kc, cD, cS);   // the law's normal-only entry (contactlaw.h)
+            else
+            {
+               const double dm = 0.5 * (d0 + d1);
+               if (L.gammaKK > 0.0)
+               {
+                  double j = 0.0;
+                  cD = L.KKStepMid(d0, d1, dm, j);
+                  if (dm > 0.0 && L.normalLoss && L.tanDelta > 0.0)
+                     cD += L.tanDelta * std::sqrt(1.5 * L.F(dm) * L.mRed / dm);
+               }
+               else
+                  cD = L.DampC(dm, fe);
+               cS = cD;
+            }
+            const double N = fe + cD * dd / h;
+            if (!(N > 0.0))
+            {
+               slope = 0.0;
+               return 0.0;
+            }
+            slope = kc + cS / h;
+            return N;
+         };
+         for (int i = 0; i < nb; i++)
+         {
+            const Ball &B = ball[i];
+            if (B.held)
+               continue;
+            sk.clear();
+            bool ok = true;
+            for (int k = 0; k < ni && ok; k++)
+            {
+               const Item &it = item[k];
+               if (farNow[k] || (it.a != i && it.b != i) || d0s[k] <= 0.0)
+                  continue;
+               ok = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->part < 0 && h0s[k].nt == 0 && k < (int)evFz.size() && evFz[(size_t)k].on;
+               sk.push_back(k);
+               p0q[(size_t)k] = law[k].AtHeld(d0s[k]);   // (held: the step's start point, piece 1d)
+            }
+            if (!ok || sk.empty())
+               continue;
+            const V3 keep(x[6 * i], x[6 * i + 1], x[6 * i + 2]);
+            V3 dc = keep;
+            const double m = B.m;
+            nk.assign(sk.size(), 0.0);
+            bool conv = false;
+            for (int sweep = 0; sweep < 8 && ok; sweep++)
+            {
+               for (size_t a = 0; a < sk.size() && sk.size() > 1; a++)   // (the contacts' normal forces at the sweep's start: the others' are held in each scalar solve)
+               {
+                  double sl = 0.0;
+                  nk[a] = normal(sk[a], dc, sl);
+               }
+               bool still = true;
+               for (size_t a = 0; a < sk.size() && ok; a++)
+               {
+                  const int k = sk[a];
+                  const V3 &n = h0s[k].n;
+                  const double g = h0s[k].grad, v0n = B.v.Dot(n);
+                  double fo = m * set.g.Dot(n);
+                  for (size_t b = 0; b < sk.size(); b++)
+                     if (b != a)
+                        fo += nk[b] * h0s[sk[b]].grad * h0s[sk[b]].n.Dot(n);
+                  double s = n.Dot(dc);
+                  bool done1 = false;
+                  for (int itn = 0; itn < 30; itn++)
+                  {
+                     double sl = 0.0;
+                     const double N = normal(k, dc, sl);
+                     const double r = m * (2.0 * s / h - 2.0 * v0n) - h * (N * g + fo);
+                     const double dr = 2.0 * m / h + h * g * g * sl;
+                     double ds = -r / dr;
+                     if (law[k].cL > 0.0)   // (the layer's range: the depth stays under its thickness)
+                        while (d0s[k] - g * (s + ds) >= law[k].hL * (1.0 - 1e-6) && std::fabs(ds) > 1e-15)
+                           ds *= 0.5;
+                     s += ds;
+                     dc = dc + n * ds;
+                     if (!std::isfinite(s))
+                     {
+                        ok = false;
+                        break;
+                     }
+                     if (m * std::max(std::fabs(2.0 * s / h - v0n), 1.0) * std::fabs(2.0 * ds / h) < 1e-9)
+                     {
+                        done1 = true;
+                        still = still && itn == 0;
+                        break;
+                     }
+                     still = false;
+                  }
+                  ok = ok && done1;
+               }
+               if (ok && still)
+               {
+                  conv = true;
+                  break;
+               }
+               if (ok && sk.size() == 1)   // (one contact: its scalar solve is the whole solve)
+               {
+                  conv = true;
+                  break;
+               }
+            }
+            if (!conv)
+            {
+               touchStats.hitSqFail++;
+               continue;   // (the carried guess kept)
+            }
+            touchStats.hitSqBalls++;
+            x[6 * i] = dc.x;
+            x[6 * i + 1] = dc.y;
+            x[6 * i + 2] = dc.z;
+         }
+      }
       // a held ball's unknowns: its given move, spin 0 (its rows keep them: residual 0, a row and column of their own)
       void PinHeld(const double h)
       {
@@ -8533,6 +12652,7 @@ namespace GroupStep
       // tested by FarStillFar again, so nothing found is left at the step's end.
       bool Solve(double h)
       {
+         EpScope eps(epSolveIn);   // (VPX_EVAL_PROF)
          nearAll = false;
          // VPX_CHECK_PROFILE (timeJoins, set by the owner; diagnostics only): an attempt run again in a step with a join (FarStillFar reached a contact, or a join after an all-in attempt)
          const auto t = [&]() { return timeJoins ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point(); };
@@ -8812,6 +12932,8 @@ namespace GroupStep
             }
             for (int a = 0; a < nU; a++)
                stp[a] = -Res[a];
+            if (EvalCostOn() && !ECost().smallDone && nU > 0)   // VPX_EVAL_COST (diagnostic, local copies only): once per step, the dense solve of one touching contact's bodies
+               EcSmallSolve(J);
             if (nU > 0 && !SolveLinear(J, stp, nU, idxS))
             {
                failWhy = 'L';
@@ -8866,7 +12988,7 @@ namespace GroupStep
                rd.moveC = std::max(rd.moveC, 2.0 * sc / h);
                rd.moveW = std::max(rd.moveW, sw * ball[i].R);
             }
-            moved = !(ch <= set.tolV && settled);
+            moved = !((set.newtonEnergyTol ? NewtonEnergyLeft(stp, scale, h) <= set.newtonELim && !(set.tolEndRes > 0.0 && rn > set.tolEndRes) : ch <= set.tolV) && settled);
             lastCh = ch;
             // stick_zone_trial: the move's convergence and progress measures (ch) stay the full move's; the first trial is the first stick-zone candidate in range
             scaleFull = scale;
@@ -9071,6 +13193,45 @@ namespace GroupStep
          return Eval(h, x, Res, nullptr, trialCached);   // the end values at the solution
       }
 
+      // newton_energy_tol (Settings::newtonEnergyTol): the energy Newton's move d x scale could still change at the point x evaluated, J (INFINITY: a massless
+      // coordinate's move over tolV, as a speed at its reach, or a body near rest whose speed change is over the sleep-safe cap)
+      double NewtonEnergyLeft(const double *d, const double scale, const double h) const
+      {
+         const double vF = set.newtonVFloor;
+         // sleep-safe cap: a body whose speed at its reach could be within kSleepBand of the rest rule's limit (RestWatch: kMoveM per kCycleS, 1e-6 m/s) has its
+         // speed change held to kSleepCap, so the error left cannot keep a body at rest from reading still (nor make a moving one read still)
+         constexpr double vSleep = RestWatch::kMoveM / RestWatch::kCycleS, kSleepCap = 0.1 * vSleep, kSleepBand = 10.0 * vSleep;
+         const auto capped = [&](const double speed, const double change) { return change > kSleepCap && speed - change <= kSleepBand; };
+         double e = 0.0;
+         for (int i = 0; i < nb; i++)
+         {
+            const Ball &b = ball[i];
+            const V3 dc(d[6 * i], d[6 * i + 1], d[6 * i + 2]), dw(d[6 * i + 3], d[6 * i + 4], d[6 * i + 5]);
+            const double v1 = EndRate(V3(x[6 * i], x[6 * i + 1], x[6 * i + 2]), b.v, h).Length(), w1 = (b.w + V3(x[6 * i + 3], x[6 * i + 4], x[6 * i + 5])).Length();
+            const double dv = dc.Length() * scale * (2.0 / h), dW = dw.Length() * scale;
+            if (capped(v1, dv) || capped(w1 * b.R, dW * b.R))
+               return INFINITY;
+            e += b.m * std::max(v1, vF) * dv + b.I() * std::max(w1, vF / b.R) * dW;
+         }
+         for (int c = 0; c < nCoord; c++)
+         {
+            const int u = cUnk[c];
+            if (u < 0 || ci[c].settle > 0.0)
+               continue;
+            const double dr = std::fabs(d[u]) * scale * (2.0 / h);
+            if (ci[c].invM == 0.0)
+            {
+               if (dr * ci[c].reach > set.tolV)
+                  return INFINITY;
+               continue;
+            }
+            const double r1 = std::fabs(EndRate(x[u], ci[c].rate, h));
+            if (capped(r1 * ci[c].reach, dr * ci[c].reach))
+               return INFINITY;
+            e += std::max(r1, ci[c].reach > 0.0 ? vF / ci[c].reach : 0.0) * dr / ci[c].invM;
+         }
+         return e;
+      }
       // stick_zone_trial: the line search's first trials for Newton's move d x scale (the full move the line search tries first): per contact sliding at the point
       // the round evaluated (szRec), the middle of the part of (0, 1] where its trial force a + s b lies inside mu N(s), N(s) = N0 + s dN >= 0; b = C dut, dut the slip
       // rate's change over the move by ut's own form (ut = Pt (dc_a / h + wm_a x rA - dc_b / h - wm_b x rB - sum_j cV_j q_j / h), wm = w + dw / 2), the normal, levers,
@@ -9137,6 +13298,7 @@ namespace GroupStep
 
       void Accept(double h, bool onStop)
       {
+         EpScope eps(epAccept);   // (VPX_EVAL_PROF)
          PzNetTell();   // patch_zero (F6): the net of the Eval this step is accepted on (every Accept: Step's, the energy step's)
          nearOn = false;   // (from here the balls are at the step's end: the probes take every piece)
          const bool hist = np > 0 && HistoryTraceOn();   // (diagnostics, read only)
@@ -9240,6 +13402,7 @@ namespace GroupStep
             else
             {
                it.touching = false;
+               it.lasting = false;   // (lasting_rule: opened)
                it.xi = V3();
                it.ra = RubberContact::RollAngle();
                it.pm.clear();
@@ -9314,6 +13477,7 @@ namespace GroupStep
    {
       ElasticEnd o;
       const double d1 = h1.delta, dm = hm.delta;
+      o.P = PathOf(AtHeld(d0), AtHeld(d1));   // (the contact's own path: its points held, the start computed once per step as the last step's end; piece 1d)
       const V3 &nm = hm.n;
       gm[0] = -nm.x * hm.grad; gm[1] = -nm.y * hm.grad; gm[2] = -nm.z * hm.grad; gm[3] = nm.x; gm[4] = nm.y; gm[5] = nm.z;
       for (int j = 6; j < Group::kGradMax; j++)
@@ -9324,9 +13488,10 @@ namespace GroupStep
       o.avg = set.pushAverage && na == 3 && nq == 0;
       if (o.avg)
       {
-         const double F0 = F(d0);
-         o.Fm = F(dm);
-         o.F1 = F(d1);
+         const double F0 = FP(o.P.p0);
+         o.pm = PtOf(dm, o.P.p1.s, false);   // (the probed mid depth: not the contact's own path, so not held; its s only)
+         o.Fm = FP(o.pm);
+         o.F1 = FP(o.P.p1);
          o.S = F0 + 4.0 * o.Fm + o.F1;
          const double g0[3] = { -h0.n.x * h0.grad, -h0.n.y * h0.grad, -h0.n.z * h0.grad }, g1[3] = { -h1.n.x * h1.grad, -h1.n.y * h1.grad, -h1.n.z * h1.grad };
          double gbA[Group::kGradMax];
@@ -9380,13 +13545,14 @@ namespace GroupStep
                o.tCf0 |= 1ull << t;
             for (int j = 0; j < 4; j++)   // the slope's row side: the direction this term's force acts along (termForceRows), or its mid gradient
                tgF[t][j] = set.termForceRows ? gdT[j] : tg[t][j];
-            const double fT = Chord(a0, a1);
+            double fT, kT;   // the term's chord and its slope (the law's ElasticP on the term's own path)
+            ElasticP(PathOf(PtOf(a0), PtOf(a1)), fT, kT);   // (a term's depths are not the contact's own: not held, piece 1d)
             for (int j = 0; j < 4; j++)
             {
                tFv[t][j] = s * fT * gdT[j];   // (each term's own share: patch_friction's per-group load, P3)
                Fel[j] += s * fT * gdT[j];
             }
-            tk[t] = s * (std::fabs(a1 - a0) > 1e-13 ? (F(a1) - fT) / (a1 - a0) : 0.5 * K(std::max(std::max(am, a1), 0.0)));
+            tk[t] = s * kT;
          }
          const double nEl = std::sqrt(Fel[0] * Fel[0] + Fel[1] * Fel[1] + Fel[2] * Fel[2]);
          if (nEl > 1e-300)
@@ -9400,18 +13566,20 @@ namespace GroupStep
                gd[j] = gm[j];
          dd = gd[0] * dq[0] + gd[1] * dq[1] + gd[2] * dq[2] + gd[3] * dq[3];
       }
-      o.fe = o.terms ? feT : Chord(d0, d1);
+      // the chord and its exact slope (the law's ElasticP; a terms contact: the terms' sum, its slope (F(d1) - sum) / (d1 - d0) as before, K / 2 for a vanishing change)
+      double kcP = 0.0;
+      if (o.terms)
+      {
+         o.fe = feT;
+         kcP = std::fabs(d1 - d0) > 1e-13 ? (FP(o.P.p1) - o.fe) / (d1 - d0) : 0.5 * K(std::max(std::max(dm, d1), 0.0));
+      }
+      else
+         ElasticP(o.P, o.fe, kcP);
       o.feT = feT;
       o.dd = dd;
       o.dE = o.fe * dd;
-      // the chord's exact slope (F(d1) - chord) / (d1 - d0) (K / 2 for a vanishing change)
       if (wantKc)
-      {
-         if (std::fabs(d1 - d0) > 1e-13)
-            o.kc = (F(d1) - o.fe) / (d1 - d0);
-         else
-            o.kc = 0.5 * K(std::max(std::max(dm, d1), 0.0));
-      }
+         o.kc = kcP;
       return o;
    }
 
@@ -9423,7 +13591,7 @@ namespace GroupStep
          const char *const e = getenv("VPX_GROUP_BOOK");
          FILE *const o = e != nullptr && *e ? fopen(e, "w") : nullptr;
          if (o != nullptr)
-            fprintf(o, "t_ms,alone,dt_us,nb,np,touch,steps,rounds,maxRounds,halvings,stopSteps,energySteps,failed,E0_mJ,E1_mJ,drive_uJ,loss_uJ,book_uJ,rises_uJ,maxRise_uJ,us,maxDepth_mm,coil_uJ,brake_uJ\n");
+            fprintf(o, "t_ms,alone,dt_us,nb,np,touch,steps,rounds,maxRounds,halvings,stopSteps,energySteps,failed,E0_mJ,E1_mJ,drive_uJ,loss_uJ,book_uJ,rises_uJ,maxRise_uJ,us,maxDepth_mm,coil_uJ,brake_uJ,lastingHalvings\n");
          return o;
       }();
       return f;
@@ -9476,8 +13644,8 @@ namespace GroupStep
          int touch = 0;
          for (int k = 0; k < g.ni; k++)
             touch += g.Touching(k) ? 1 : 0;
-         fprintf(f, "%d,%d,%.3f,%d,%d,%d,%ld,%ld,%d,%ld,%ld,%ld,%d,%.9f,%.9f,%.6f,%.6f,%.6f,%.6f,%.6f,%.1f,%.5f,%.6f,%.6f\n", tMs, alone ? 1 : 0, dt * 1e6, g.nb, g.np, touch, g.books.steps, g.books.rounds, g.books.maxRounds, g.books.halvings, g.books.stopSteps, g.books.energySteps, failed ? 1 : 0,
-                 e0 * 1e3, e1 * 1e3, d * 1e6, l * 1e6, (e1 - e0 + l - d) * 1e6, rises * 1e6, maxRise * 1e6, us, g.books.maxDepthM * 1e3, g.books.coilJ * 1e6, g.books.spinBrakeJ * 1e6);
+         fprintf(f, "%d,%d,%.3f,%d,%d,%d,%ld,%ld,%d,%ld,%ld,%ld,%d,%.9f,%.9f,%.6f,%.6f,%.6f,%.6f,%.6f,%.1f,%.5f,%.6f,%.6f,%ld\n", tMs, alone ? 1 : 0, dt * 1e6, g.nb, g.np, touch, g.books.steps, g.books.rounds, g.books.maxRounds, g.books.halvings, g.books.stopSteps, g.books.energySteps, failed ? 1 : 0,
+                 e0 * 1e3, e1 * 1e3, d * 1e6, l * 1e6, (e1 - e0 + l - d) * 1e6, rises * 1e6, maxRise * 1e6, us, g.books.maxDepthM * 1e3, g.books.coilJ * 1e6, g.books.spinBrakeJ * 1e6, g.books.lastingHalvings);
          if (!startTerms.empty())   // (uJ, um, m)
             fprintf(f, "T,%d,%.3f,start%s\nT,%d,%.3f,end%s\n", tMs, dt * 1e6, startTerms.c_str(), tMs, dt * 1e6, g.Terms().c_str());
          fflush(f);

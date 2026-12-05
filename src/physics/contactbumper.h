@@ -14,6 +14,7 @@
 
 #include "physics/rubbercontact.h"
 #include "physics/coilmodel.h"
+#include "physics/coresurfaces.h"
 
 namespace JetBumper
 {
@@ -187,6 +188,9 @@ namespace JetBumper
             ring0.v = { { rI, zTopIn - down, rrSheet }, { rO, zTopIn + rise - down, rrSheet } };
          }
          body0.v = { { 0.5 * p.bodyDiaMm * MM, zBase, 0.5 * MM }, { 0.5 * p.bodyDiaMm * MM, p.bodyTopMm * MM, 0.5 * MM }, { 0.0, p.bodyTopMm * MM, 0.5 * MM } };
+         CoreSurf::NoteProfile("jet bumper skirt", skirt0.v);   // core piece 2: the load-time convexity check (core_surfaces on only)
+         CoreSurf::NoteProfile("jet bumper ring", ring0.v);
+         CoreSurf::NoteProfile("jet bumper body", body0.v);
 
          // --- materials ---
          const double steelEstarMpa = 200e9 / (2.0 * (1.0 - 0.3 * 0.3)) * 1e-6;   // steel on steel: E* = E / (2 (1 - nu^2))

@@ -74,6 +74,25 @@ inline double DriveCappedReach(const double v0, const double E, const double m, 
 
 namespace RubberContact
 {
+   // VPX_EVAL_PROF (diagnostic, brief2; nothing reads it for the physics): groupstep.h's lap inside one probe read (lap set by GroupStep::EP; in: a read's scope is open) and the
+   // read's counters. Section ids = GroupStep::EpSec's (static_assert there). reads: static end, mid; part end, mid
+   enum { kEpNear = 29, kEpFaces, kEpFacePass, kEpEdge, kEpMerge, kEpPatch, kEpTube, kEpHit };
+   struct EvalProfHook
+   {
+      void (*lap)(int) = nullptr;
+      bool in = false;
+      long long reads[4] = {}, mesh = 0, cand = 0, early = 0, cutB = 0, full = 0, pressed = 0, edgeNodes = 0, patches = 0, tube = 0;
+   };
+   inline EvalProfHook &EpHook()
+   {
+      static EvalProfHook h;
+      return h;
+   }
+   inline void EpProbeLap(const int s)
+   {
+      if (EpHook().in)
+         EpHook().lap(s);
+   }
    struct V3
    {
       double x = 0.0, y = 0.0, z = 0.0;
@@ -230,10 +249,6 @@ namespace RubberContact
       return pr;
    }
 
-   // Upper bound on the rolling-resistance coefficient. Persson's expression is a small-pressure limit (p_a << E); this keeps
-   // it from running away if a very soft rubber or a hard hit pushes p_a/E up.
-   constexpr double kRollingMuMax = 0.3;
-
    // The rolling and twist stick springs' angles at a contact (group step, [Contact] roll_model 1): th in the contact plane (rolling), tw about the normal (twist), rad
    struct RollAngle
    {
@@ -245,7 +260,8 @@ namespace RubberContact
    {
       V3 xi;                 // shear spring state (tangent plane), m; zero when not in contact
       RollAngle ra;          // rolling and twist springs (group step, roll_model 1); zero when not in contact
-      void Reset() { xi = V3(); ra = RollAngle(); }
+      bool lasting = false;  // lasting_rule: the contact was lasting at the last step (GroupStep::Item::lasting); false when not in contact
+      void Reset() { xi = V3(); ra = RollAngle(); lasting = false; }
    };
 
    struct ContactResult
@@ -263,89 +279,7 @@ namespace RubberContact
       double dist = 0.0;     // distance from the ball centre to the rubber surface point, m (set even when not in contact)
    };
 
-   struct CoreResult
-   {
-      V3 force;              // force on the ball, N
-      V3 torque;             // torque on the ball about its centre (normal, shear, twist), N m
-      V3 rB;                 // contact point relative to the ball centre
-      double fn = 0.0;       // normal force magnitude, N
-      double a = 0.0;        // contact patch radius, m
-      double E = 0.0;        // Young's modulus, Pa
-   };
-
-   // The surface-independent part of the contact law: normal (Hertz + thin layer + Hunt-Crossley), Mindlin shear with the Coulomb cap, twist.
-   // The caller supplies the geometry of the touch: n = outward surface normal (surface -> ball centre), delta = compression, reff = Hertz
-   // effective radius, h = rubber layer thickness (m), vs = velocity of the surface point. Shared by the flipper (Evaluate) and static rubbers.
-   inline CoreResult ContactCore(const RubberParams &rp, const BallSI &ball, const V3 &n, double delta, double reff, double h,
-                                 const V3 &vs, const V3 &v, const V3 &w, double dt, RubberState &st, const V3 &ws = V3())
-   {
-      CoreResult out;
-      const double R = ball.R, m = ball.m, Ib = ball.Inertia();
-      const double E = rp.eMpa * 1e6;
-      const double Estar = E / (1.0 - rp.nu * rp.nu);
-      const double G = E / (2.0 * (1.0 + rp.nu));
-      const double Gstar = G / (2.0 - rp.nu);
-
-      const V3 rB = n * (-(R - delta / 2.0));
-      const V3 vrel = v + w.Cross(rB) - vs;
-      const double vn = vrel.Dot(n);
-      const V3 vt = vrel - n * vn;
-
-      const double a = std::sqrt(reff * delta);
-      const double ah = a / h;
-      const double fl = 1.0 + rp.betaLayer * (ah * ah * ah);
-      const double Fe = (4.0 / 3.0) * Estar * (a * a * a / reff) * fl;
-      // Impact damping (alpha, Hunt-Crossley: grows with speed) plus the rubber's loss tangent: a constant loss factor means a damping ratio tanDelta / 2 at whatever
-      // frequency the contact rings, i.e. a dashpot c = tanDelta k / omega_n = tanDelta sqrt(k m) with the tangent stiffness k = 1.5 Fe / delta. It damps small motions at
-      // any speed and any ball mass (alpha alone does nothing for a ball at rest).
-      double Fd = rp.gammaKK > 0.0 ? rp.gammaKK * a * (-vn) : Fe * 1.5 * rp.alphaSPerM * (-vn);
-      if (rp.normalLoss && rp.tanDelta > 0.0)
-         Fd += rp.tanDelta * std::sqrt(1.5 * Fe * m / std::max(delta, 1e-9)) * (-vn);
-      const double Fn = std::max(0.0, Fe + Fd);
-
-      const double kt = 8.0 * Gstar * a * rp.shearScale;
-      // Mindlin-Deresiewicz: a patch that grows takes in unstressed rubber at its rim, so the force holds and the stretch falls; a patch that shrinks keeps the stretch. What
-      // the spring holds can then only fall. kt goes as sqrt(delta), and the depth a step ago comes from the closing speed, so no state is kept for it.
-      if (vn < 0.0)
-         st.xi = st.xi * std::sqrt(std::max(delta + vn * dt, 0.0) / delta);
-      V3 xiOld;
-      {
-         const double l0 = st.xi.Length();
-         const V3 xp = st.xi - n * st.xi.Dot(n);
-         const double lp = xp.Length();
-         xiOld = lp > 1e-300 ? xp * (l0 / lp) : V3();   // turned into the contact plane, its length kept
-         st.xi = xiOld + vt * dt;
-      }
-      const double mt = 1.0 / (1.0 / m + R * R / Ib);          // tangential effective mass (m/3.5 for a solid sphere)
-      const double ct = rp.shearTan * std::sqrt(kt * mt);
-      // the patch: the spring kt and the damper ct side by side, in series with the Coulomb slip (the group step's law): the trial force is both, past the limit the
-      // patch slips along it and the spring's end stretch is the one that carries the limit force with the damper (Ft = -kt xi - ct (xi - xiOld) / dt)
-      const double lim = rp.mu * Fn;
-      V3 Ft = st.xi * (-kt) + vt * (-ct);
-      const double nt = Ft.Length();
-      if (nt > lim)
-      {
-         Ft = Ft * (lim / nt);
-         st.xi = (xiOld * (ct / dt) - Ft) * (1.0 / (kt + ct / dt));
-      }
-
-      const V3 F = n * Fn + Ft;
-      V3 Mb = rB.Cross(F);
-      if (rp.twist)
-      {
-         const double wn = (w - ws).Dot(n);   // the spin about the normal relative to the surface (a turning disc drives the ball's spin)
-         Mb = Mb + n * (-(3.0 * M_PI / 16.0) * rp.mu * a * Fn * std::tanh(wn / 2.0));
-      }
-      out.force = F;
-      out.torque = Mb;
-      out.rB = rB;
-      out.fn = Fn;
-      out.a = a;
-      out.E = E;
-      return out;
-   }
-
-   // The restitution of a normal impact at speed v0 of a ball (radius R, mass m) on a flat surface with the Hertz law of ContactCore and viscoelastic damping gamma (no layer, no friction).
+   // The restitution of a normal impact at speed v0 of a ball (radius R, mass m) on a flat surface with the Hertz law (contactlaw.h) and viscoelastic damping gamma (no layer, no friction).
    inline double ImpactRestitutionKK(const RubberParams &rp, double R, double m, double gamma, double v0)
    {
       const double Estar = rp.eMpa * 1e6 / (1.0 - rp.nu * rp.nu);
@@ -383,65 +317,6 @@ namespace RubberContact
             hi = mid;
       }
       return std::sqrt(lo * hi);
-   }
-
-   // Evaluate the contact for one time step of length dt. Updates the shear state.
-   //   phi, omBat  bat angle (rad, from the +x axis, counter-clockwise) and angular velocity about +z (rad/s)
-   //   c, v, w     ball centre, velocity and angular velocity relative to the pivot frame
-   inline ContactResult Evaluate(const RubberParams &rp, const BallSI &ball, const Outline &ol, double phi, double omBat,
-                                 const V3 &c, const V3 &v, const V3 &w, double dt, RubberState &st)
-   {
-      ContactResult out;
-      const double R = ball.R;
-      const double h = rp.thicknessMm * 1e-3;
-
-      const Probe pr = ProbeSurface(rp, ball, ol, phi, c);
-      out.dist = pr.dist;
-      if (!pr.overlap)
-      {
-         st.Reset();
-         return out;
-      }
-      const V3 P = pr.point;
-      const double reff = pr.reff, delta = pr.delta, dist = pr.dist;
-      const V3 n = (c - P) / dist;
-      const V3 ez(0.0, 0.0, 1.0);
-      const V3 vs = ez.Cross(P) * omBat;
-
-      const CoreResult core = ContactCore(rp, ball, n, delta, reff, h, vs, v, w, dt, st);
-      const V3 F = core.force;
-      V3 Mb = core.torque;
-      const double Fn = core.fn, a = core.a, E = core.E;
-
-      double rollTorqueZ = 0.0;      // rolling-resistance torque on the ball about z (the reaction acts on the bat)
-      if (rp.tanDelta > 0.0)
-      {
-         // roll axis: vertical, projected into the tangent plane (skipped where the surface is nearly flat, a ball on top of the rubber)
-         const V3 et = ez - n * ez.Dot(n);
-         const double etLen = et.Length();
-         if (etLen > 0.2)
-         {
-            const V3 e = et / etLen;
-            const double wRel = (w - ez * omBat).Dot(e);                         // rolling rate relative to the bat
-            const double pa = Fn / (M_PI * a * a);                               // mean contact pressure
-            const double muRr = std::min(2.34 * (pa / E) * rp.tanDelta, kRollingMuMax);
-            const double T = -muRr * R * Fn * std::tanh(wRel / 2.0);            // opposes the rolling; smooth through zero
-            Mb = Mb + e * T;
-            rollTorqueZ = T * e.z;
-         }
-      }
-
-      out.inContact = true;
-      out.force = F;
-      out.torqueOnBall = Mb;
-      out.torqueOnBat = ez.Dot(P.Cross(F * -1.0)) - rollTorqueZ;
-      out.normal = n;
-      out.point = P;
-      out.delta = delta;
-      out.patchA = a;
-      out.fn = Fn;
-      out.reff = reff;
-      return out;
    }
 
    // ---- Static rubber objects (posts, wall rubbers): a tube of circular cross-section swept along a polyline centreline ----
@@ -2122,6 +1997,21 @@ namespace RubberContact
       return pr;
    }
 
+   // The height of p above face A's plane, and its flat band (LinkFaces' cut B fold test; local_hit's one-plane test, ContactSurfaceHost::OnePlane): every stored coordinate is a
+   // float32, rounded by at most 2^-24 of its size, so each vertex is off by at most dv = sqrt(3) 2^-24 M (M the largest coordinate size of A's vertices and p); the height of a
+   // point above a plane through three such vertices is then off by at most dv (1 + |l0| + |l1| + |l2|), l the point's barycentric coordinates in the face
+   inline double FlatHeight(const SurfaceTri &A, const V3 &p, double &band)
+   {
+      double M = 0.0;
+      for (const V3 *q : { &A.a, &A.b, &A.c, &p })
+         M = std::max({ M, std::abs(q->x), std::abs(q->y), std::abs(q->z) });
+      const V3 v0 = A.b - A.a, v1 = A.c - A.a, v2 = p - A.a;
+      const double d00 = v0.Dot(v0), d01 = v0.Dot(v1), d11 = v1.Dot(v1), d20 = v2.Dot(v0), d21 = v2.Dot(v1), den = d00 * d11 - d01 * d01;
+      const double l1 = den != 0.0 ? (d11 * d20 - d01 * d21) / den : INFINITY, l2 = den != 0.0 ? (d00 * d21 - d01 * d20) / den : INFINITY, l0 = 1.0 - l1 - l2;
+      band = std::sqrt(3.0) * std::ldexp(M, -24) * (1.0 + std::abs(l0) + std::abs(l1) + std::abs(l2));
+      return (p - A.a).Dot(A.n);
+   }
+
    // A mesh's links for BarsTriangles, from its faces and their welded vertex ids (vid: vertices equal in all three float32 bits of the VPX-unit vertex are one): nb[t][e] the face
    // across edge e = (vertex e, vertex e+1), -1 none; fold[t][e] that edge's fold (0 flat, 1 / -1 the other face's third vertex above / below this face's plane, 2 degenerate).
    // Static meshes (RubberSurface::Link) and translating ones (SlideMesh, contactmovingpart.h) build them here. Returns the number of faces left unlinked on an edge of three or more
@@ -2189,16 +2079,7 @@ namespace RubberContact
       // at most dv = sqrt(3) 2^-24 M (M the largest coordinate size of the four vertices; the SI scale adds 2^-53, neglected); the height of a point above a plane through three such vertices
       // is then off by at most dv (1 + |l0| + |l1| + |l2|), l the point's barycentric coordinates in the face. A fold whose two heights are both inside their bounds is flat.
       fold.assign(tris.size(), { 0, 0, 0 });
-      const auto height = [](const SurfaceTri &A, const V3 &p, double &band) {
-         double M = 0.0;
-         for (const V3 *q : { &A.a, &A.b, &A.c, &p })
-            M = std::max({ M, std::abs(q->x), std::abs(q->y), std::abs(q->z) });
-         const V3 v0 = A.b - A.a, v1 = A.c - A.a, v2 = p - A.a;
-         const double d00 = v0.Dot(v0), d01 = v0.Dot(v1), d11 = v1.Dot(v1), d20 = v2.Dot(v0), d21 = v2.Dot(v1), den = d00 * d11 - d01 * d01;
-         const double l1 = den != 0.0 ? (d11 * d20 - d01 * d21) / den : INFINITY, l2 = den != 0.0 ? (d00 * d21 - d01 * d20) / den : INFINITY, l0 = 1.0 - l1 - l2;
-         band = std::sqrt(3.0) * std::ldexp(M, -24) * (1.0 + std::abs(l0) + std::abs(l1) + std::abs(l2));
-         return (p - A.a).Dot(A.n);
-      };
+      const auto height = [](const SurfaceTri &A, const V3 &p, double &band) { return FlatHeight(A, p, band); };
       for (int t = 0; t < (int)tris.size(); t++)
          for (int e = 0; e < 3; e++)
          {
@@ -2272,6 +2153,12 @@ namespace RubberContact
                                   const std::vector<int> &cand, const double edgeRho, const V3 &c, const double zero, const FaceRead *fr = nullptr,
                                   const std::vector<std::array<int8_t, 3>> *fold = nullptr, std::vector<TubeProbe> *patchesOut = nullptr)
    {
+      EpProbeLap(kEpFaces);   // (VPX_EVAL_PROF: the face distance loop; counts)
+      if (EpHook().in)
+      {
+         EpHook().mesh++;
+         EpHook().cand += (long long)cand.size();
+      }
       const ContactProf::Ticks profBars(fr != nullptr && fr->t != nullptr && fr->t->tag == 1 ? ContactProf::CD().barsCorner : ContactProf::CD().bars);   // P3c profile (diagnostics only): the whole call, the probe inside included; the rubber corners apart
       if (ContactProf::CheckOn())
          ContactProf::CD().barsN++;
@@ -2304,8 +2191,10 @@ namespace RubberContact
       thread_local std::vector<FaceHit> hits;   // each candidate measured once, by the probe (scratch kept per thread)
       hits.clear();
       TubeProbe pr = ProbeTriangles(ball, tris, cand, edgeRho, c, 0.0, &hits, fr);
+      EpProbeLap(kEpFacePass);   // (VPX_EVAL_PROF)
       bool pcs = false;   // patch_friction: the patch pieces written (else one() takes the probe's nearest piece)
       const auto one = [&]() {   // patch_contacts: one patch (or none): today's answer is its single entry
+         EpProbeLap(kEpPatch);   // (VPX_EVAL_PROF)
          if (patchesOut != nullptr)
          {
             patchesOut->clear();
@@ -2333,6 +2222,8 @@ namespace RubberContact
       const std::vector<std::pair<int, double>> *const zl = PatchZeros();   // patch_zero: set, the caller passed zero 0 (Z2)
       if (!pr.overlap || pr.seg < 0 || pr.reff <= 0.0 || pr.delta <= zero || cand.size() < 2 || nb.size() != tris.size())
       {
+         if (EpHook().in)
+            EpHook().early++;
          if (profS)
             ContactProf::CD().bRetProbe++;
          if (zl != nullptr && pr.overlap && pr.seg >= 0)   // patch_zero: the one piece, shifted by its patch's zero
@@ -2516,6 +2407,9 @@ namespace RubberContact
       };
       if (cbSkip && !cbCheck)
       {
+         EpProbeLap(kEpPatch);   // (VPX_EVAL_PROF: cut B's pieces)
+         if (EpHook().in)
+            EpHook().cutB++;
          // (listed on every call: the one-peak test below needs them) patch_friction (plan 2.1, 3.1): the shortcut still reports its pieces: the near set's PRESSED faces, from the probe's hits (each candidate measured once) by the face pass's depth (one patch, cut B's own test)
          {
             thread_local std::vector<int> pressed;
@@ -2619,6 +2513,8 @@ namespace RubberContact
             }
             if (cbSkip && patchesOut != nullptr)
             {
+               if (EpHook().in)
+                  EpHook().pressed += (long long)pressed.size();
                AllPatchPieces(pressed, pressedPd);
                PatchPieces().geo.assign(1, PieceGeo());
                pcs = true;
@@ -2657,6 +2553,12 @@ namespace RubberContact
          nodePc.push_back(i);
       }
       profStamp(ContactProf::CD().bFace);
+      EpProbeLap(kEpEdge);   // (VPX_EVAL_PROF)
+      if (EpHook().in)
+      {
+         EpHook().full++;
+         EpHook().pressed += (long long)nodes.size();
+      }
       if (profS)
       {
          ContactProf::CD().bFaceNodes += nodes.size();
@@ -2743,6 +2645,9 @@ namespace RubberContact
       for (const auto &tn : triNode)
          triIdx[tn.first] = -1;
       profStamp(ContactProf::CD().bEdge);
+      EpProbeLap(kEpMerge);   // (VPX_EVAL_PROF)
+      if (EpHook().in)
+         EpHook().edgeNodes += (long long)nodes.size();   // (all nodes; minus the pressed faces: the edge nodes)
       if (profS)
          ContactProf::CD().bNodes += nodes.size();
       FoldSum sum;
@@ -2752,6 +2657,7 @@ namespace RubberContact
          thread_local std::vector<double> nodeZ;
          const int peaks = ShiftedBars(nodes, adj, nodePc, *zl, sum, zp, nodeZ);
          profStamp(ContactProf::CD().bMerge);
+         EpProbeLap(kEpPatch);   // (VPX_EVAL_PROF)
          const int rawTop = DeepestNode(nodes);
          const TubeProbe base = pr;   // the raw deepest piece's probe
          const auto alone = [&](const int x) {   // a node's piece probed alone (its triangle)
@@ -2803,6 +2709,7 @@ namespace RubberContact
       thread_local std::vector<PatchSum> patches;
       const int profPeaks = MergeBars(nodes, adj, sum, patchesOut != nullptr ? &patches : nullptr);
       profStamp(ContactProf::CD().bMerge);
+      EpProbeLap(kEpPatch);   // (VPX_EVAL_PROF)
       if (profPeaks <= 1)
       {
          if (patchesOut != nullptr)
@@ -2856,45 +2763,5 @@ namespace RubberContact
             PatchPieces().geo.push_back(meshGeo(p.deep));
       }
       return pr;
-   }
-
-
-   // Static-surface contact for one step. Same law as Evaluate (ContactCore), plus rolling resistance on the tangential part of the
-   // ball's spin (the roll axis of a ball running along a post is arbitrary, unlike the flipper's vertical face). h = rubber layer thickness.
-   // torqueOnBat is left 0 (nothing moves).
-   // vs = velocity of the rubber surface at the contact (zero for a rigid static rubber, the node's motion for a band).
-   inline ContactResult EvaluateTube(const RubberParams &rp, const BallSI &ball, const TubeProbe &pr, double hLayer,
-                                     const V3 &v, const V3 &w, double dt, RubberState &st, const V3 &vs = V3(), const V3 &ws = V3())
-   {
-      ContactResult out;
-      out.dist = pr.dist;
-      if (!pr.overlap)
-      {
-         st.Reset();
-         return out;
-      }
-      const CoreResult core = ContactCore(rp, ball, pr.normal, pr.delta, pr.reff, hLayer, vs, v, w, dt, st, ws);
-      V3 Mb = core.torque;
-      if ((rp.tanDelta > 0.0 || rp.rollingMu > 0.0) && core.fn > 0.0)
-      {
-         const V3 wt = w - pr.normal * w.Dot(pr.normal);
-         const double wl = wt.Length();
-         if (wl > 1e-9)
-         {
-            const double pa = core.fn / (M_PI * core.a * core.a);
-            const double muRr = std::max(std::min(2.34 * (pa / core.E) * rp.tanDelta, kRollingMuMax), rp.rollingMu);
-            Mb = Mb - wt * (muRr * ball.R * core.fn * std::tanh(wl / 2.0) / wl);
-         }
-      }
-      out.inContact = true;
-      out.force = core.force;
-      out.torqueOnBall = Mb;
-      out.normal = pr.normal;
-      out.point = pr.point;
-      out.delta = pr.delta;
-      out.patchA = core.a;
-      out.fn = core.fn;
-      out.reff = pr.reff;
-      return out;
    }
 }

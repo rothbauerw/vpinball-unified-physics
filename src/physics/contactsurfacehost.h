@@ -81,6 +81,9 @@ struct BandBall
 };
 
 // The faces of a wall or primitive flagged as rubber, in the world frame (metres). Owned by the ContactSurfaceHost that hosts the object's contact.
+// local_hit build 5 (VPX_GROUP_STATS): ContactSurfaceHost::OnePlane's answers by path: the main plane's map (no off-plane cell in reach), the per-face test
+inline long g_onePlaneMap = 0, g_onePlaneFaces = 0;
+
 struct RubberSurface
 {
    std::vector<RubberContact::SurfaceTri> tris;
@@ -94,6 +97,13 @@ struct RubberSurface
    std::vector<std::array<int8_t, 3>> fold;
    std::map<std::array<uint32_t, 3>, int> weld;   // vertex bits -> id, while faces are added
    int Link();   // builds nb from vid (once, after the last Add); returns the number of edges on more than two faces (each links its first pair only)
+   int flatRef = -1;   // local_hit build 4: every face's vertices on one plane (a face of it, with area; the load's own flat band, FlatHeight), set by Link at load; -1 not (or no face)
+   // local_hit build 5: a mesh that is mostly one level plane (the playfield with its grooves and wall faces): the plane (planeRef: its largest face; -1 none) and a map of the
+   // cells (offS m square, from offX0, offY0; offNx x offNy) that a face off that plane covers (its box). OnePlane skips its per-face test where the ball's reach meets no such cell
+   int planeRef = -1;
+   std::vector<uint8_t> offCell;
+   double offX0 = 0.0, offY0 = 0.0, offS = 0.01;
+   int offNx = 0, offNy = 0;
    // shared_finder (to-do 1.34, piece P1; runs/2026-11-11-finder/design.md sections 1-2): the finder's index over these faces, built once before the first cycle (ContactSurfaceHost::FinderBuild).
    // Each face's tight box is SurfaceTri lo / hi (the triangle's corners; rounding zero for a mesh). In P1 only check mode (VPX_FINDER_CHECK=1) reads the index.
    struct FinderNode
@@ -187,6 +197,8 @@ public:
    RubberContact::TubeProbe ProbePatches(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> &out) const override;   // the patch list (BarsTriangles / BarsTube)
    RubberContact::TubeProbe ProbeList(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> *out) const;   // ProbePatch's answer; out (optional): the patch list
    int PathReach(const SurfaceContact &it, const RubberContact::V3 &s, const RubberContact::V3 &d, double R) const override;   // the path test: a static mesh (its faces) or a static tube
+   double QueryRoom(const SurfaceContact &it, const RubberContact::V3 &c) const override;   // compact_contact: a static mesh's room in the ball's face query (-1 none)
+   bool OnePlane(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, double reach, const RubberContact::V3 &n) const override;   // local_hit build 2: the faces in reach one plane
    RubberContact::TubeProbe Probe(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;   // the nearest point of one surface contact (tube or faces)
    double LayerM() const override;
    // shared_finder (to-do 1.34, piece P1): builds the index over every static mesh host once. atLoad: the call at the end of the table's load (PhysicsEngine), which drops

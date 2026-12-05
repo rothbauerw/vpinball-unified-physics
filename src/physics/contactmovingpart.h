@@ -329,6 +329,7 @@ public:
    virtual GroupStep::Part *GroupPart() { return nullptr; }
    virtual int GroupSurfaces() const { return 1; }                                                   // its surfaces a ball can meet: one shape per ball and surface, each with its own contact and state
    virtual void GroupProbe(int, const V3 &, double, const double *, GroupStep::Hit &) const {}       // a surface for a ball centre and radius, its coordinates moved by trial (null = where they are); fills the hit's columns
+   virtual int GroupSurfaceKind(int) const { return 0; }                                             // local_hit build 5 (the counters' event kinds): 1 a jet's ring, 2 its skirt, 3 a flipper's rubber, 0 other
    // a translating mesh (P3b pieces 2-3, SlideMesh): the ball's centre c in the surface's rest frame with the part's coordinates moved by move (null = where they are): c - s a; false =
    // no rest frame (the surface turns, or the part has none): its patches and windows stay world. And the link windows on the rest-frame segment c0r -> c1r (SlideMesh::LinkWindows)
    virtual bool GroupRestCentre(int, const V3 &, const double *, V3 &) const { return false; }

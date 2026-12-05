@@ -774,6 +774,30 @@ namespace
             dh.drawFloored.push_back(std::move(fl));
          }
       }
+      // a round outline cut whole (meshholes.h DrawnHole::round, core piece 2e): one outline without floor, side faces or chamfer, one rim loop whose every corner is a corner of
+      // Round's polygon of one circle of g_arcs (at R from its centre, N = the loop's corners, R = r / cos(pi / N)): the circle's declared centre and radius, not a fit
+      if (g.size() == 1 && dh.rim.size() == 1 && g[0]->floor.empty() && g[0]->side.empty() && g[0]->passR < 0.0)
+      {
+         const std::vector<double> &L = dh.rim[0];
+         const int n = (int)(L.size() / 2);
+         for (const Arc &C : g_arcs)
+         {
+            if (!(C.R > C.r) || n < 3 || std::abs(C.r / std::cos(kPi / n) - C.R) > 1e-9 * C.R)
+               continue;
+            bool on = true;
+            for (int k = 0; k < n && on; k++)
+               on = std::abs(std::hypot(L[2 * k] * U - C.cx, L[2 * k + 1] * U - C.cy) - C.R) <= 1e-7;
+            if (on)
+            {
+               dh.round = true;
+               dh.roundX = C.cx / U;
+               dh.roundY = C.cy / U;
+               dh.roundR = C.r / U;
+               dh.roundN = n;
+               break;
+            }
+         }
+      }
       double along = 0.0;   // the drawing's wood: the rim length so far (the grain along the walls)
       // one triangle as emitted: each corner's place along and depth below the top; kind (meshholes.h DrawnHole::wood) 0 a floor, 1 a rim wall, 2 a wall under a floor's open edge, 3 a side
       const auto woodTri = [&](const T3 &t, const double *u, const double *depth, const int kind) {

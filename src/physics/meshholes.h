@@ -28,6 +28,11 @@ namespace MeshHoles
       bool draw = true;                    // drawn (false: every joined outline says draw = 0)
       int physWallTris = 0;                // the wall triangles Build emitted (2 per wall quad, end faces included)
       bool onTop = true;                   // the rim lies on the host's top (false: an outline cut after the others into another's floor, a slot in the groove)
+      // one round outline (Round) cut whole: a single outline, no floor, no chamfer, its one rim loop every corner of Round's tangent polygon of that circle; its declared centre and
+      // radius (VPX units: the circle every edge touches) and N edges. Core piece 2e (coresurfaces.h) builds the exact ring and wall from these, replacing the polygon's faces
+      bool round = false;
+      double roundX = 0.0, roundY = 0.0, roundR = 0.0;
+      int roundN = 0;
       std::vector<float> wood;             // the wall, floor and side triangles Build emitted (before the T-junction pass), 3 vertices each of 6 floats: x y z (VPX units), along (VPX
                                            // units: the rim length on walls, x + y elsewhere), depth below the top (VPX units), kind: 0 a floor (wound to face up), 1 a rim wall (wound to
                                            // face into the hole), 2 a wall under a floor's open edge, 3 a side face (2 and 3: wound either way)

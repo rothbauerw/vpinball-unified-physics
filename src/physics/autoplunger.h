@@ -109,6 +109,7 @@ namespace AutoPlunger
             const double rt = t.tipRadiusMm * mm, cyl = t.tipCylMm * mm;
             const ButtonCap::RoundedOutline o({ { 0.0, 0.0 }, { rt, 0.0 }, { rt, -(2.0 * rt + cyl) } });
             prof.v = o.Sweep({ 0.0, rt, 0.0 });
+            CoreSurf::NoteProfile("auto plunger tip", prof.v);   // core piece 2: the load-time convexity check (core_surfaces on only)
             tipApex = cradle - axis * Rb;
             tipRp = RubberContact::RubberParams();
             tipRp.eMpa = t.tipEMpa; tipRp.alphaSPerM = t.tipAlpha; tipRp.gammaKK = 0.0; tipRp.betaLayer = t.tipBetaLayer; tipRp.mu = t.tipMu;

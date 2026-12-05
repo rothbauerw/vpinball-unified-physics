@@ -13,6 +13,8 @@
 #include "parts/pintable.h"
 #include "physics/PhysicsEngine.h"
 #include "physics/testdriver.h"
+
+void (*g_benchEndHook)() = nullptr;   // a diagnostic's write at the bench's end (VPX_EVAL_PROF sets it: groupstep.h), called before TerminateProcess
 #include "renderer/Renderer.h"
 #include "renderer/RenderDevice.h"
 
@@ -49,6 +51,8 @@ void Player::BenchLoop()
       m_pluginManager.ProcessAsyncCallbacks();
    }
    PLOGI << "Bench: end at engine time " << m_time_msec << " ms";
+   if (g_benchEndHook != nullptr)
+      g_benchEndHook();
 #ifdef _MSC_VER
    TerminateProcess(GetCurrentProcess(), 0);
 #else

@@ -177,6 +177,7 @@ namespace ButtonCap
          }
          else
             prof.v = { { 0.0, travel - rc, rc }, { R - rc, travel - rc, rc }, { R - rc, travel - s.capHMm * mm + rc, rc } };
+         CoreSurf::NoteProfile(top == Top::Star ? "rollover star" : "rollover button", prof.v);   // core piece 2: the load-time convexity check (core_surfaces on only)
          const JetBumper::Params pp;   // the skirt's plastic set: E, nu, restitution at 0.5 m/s, friction
          rp = RubberContact::RubberParams();
          rp.eMpa = pp.plasticEMpa;

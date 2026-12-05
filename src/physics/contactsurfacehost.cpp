@@ -20,6 +20,7 @@
 #include "physics/contactsurfacehost.h"
 #include "physics/cordband.h"
 #include "physics/meshholes.h"
+#include "physics/coresurfaces.h"
 #include "physics/contactsystem.h"
 #include "physics/hitball.h"
 #include "physics/magnet.h"
@@ -797,6 +798,96 @@ void RubberSurface::Add(const Vertex3Ds &a, const Vertex3Ds &b, const Vertex3Ds 
 
 int RubberSurface::Link()
 {
+   // local_hit build 4: the whole mesh one plane (the playfield): every vertex of every face within the float32 band (FlatHeight) of the first face with area; OnePlane then
+   // needs no per-hit test
+   flatRef = -1;
+   for (size_t a = 0; a < tris.size() && flatRef < 0; a++)
+      if (tris[a].area)
+         flatRef = (int)a;
+   for (size_t f = 0; f < tris.size() && flatRef >= 0; f++)
+      for (const RubberContact::V3 *p : { &tris[f].a, &tris[f].b, &tris[f].c })
+      {
+         double band;
+         if (!(std::fabs(RubberContact::FlatHeight(tris[(size_t)flatRef], *p, band)) <= band))
+         {
+            flatRef = -1;
+            break;
+         }
+      }
+   // local_hit build 5: not one plane: the level plane (|n.z| > 0.9) holding the most face area (faces grouped by their plane, normal and offset to 1 um; its largest face
+   // planeRef), if it holds at least half the faces, and the map of the cells the faces off it cover
+   planeRef = -1;
+   offCell.clear();
+   offNx = offNy = 0;
+   if (flatRef < 0 && !tris.empty())
+   {
+      std::map<std::array<long long, 4>, std::pair<double, int>> byPlane;   // plane -> (its area, its largest face)
+      for (size_t a = 0; a < tris.size(); a++)
+      {
+         const RubberContact::SurfaceTri &t = tris[a];
+         if (!t.area || !(std::fabs(t.n.z) > 0.9))
+            continue;
+         const RubberContact::V3 nu = t.n.z > 0.0 ? t.n : t.n * -1.0;
+         const std::array<long long, 4> key = { std::llround(nu.x * 1e6), std::llround(nu.y * 1e6), std::llround(nu.z * 1e6), std::llround(nu.Dot(t.a) * 1e6) };
+         const double ar = (t.b - t.a).Cross(t.c - t.a).Length();
+         std::pair<double, int> &g = byPlane[key];
+         if (g.first == 0.0 || ar > (tris[(size_t)g.second].b - tris[(size_t)g.second].a).Cross(tris[(size_t)g.second].c - tris[(size_t)g.second].a).Length())
+            g.second = (int)a;
+         g.first += ar;
+      }
+      double best = 0.0;
+      for (const auto &g : byPlane)
+         if (g.second.first > best)
+         {
+            best = g.second.first;
+            planeRef = g.second.second;
+         }
+      std::vector<int> off;
+      if (planeRef >= 0 && std::fabs(tris[(size_t)planeRef].n.z) > 0.9)
+         for (size_t f = 0; f < tris.size(); f++)
+            for (const RubberContact::V3 *p : { &tris[f].a, &tris[f].b, &tris[f].c })
+            {
+               double band;
+               if (!(std::fabs(RubberContact::FlatHeight(tris[(size_t)planeRef], *p, band)) <= band))
+               {
+                  off.push_back((int)f);
+                  break;
+               }
+            }
+      if (planeRef < 0 || !(std::fabs(tris[(size_t)planeRef].n.z) > 0.9) || 2 * off.size() > tris.size())
+         planeRef = -1;
+      else
+      {
+         double x0 = tris[0].lo.x, y0 = tris[0].lo.y, x1 = tris[0].hi.x, y1 = tris[0].hi.y;
+         for (const RubberContact::SurfaceTri &t : tris)
+         {
+            x0 = std::min(x0, t.lo.x);
+            y0 = std::min(y0, t.lo.y);
+            x1 = std::max(x1, t.hi.x);
+            y1 = std::max(y1, t.hi.y);
+         }
+         offX0 = x0;
+         offY0 = y0;
+         offNx = std::max(1, (int)std::ceil((x1 - x0) / offS));
+         offNy = std::max(1, (int)std::ceil((y1 - y0) / offS));
+         offCell.assign((size_t)offNx * (size_t)offNy, 0);
+         for (const int f : off)
+         {
+            const RubberContact::SurfaceTri &t = tris[(size_t)f];
+            const int i0 = std::clamp((int)std::floor((t.lo.x - x0) / offS), 0, offNx - 1), i1 = std::clamp((int)std::floor((t.hi.x - x0) / offS), 0, offNx - 1);
+            const int j0 = std::clamp((int)std::floor((t.lo.y - y0) / offS), 0, offNy - 1), j1 = std::clamp((int)std::floor((t.hi.y - y0) / offS), 0, offNy - 1);
+            for (int j = j0; j <= j1; j++)
+               for (int i = i0; i <= i1; i++)
+                  offCell[(size_t)j * offNx + i] = 1;
+         }
+      }
+      size_t flagged = 0;
+      for (const uint8_t q : offCell)
+         flagged += q;
+      if (planeRef >= 0)
+         PLOGI << "local_hit plane map: " << tris.size() << " faces, " << byPlane.size() << " level planes, main plane " << (planeRef >= 0 ? "z " + std::to_string(tris[(size_t)planeRef].a.z * 1e3) + " mm" : std::string("none"))
+               << ", faces off it " << off.size() << ", cells " << offNx << " x " << offNy << " of " << offS * 1e3 << " mm, flagged " << flagged;
+   }
    return RubberContact::LinkFaces(tris, vid, nb, fold);   // (shared with the translating meshes: SlideMesh, contactmovingpart.h)
 }
 
@@ -807,7 +898,11 @@ ContactSurfaceHost::ContactSurfaceHost(IEditable *editable, std::shared_ptr<Rubb
    // the faces' shared edges, built here at load (every face is added before the host is made), not at the first ball near the surface, where a large mesh cost a cycle
    // of milliseconds
    if (m_surface != nullptr && m_surface->nb.size() != m_surface->tris.size())
+   {
       m_linkOver = m_surface->Link();
+      if (m_surface->planeRef >= 0)   // (local_hit build 5: whose map Link logged)
+         PLOGI << "local_hit plane map above: " << name;
+   }
 }
 
 ContactSurfaceHost::~ContactSurfaceHost()
@@ -1731,6 +1826,7 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::Ball
       }
       return r1;
    }
+   RubberContact::EpProbeLap(RubberContact::kEpNear);   // (VPX_EVAL_PROF: the near lookup)
    CheckProfScope checkProf(1);   // P3a profile (diagnostics only)
    const bool finderCheck = m_surface != nullptr && g_finderDepth == 0 && FinderCheckOn();   // check mode (as Probe; the Probe inside is not checked again)
    if (m_surface != nullptr)
@@ -1750,6 +1846,9 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::Ball
    const double z0 = RubberContact::PatchZeros() != nullptr ? 0.0 : it.gs.zero;   // patch_zero (Z2): the group step's per-patch zeros set: raw patches, each shifted in the bars
    if (m_surface != nullptr)
       return RubberContact::BarsTriangles(bs, m_surface->tris, m_surface->vid, m_surface->nb, *prL, m_set.edgeRadiusMm * 1e-3, c, z0, pPr, &m_surface->fold, out);   // P3b: the near pass's faces (bars only use faces within R)
+   RubberContact::EpProbeLap(RubberContact::kEpTube);   // (VPX_EVAL_PROF: a tube's probe)
+   if (RubberContact::EpHook().in)
+      RubberContact::EpHook().tube++;
    const bool prof = SegProfOn() && !CordModel();   // P5 counters (static tubes; diagnostics only)
    const uint64_t t0 = prof ? __rdtsc() : 0;
    const int n = (int)m_ptsSI.size();
@@ -2838,6 +2937,48 @@ void ContactSurfaceHost::DrawUI(std::function<Vertex2D(Vertex3Ds)> project, ImDr
 void ContactSurfaceHost::FinderBuild(const bool atLoad)
 {
    FinderIndex &g = g_finder;
+   if (atLoad && CoreSurf::g_on > 0)   // core piece 2 (runs/2026-12-05-core-p2): every static object's held surfaces, from today's faces and tubes as loaded (nothing in today's engine reads them)
+   {
+      std::vector<CoreSurf::Input> in;
+      for (ContactHost *const o : ContactHost::Registry())
+      {
+         const ContactSurfaceHost *const h = dynamic_cast<const ContactSurfaceHost *>(o);
+         if (h == nullptr)
+            continue;
+         CoreSurf::Input x;
+         x.name = h->Name();
+         x.kind = h->MeshKind();
+         if (h->m_surface != nullptr && !h->m_surface->tris.empty())
+         {
+            x.tris = &h->m_surface->tris;
+            x.vid = &h->m_surface->vid;
+            for (const MeshHoles::DrawnHole &d : MeshHoles::Drawn())   // piece 2e: the round holes cut in this mesh, from the cutting part's declared size (meshholes.h DrawnHole::round)
+               if (d.round && d.onTop && d.hostKind == x.kind && d.hostName == x.name)
+               {
+                  CoreSurf::Hole H;
+                  H.name = d.name;
+                  H.c = CoreSurf::V3(d.roundX * d.unit, d.roundY * d.unit, d.topZ * d.unit);
+                  H.r = d.roundR * d.unit;
+                  H.N = d.roundN;
+                  H.R = H.r / std::cos(M_PI / H.N);
+                  H.depth = d.thick * d.unit;
+                  H.walls = d.walls;
+                  x.holes.push_back(H);
+               }
+         }
+         else if (!h->m_ptsSI.empty())
+         {
+            x.pts = &h->m_ptsSI;
+            x.tubeR = h->m_radiusSI;
+            x.band = h->CordModel();
+         }
+         else
+            continue;
+         in.push_back(x);
+      }
+      for (const std::string &line : CoreSurf::BuildAll(in))
+         PLOGI << line;
+   }
    if (atLoad && g.built)
    {
       FinderReport();
@@ -3273,6 +3414,87 @@ static double FinderRoom(const FinderBallQ &q, const int k)
    int e = 0;
    (void)std::frexp(std::max({ std::fabs(q.c0.x), std::fabs(q.c0.y), std::fabs(q.c0.z) }) + q.ext, &e);
    return 0.8660254037844388 * (double)k * std::ldexp(1.0, e - 53);   // (sqrt(3) / 2 rounded up)
+}
+
+// compact_contact (runs/2026-12-03-compact): the query holds every face within R + ext of its centre c0 (FinderRun), so a ball centre within ext of c0 has every face within R
+// listed. Its room at c: ext - |c - c0| less the rounding room of one more addition (FinderInsideQ's); -1 = no query (not a static mesh, the finder off)
+double ContactSurfaceHost::QueryRoom(const SurfaceContact &it, const RubberContact::V3 &c) const
+{
+   if (m_surface == nullptr || it.qFaces == nullptr || it.finderQ == nullptr || !g_finder.on)
+      return -1.0;
+   const FinderBallQ &q = *static_cast<const FinderBallQ *>(it.finderQ);
+   if (!q.queried)
+      return -1.0;
+   const int k = (q.addsLive != nullptr ? *q.addsLive : q.adds) + 1;
+   return q.ext - (c - q.c0).Length() - FinderRoom(q, k);
+}
+
+// local_hit build 2 (runs/2026-12-04-localhit/build2/brief.md): the faces the ball can press while its centre moves up to reach from c are ONE plane, of normal n. The ball's
+// face query (it.Faces, the list the step-start entries are built from, StepPieces) holds every face within R + room of c (QueryRoom, as compact_contact's CompactBegin), so
+// with reach inside the room every face within R + reach is listed. Unlike the step-start entries (a pressed face's neighbours past an uncut edge are none), every listed face
+// is seen. The plane: the listed face nearest c, its normal n's (within 1e-9, as CompactBegin). One plane: each listed face within R + reach of c has its three vertices on
+// that plane within the float32 storage band (FlatHeight: the load's own fold-0 test, LinkFaces), so a playfield's triangles pass and a faceted post or crease fails
+bool ContactSurfaceHost::OnePlane(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, const double reach, const RubberContact::V3 &n) const
+{
+   using RubberContact::V3;
+   if (m_surface != nullptr && m_surface->flatRef >= 0)   // (build 4: the whole mesh one plane, flagged at load: its plane is the held one)
+      return std::fabs(m_surface->tris[(size_t)m_surface->flatRef].n.Dot(n)) >= 1.0 - 1e-9;
+   if (m_surface != nullptr && m_surface->planeRef >= 0 && std::fabs(m_surface->tris[(size_t)m_surface->planeRef].n.Dot(n)) >= 1.0 - 1e-9)   // (build 5: the main plane, held: one
+   {                                                                                                                                         // plane unless a face off it is in reach)
+      const RubberSurface &sf = *m_surface;
+      const double r = bs.R + reach;
+      const int i0 = (int)std::floor((c.x - r - sf.offX0) / sf.offS), i1 = (int)std::floor((c.x + r - sf.offX0) / sf.offS);
+      const int j0 = (int)std::floor((c.y - r - sf.offY0) / sf.offS), j1 = (int)std::floor((c.y + r - sf.offY0) / sf.offS);
+      bool offNear = false;
+      for (int j = std::max(j0, 0); j <= std::min(j1, sf.offNy - 1) && !offNear; j++)
+         for (int i = std::max(i0, 0); i <= std::min(i1, sf.offNx - 1) && !offNear; i++)
+            offNear = sf.offCell[(size_t)j * sf.offNx + i] != 0;
+      if (!offNear)
+      {
+         g_onePlaneMap++;
+         return true;
+      }
+   }
+   g_onePlaneFaces++;
+   if (m_surface == nullptr || !(QueryRoom(it, c) > reach))
+      return false;
+   const RubberSurface &sf = *m_surface;
+   const std::vector<int> &L = it.Faces(c);
+   int a = -1;
+   double best = INFINITY;
+   for (const int f : L)
+   {
+      int kind;
+      const V3 q = c - RubberContact::ClosestOnTriangle(sf.tris[f], c, kind);
+      const double d2 = q.Dot(q);
+      if (sf.tris[f].area && d2 < best)
+      {
+         best = d2;
+         a = f;
+      }
+   }
+   if (a < 0 || std::fabs(sf.tris[a].n.Dot(n)) < 1.0 - 1e-9)
+      return false;
+   const RubberContact::SurfaceTri &A = sf.tris[a];
+   const double r2 = (bs.R + reach) * (bs.R + reach);
+   for (const int f : L)
+   {
+      const RubberContact::SurfaceTri &t = sf.tris[f];
+      bool on = true;
+      for (const V3 *p : { &t.a, &t.b, &t.c })
+      {
+         double band;
+         const double hgt = RubberContact::FlatHeight(A, *p, band);
+         on = on && std::fabs(hgt) <= band;
+      }
+      if (on)
+         continue;
+      int kind;
+      const V3 q = c - RubberContact::ClosestOnTriangle(t, c, kind);
+      if (q.Dot(q) <= r2)
+         return false;   // (a face off the plane within reach: a fold, a facet, a crease)
+   }
+   return true;
 }
 
 void *ContactSurfaceHost::FinderQOf(const HitBall *const ball)

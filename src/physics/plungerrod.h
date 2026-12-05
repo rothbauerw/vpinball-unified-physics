@@ -152,6 +152,7 @@ namespace PlungerRod
             const double rt = s.tipRadiusMm * mm, cyl = s.tipCylMm * mm;
             const ButtonCap::RoundedOutline o({ { 0.0, 0.0 }, { rt, 0.0 }, { rt, -(2.0 * rt + cyl) } });
             prof.v = o.Sweep({ 0.0, rt, 0.0 });
+            CoreSurf::NoteProfile("plunger tip", prof.v);   // core piece 2: the load-time convexity check (core_surfaces on only)
          }
          rp = RubberContact::RubberParams();
          rp.eMpa = s.tipEMpa;

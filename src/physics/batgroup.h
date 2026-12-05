@@ -317,6 +317,13 @@ namespace BatGroup
          return true;
       }
       void Loads(const double *q, const V3 &) override { gLoad = q[kPhi]; }
+      // lasting_rule (brief2): the rest stop (phi <= 0: on or inside it) holds the bat when its steady acceleration (no stop reaction) turns it into the stop (< 0): 0.
+      // The coil stop (phiStop) and the plunger's stops are events (no unknown while on them): nothing here
+      void SteadyHold(double *acc) const override
+      {
+         if (phi <= 0.0 && acc[kPhi] < 0.0)
+            acc[kPhi] = 0.0;
+      }
       bool Eval(const double *x, const int off, const double h, V3 *, V3 *, double *Res, GroupStep::Jac J) override
       {
          gLossRest = gLossLink = gLossB = gDrive = 0.0;
@@ -355,6 +362,8 @@ namespace BatGroup
          const bool restClamped = tauN <= 0.0;
          const double om = dphi / h;
          double Qphi = -Vp + tauD - s.bDamping * om - dT;
+         if (steadyOnly)   // (lasting_rule, brief2: the rest stop's reaction out, its spring share in Vp and its damper: the return spring alone; SteadyHold makes it the constraint)
+            Qphi -= tauN;
          gLossRest = -tauD * dphi;
          gLossB = s.bDamping * om * dphi;
          double jpp = mi.Slope(h) + s.bDamping;
@@ -366,7 +375,7 @@ namespace BatGroup
             else
                kc = 0.5 * (kSpring * lm * lm + (phm < 0.0 ? s.restKNmPerRad : 0.0));
             jpp += h * std::max(kc, 0.0);
-            if (!restClamped && phi1 < 0.0)
+            if (!restClamped && phi1 < 0.0 && !steadyOnly)
                jpp += gCr;
          }
          // the coil, every wiring: the circuit and its force over the solved move, in the solve (CoilModel), so what the coil gives is what the circuit supplied at any step length; rigid, through the link's chord, so the bat is given exactly the plunger's work

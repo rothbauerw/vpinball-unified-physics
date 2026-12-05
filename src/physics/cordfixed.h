@@ -305,11 +305,7 @@ public:
       const double sr = std::sqrt(L.reff);
       L.kH = patchKH * sr;
       L.cL = L.hL > 0.0 ? L.kH * patchBeta * L.reff * sr : 0.0;
-      double d = std::cbrt(N / L.kH);
-      d = d * d;
-      for (int it = 0; it < 3; it++)
-         d = std::min(std::max(d - (L.F(d) - N) / L.K(d), 0.25 * d), 0.999 * L.hL);
-      return L.Kt(d);
+      return L.Kt(L.DepthOfForce(N));   // (the law's own inverse, contactlaw.h)
    }
    void BeginSpan(const Ball *b, const int j)
    {
@@ -498,7 +494,7 @@ public:
                   bG = bm;
                   RnG = Rn;
                }
-               // the rubber's own loss on the twist spring: tan_delta, the shared law's shear damper (ContactCore: tan_delta sqrt(k mt), spring and damper within the limit), on the step's own slip, so its work is the loss booked; none while it slides
+               // the rubber's own loss on the twist spring: tan_delta, the shared law's shear damper (tan_delta sqrt(k mt), spring and damper within the limit), on the step's own slip, so its work is the loss booked; none while it slides
                q.lossTw = 0.0;
                if (twistLoss)
                {
@@ -506,7 +502,7 @@ public:
                   const auto Damp = [&](const double k, const double xi1, const double S, double &fc, double &dfc) {
                      if (k <= 0.0 || std::fabs(xi1) * k > q.f)
                         return;
-                     const double tr = fc + tanD * std::sqrt(k * mt) * S / h;
+                     const double tr = fc + ContactLaw::Law::Damper(tanD, k, mt) * S / h;
                      const double fD = std::min(std::max(tr, -q.f), q.f) - fc;
                      if (tr > q.f || tr < -q.f)   // (held at the limit: it moves with it)
                         dfc = tr > q.f ? 1.0 : -1.0;
@@ -834,6 +830,7 @@ public:
          kp.touching = it.touching;
          kp.xi = it.xi;
          kp.ra = it.ra;
+         kp.lasting = it.lasting;
          kp.zero = it.dZero;
       }
       for (int i = 0; i < nb; i++)
@@ -1047,6 +1044,7 @@ public:
             continue;
          const Keep &kp = keep[(size_t)it.a * nShapes + (it.s - postFirst)];
          g.SetShapeItem(k, kp.touching, kp.zero, kp.xi, kp.ra);
+         g.item[k].lasting = g.item[k].touching && kp.touching && kp.lasting;   // (lasting_rule: kept with the stretch)
          if (!kp.touching && kp.zero <= 0.0 && g.item[k].dZero > 0.0)
             found.emplace_back(it.a, g.item[k].dZero);
       }
@@ -1394,7 +1392,7 @@ public:
    }
    std::vector<RubberContact::PathRevolve> postCover;   // the path test: the posts' chords, by circle (PostShape::PathReach)
    int postFirst = 0, nShapes = 0;
-   struct Keep { bool touching = false; double zero = 0.0; V3 xi; RubberContact::RollAngle ra; };
+   struct Keep { bool touching = false; double zero = 0.0; V3 xi; RubberContact::RollAngle ra; bool lasting = false; };
    std::vector<Keep> keep;
    std::vector<PostShape> postShape;
    std::vector<V3> lastC;

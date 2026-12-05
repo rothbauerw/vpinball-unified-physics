@@ -22,6 +22,7 @@ struct SurfaceState
    bool touching = false;
    RubberContact::V3 xi;
    RubberContact::RollAngle ra;   // the rolling and twist springs' angles then (roll_model 1)
+   bool lasting = false;          // lasting_rule: the contact was lasting at the last step (GroupStep::Item::lasting); read only while touching
    double zero = 0.0, reff = 0.0;
    double kb = 0.0;         // the bend in series this touch started with (a part's surface)
    double ktb = 0.0;        // and its bend across the normal, in series with the shear spring (a wire switch's bent wire)
@@ -108,6 +109,12 @@ public:
    // the path test: can a ball of radius R whose centre moves straight from s to s + d touch the surface on the way (any piece within R plus the piece's radius of the path)?
    // 1 = yes, 0 = no (the whole path checked exactly, rubbercontact.h path kit), -1 = this surface has no exact path test (a cord band, no query): the caller probes as before
    virtual int PathReach(const SurfaceContact & /*it*/, const RubberContact::V3 & /*s*/, const RubberContact::V3 & /*d*/, double /*R*/) const { return -1; }
+   // compact_contact: how far the ball's centre may move from c and still have every face within its radius in the ball's face query (its extent less c's distance from its
+   // centre and the rounding room); < 0 = unknown (no query, not a static mesh)
+   virtual double QueryRoom(const SurfaceContact & /*it*/, const RubberContact::V3 & /*c*/) const { return -1.0; }
+   // local_hit (runs/2026-12-04-localhit build 2): every face the ball can press while its centre moves up to reach from c lies in ONE plane, whose normal is n (the held
+   // plane of a local hit). False: not one plane, or unknown (not a static mesh, no query, the query's room short of reach)
+   virtual bool OnePlane(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, const RubberContact::V3 & /*c*/, double /*reach*/, const RubberContact::V3 & /*n*/) const { return false; }
    // step pieces (runs/2026-11-22-ringcap design 2.3-2.7): the step-start lookup's entries for the shared step rule: the surface's convex pieces in the ball's list other than
    // the one its answer comes from (seg) and the pressed ones, each its nearest point's depth and normal; and the ridges of its pressed patches (rs). A surface with none: empty
    virtual void StepPieces(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, const RubberContact::V3 & /*c*/, int /*seg*/, const RubberContact::RidgeStart & /*rs*/,
