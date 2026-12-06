@@ -585,6 +585,9 @@ build piece 3, 8.9).
 - It changes only at events (P2): a predicted touch between bodies of two groups joins them; a contact opening by the law's own separation, leaving two
   sets of bodies no longer acting on each other, splits it; a body moved by the script leaves and re-enters (row 17).
 - Static shapes come from the kept world (P1): each body's reach region; faces entering or leaving it are found as differences when the body moves on.
+  RULE (user 2026-12-05): no search or probe inside a cycle, ever: a step reads only its held shapes in closed form; finding surfaces happens at most
+  once per ball per cycle (piece 3 measures a plain per-cycle search first; a kept region only if that costs too much). Today's search costs many times
+  stock's whole ball cycle (M9, M4, M6). Measured per piece: searches per step (must be 0), finding cost per ball-cycle (counts) against stock's.
 - A pile's solve: per contact while small; past about six balls an ordered sparse factor over the bodies (check 5: 18 balls, dense 259 us per solve,
   ordered 26-48 us). A pile whose inputs do not change sleeps (P2).
 8.3 Contacts (state, held shape, the one law on plain data). Detailed design: P6Design.md (3.3, 3.5 agreed; the rest reviewed with build piece 2, 8.9).
@@ -689,7 +692,10 @@ In order of risk (the first decides whether P3, and so the cliff in 7.2, is carr
 5. A pile's linear solve as the pile grows (8.2).
 6. Each part kind's block FD-checked as it moves (8.4); the hit-to-lasting hand-over count (8.6).
 8.9 Build order and tests
-- Alongside today's engine behind its own switch; with it off, today's results stay byte-identical. Each piece is paper-checked (8.8) before it is built,
+- Alongside today's engine behind its own switch; with it off, today's results stay byte-identical.
+  No hand-over between the engines (user 2026-12-05): each piece runs only on bench shots inside what it covers (piece 3: a ball touching only fixed
+  surfaces: the 750-hit bench, rolling and resting drives), judged against today's engine on the same shots; the core plays whole tables only once it
+  covers every kind of object. Each piece is paper-checked (8.8) before it is built,
   works on its own, and is measured against today's engine before the next starts.
 - Order (most ball-time and the worst frames first): (1) the one law on plain data (started: localhit build 5); (2) surfaces at load (8.3); (3) kept groups
   and contacts for a ball on static surfaces: rolling, resting and hits (most of the ball-time, 6.3); (4) ball-ball; (5) part blocks one kind at a time, the

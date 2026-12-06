@@ -12,8 +12,8 @@ G3. No stock in converted objects (stock_routes.md).
 G4. Contact system runs once per 1 ms cycle, not per stock sub-interval.
 
 ## Now
-Core (1.55): EngineDesign 8 approved; pieces 1 (law, contactlaw.h) and 2 (surfaces at load, coresurfaces.h) built in wt-bench, uncommitted. P6Design reviewed.
-Core next: piece 2 accepted (to 2e; uncommitted); KeepDesign review, cut to what piece 3 needs; piece 3 (ring takes today's 5-15 deg edge fade).
+Core (1.55): EngineDesign 8 approved; pieces 1 (law) and 2 (surfaces) committed ceb4bd2a0; hit/step patches there off until decided.
+Core next: ring out of hold (3 pts, exact slopes). Later: at rest at 1 ms friction vibrates, halves (F4). Now: KeepDesign K0-K5 in today's engine; K0 running.
 Touch prediction (1.52): design 3.8 + ball touches on the go-back pushed (6988fb3e1; a9ee0bd50 comment pushed with bca6c9925); Gorgar load clean. Worst Gorgar cycle = BottomJet ring kick on its contact clock, on and off (1.40, parked by the user).
 Bands (3.5): Part C and piece 1 not taken (user 12-05: no ball squash). Part D (BandDesign.md D1-D8) reviewed 12-05; D8 step 2 accepted 12-05 (runs/2026-12-05-band-path). Next: paper check of step 3's laws, then D8 step 3.
 Open (lead 14): BodyAxis held energy vs step (stops lead).

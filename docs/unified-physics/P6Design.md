@@ -84,8 +84,9 @@ rule). Rims (2.4's exact-circle case): AGREED 2026-12-05: a round rim is an exac
 and its ridge-joined sides go soft past ~4,000 sides). Open before its build: the Coulomb sum around the ring; convergence at one step per cycle at rest.
 Ring friction (2026-12-05, runs/2026-12-05-p6/E_*, user agreed): the grip and its limit are summed point by point around the touching arc (a single limit on
 the total grips 2.3x too weakly in a 0.9 R hole); each point's stretch is labelled by the ring's own fixed angle. Undisturbed at rest at 1 ms: 4 rounds.
-HELD before its build: disturbed at 1 ms (a 200 nm drop, 20 rad/s spin) Newton stalls (up to 151 rounds, 49 halvings): the whole ring grips ~1e8 N/m;
-next paper check: a solver with each point's friction force as the unknown, kept inside its limit. A ball landing on the far side of a rim is an impact:
+OUT OF HOLD (user 2026-12-06, runs/2026-12-05-p6/F-F7): 3 Gauss points over the touching arc (push and friction available as 128 points to 1e-11; twist
+-3.3 %), each point's friction force an unknown, exact slopes (ModelStandards 3e), stop on the residual (< 1e-5 N). Left, shared with flat friction (F4): at
+rest at 1 ms the grip vibrates (nm) and the solver halves; solved for flat and rim together. A resting constraint (F6-F7) is parked. A ball landing on the far side of a rim is an impact:
 the hit rule must start fine steps when a contact's touching arc grows, not only when a contact is born.)
 
 2.1 Within reach. A read at centre c (end or mid of a trial, or the step start) needs every minimum with depth above minus the entry reach (the step start: the gap

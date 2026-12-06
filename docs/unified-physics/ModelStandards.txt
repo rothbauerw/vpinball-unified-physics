@@ -54,6 +54,9 @@ a. The stiffest contact sets the step for the whole island. For every internal c
 b. A part with a ball on it steps with the group; a part alone steps on its own (AdvanceAlone), with fine steps only near a stop. The engine chooses the step sizes, not the part.
 c. A part with nothing driving it and nothing touching it sleeps, and SurfaceSpeedBound still covers what can wake it.
 d. Steep fields count as stiff too: a force that rises sharply over a short distance (e.g. a magnet's pull near the pole) sets the step like a stiff contact.
+e. Exact slopes (user, 2026-12-06): every solver, paper or engine, uses the slopes worked out from the code's own formulas, never slopes from trial moves.
+   At a kink (friction at its limit, a contact opening, a stop) the law fixes which side's slope applies; the solver never guesses. Trial moves (finite
+   differences) only check the exact slopes, on both sides of each kink.
 
 
 4. Cost
@@ -176,6 +179,11 @@ e. Every test run writes its pass/fail report to disk the day it runs.
 - A step rule taken from a contact's own stiffness on a part that gives way: the ball feels the part's soft resistance, not the contact, so the rule took 7 steps/ms
   everywhere and still missed the one stiff moment (the rim landing): 2.4 mm off. Catches it: steps per ms and path against 1 us (paper 5 d); the rule from the
   stiffness the ball feels (the Hessian of its potential).
+- Slopes from trial moves inside a paper solver: at the friction limit a trial move crossed the kink, the slope belonged to neither side, and Newton stalled
+  (spin on the ring at 1 ms: 3 nodes at |F|/muN 1.001-1.004, residual rising 33 N per unit step; runs/2026-12-05-p6/F2_D_out_spin.txt). 16 paper scripts built
+  slopes this way. Catches it: rule 3e; each exact slope against finite differences on both sides of every kink.
+- A stop test on step size alone accepts a stalled line search as solved (F: a step 1300x off; the core's pile paper took 6-415 such steps per case, all under
+  7e-8 N, F2). Catches it: accept a step only when the residual itself is under its tolerance (1e-5 N in F2); a stalled search is a failed step, counted.
 Each trap names the test that now catches it ("none yet" until one exists); the older entries above get theirs as they are reviewed.
 
 

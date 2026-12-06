@@ -53,6 +53,16 @@ pass part 1 or 2: CS:917, 1026, 4540; I from a search of CS). Delete regardless 
 - So per cycle at 12 balls ChooseStep + BeginAttempt = 20.3 x 1.21 = 24.6 us (I from M); in a 35-step pinch cycle on the bumper shot's unit (0.73 + 0.31) 35 x 1.04 = 36 us (I).
 - Per round (kept, not in scope): the end and mid reads per in-reach item (ProbeMove, 2.20 / 1.60 us per step), the law and rows. P6 (P6Design) cuts those.
 
+## Review with the user, 2026-12-05/06 (decisions; they override the text below where it differs)
+- 2.1 REVISED: the bound from the energy that can actually reach a group, once per cycle, no iteration; method by paper check. 2.2: regions only if the plain
+  per-cycle search is too slow. 2.3: direct links from pair states to balls now; the kept pair list follows 2.2. 2.4: as written (state lives in the group,
+  copied out when a contact leaves it). 2.5: groups EDITED, never rebuilt (add/remove an item with the last moved into the gap; merge appends blocks; split
+  moves them; built from scratch only when a group first forms or settings reload). 2.6: replay deleted (to-do 38); snapshot for the self-test only.
+  2.7: every net warns and counts only; the re-look is deleted; the search margin covers solver-trial wander (0.24 mm, EngineDesign 2.15).
+- 3.1-3.5 as written, Level 1 only (Level 2 deleted): relies on HitDesign's local hits so a hit's small steps stay off the rest of a group. 3.6: nothing
+  material given up (a joint solve of groups that do not touch costs about the same as solving them apart).
+- 4: agreed as goals (never compute the same thing twice inside a cycle); method in the code briefs. 5: built into today's engine (5.2 revised).
+
 ## 2. What is kept instead, for each: lifetime, what changes it, how the difference is found
 
 General rule (P1, P2): a kept thing lives until one of its inputs changes. The inputs are of two kinds: the bodies' motion (continuous: covered by one energy bound,
@@ -62,7 +72,10 @@ carried from one cycle to the next and only their differences found; no probe or
 (P6Design 5). The carried region covers the ball's largest move before its next refresh (R2). Piece 2's first test times a carried region against a
 per-cycle box query (P1's cost reference) per ball on real table data.
 
-2.1 The bound. Each cycle the engine already computes, before any step, an upper bound on every body's travel over the cycle from ALL the energy on the table
+2.1 REVISED with the user 2026-12-06 (replaces the table-wide bound below, too loose in multiball): GOAL: each group's reach over the cycle is bounded by the
+energy that can actually reach it in that cycle (its own group's energy, gravity, the drives it touches, and what other groups can bring it), found once per
+cycle at its start, with no iteration and no search inside the cycle. Method: decided by the paper check after this review. Below: the earlier text, history.
+2.1 (earlier) The bound. Each cycle the engine already computes, before any step, an upper bound on every body's travel over the cycle from ALL the energy on the table
 (CullPrepare CS:677-860: balls' kinetic and spin energy, what pair states, bands and parts' contacts hold, each moving part's energy cap, the squash closure; per body
 g_cullTravel). It needs no grouping and costs 2.59 us per cycle at 12 balls (M). This design uses it as THE bound: s_i = ball i's travel bound over this cycle.
 Today's tighter group closure (ReachEnergy CS:1187, inside FindIslands, 14.15 us M) is dropped (section 3), unless the counts after the build show the looser bound costs more
@@ -175,15 +188,21 @@ any 2.2 event. A halving or go-back restarts from the same start state, so its r
 bit-identical; beside compact_contact (contactsettings.cpp:153-154, 221, 256; contactsettings.h:56; GS Settings beside compactContact), written to the log, reloaded like
 its neighbours (ModelStandards 2g). Two keys so each piece is measured against the baseline on its own. Region radius: keep_region_mm (OPEN K-O1). When accepted, the 0 paths
 are deleted (DevelopmentRules 6).
-5.2 Pieces, each working and measured before the next (order = cost of being wrong):
-- K0 (measurement, no physics change): stage timers inside the island lap and the gather lap (cycle.md recommendation), plus counts: region exits per ball-cycle at a few
-  Q, linked pairs and island sizes under the table bound vs today's closure, items far for a whole cycle, start reads that equal the last end read. Decides K-O1, K-O2, K-O5.
-- K1 (keep_step, exact): 4.3 and 4.4: same results, bytes identical (trap 115: compare at /fp:precise if /fp:fast differs by an ulp, trap 112 known).
-- K2 (keep_step): 4.1 start read from the end read; exact if K-C2 shows the start flag adds only entries.
-- K3 (keep_step): 4.2 far for the cycle: step lengths change; bench.
-- K4 (keep_world): regions and kept candidate lists (2.2, 2.3) with today's grouping and group build: superset lists, same contacts; bench.
-- K5 (keep_world): kept groups, Level 1 joins and splits, state kept in the group, snapshot (2.4-2.6, 3.2-3.4); bench + snapshot self-test.
-5.3 Replaced or removed (on 1 not run; deleted after acceptance):
+5.2 Pieces (REVISED with the user 2026-12-06: built into today's engine so the gain is measured on whole tables now; what works becomes a requirement of the
+new core, EngineDesign 8; a deliberate exception to 'no machinery that is replaced'). Each piece working and measured against the baseline before the next:
+- K0 (measurement only, no physics change): stage timers inside the gather lap and the island lap (cycle.md); counts per cycle: searches and probes per step,
+  group sizes and linked pairs under today's closure, items far for the whole cycle, start reads equal to the last end read, inside-check trips. It decides
+  which pieces below pay and their order (largest measured gain first).
+- K1 (keep_step, exact): 4.3, 4.4 no copies per attempt: bytes identical (trap 115; trap 112 known).
+- K2 (keep_step): 4.1 the start read is the last end read.
+- K3 (keep_step): 4.2 far for the cycle: no reads and no step limits from items the bound says cannot be reached; bench.
+- K4 (keep_world): 2.3 direct links from pair states to their balls; 2.7 nets warn and count only, the re-look deleted; 2.1's bound once its paper check sets
+  the method (goal: energy that can actually reach a group, once per cycle, no iteration).
+- K5 (keep_world): 2.4, 2.5, 3.2-3.4: groups kept and edited (never rebuilt), contact state kept in the group, Level 1 joins and splits; bench + snapshot
+  self-test (2.6).
+- Regions (2.2) only if the counts show the plain per-cycle search too slow.
+5.3 Replaced or removed (on 1 not run; deleted after acceptance; SaveStart's copy already gone, 593957c7a; Regather and the region items only if regions
+are built; ReachLinks / ReachEnergy replaced by 2.1's revised bound):
 - CS: Regather (4863-4995) by the region test and a list difference; its dead part 0 branch now (1.1); GatherNonMesh's registry loop and diagnostic map (934-1010); the
   Refresh calls (920-924, 1031-1034); the per-cycle query in GatherStatic (1012-1044) except at a region change; SortBallsX / BallPairCandidates per cycle and the
   pair-state match (1703-1720); ReachLinks / ReachEnergy (1187-1508) for grouping (LoneReach CS:1510 for a new ball's first reach: replaced by its region at entry);
