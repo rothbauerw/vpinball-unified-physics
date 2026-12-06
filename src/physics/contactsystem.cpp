@@ -2463,6 +2463,76 @@ struct ContactSystemImpl
       e.groupLoop = true;
    }
 
+   // ---- a band in the engine's snapshot (BandDesign B4, D8 step 4; ModelStandards 5b): band_path bands only (band_path 0: not saved, its steps skipped by the self-test) ----
+   // What one cycle writes and a later cycle reads: the cord part's records (CordState, tch, as the net's retake copies them) and the rest it keeps (CordFixed::Part::Kept); the
+   // contact system's per band (CordBand: heldJ, heldCycles, attached, slots, onCord, hits); the host's balls (its takes and releases in BandQuery: m_engaged and each ball's
+   // m_bandOwner) and the script's trigger the step takes (CordBegin). Not: workspaces and caches remade each call (path workspaces, drawing, post shapes), diagnostics counters
+   struct BandSnap
+   {
+      ContactSurfaceHost *band = nullptr;
+      std::vector<unsigned char> rec;
+      CordFixed::Part::Kept kept;
+      double heldJ = 0.0;
+      int heldCycles = 0;
+      bool attached = false;
+      std::vector<HitBall *> slots, onCord;
+      std::vector<std::pair<HitBall *, float>> hits;
+      std::vector<BandBall> engaged;
+      std::vector<HitBall *> owned;   // the balls whose first band it is
+      bool triggerReq = false;
+   };
+   // the band host of a registry entry whose state the snapshot keeps (band_path, its cord made), else null
+   static ContactSurfaceHost *SnapBand(ContactHost *const o)
+   {
+      if (!o->ContactSettings().band || !o->ContactSettings().bandPath)
+         return nullptr;
+      ContactSurfaceHost *const b = o->BandHost();
+      return b != nullptr && b->CordOn() ? b : nullptr;
+   }
+   static void BandSave(BandSnap &s, ContactSurfaceHost *const b)
+   {
+      const CordBand &cb = *b->Cord();
+      const CordFixed::Part &p = *cb.fixed;
+      s.band = b;
+      s.rec.resize(p.StateBytes());
+      p.SaveRecords(s.rec.data());
+      p.SaveKept(s.kept);
+      s.heldJ = cb.heldJ;
+      s.heldCycles = cb.heldCycles;
+      s.attached = cb.attached;
+      s.slots = cb.slots;
+      s.onCord = cb.onCord;
+      s.hits = cb.hits;
+      s.engaged = b->m_engaged;
+      s.owned.clear();
+      for (Ball *const ball : g_pplayer->m_vball)
+         if (ball->m_hitBall.m_bandOwner == b)
+            s.owned.push_back(&ball->m_hitBall);
+      s.triggerReq = b->m_slingTriggerReq;
+   }
+   static void BandRestore(const BandSnap &s)
+   {
+      ContactSurfaceHost *const b = s.band;
+      CordBand &cb = *b->Cord();
+      CordFixed::Part &p = *cb.fixed;
+      p.RestoreRecords(s.rec.data());
+      p.RestoreKept(s.kept);
+      p.AfterRestore();
+      cb.heldJ = s.heldJ;
+      cb.heldCycles = s.heldCycles;
+      cb.attached = s.attached;
+      cb.slots = s.slots;
+      cb.onCord = s.onCord;
+      cb.hits = s.hits;
+      b->m_engaged = s.engaged;
+      for (Ball *const ball : g_pplayer->m_vball)   // (a ball it took in the step undone is let go; one it let go is taken again)
+         if (ball->m_hitBall.m_bandOwner == b && std::find(s.owned.begin(), s.owned.end(), &ball->m_hitBall) == s.owned.end())
+            ball->m_hitBall.m_bandOwner = nullptr;
+      for (HitBall *const pb : s.owned)
+         pb->m_bandOwner = b;
+      b->m_slingTriggerReq = s.triggerReq;
+   }
+
    // the group's balls change between cycles: each cord's own per-ball state follows them
    inline static std::unordered_map<const HitBall *, long long> g_coilBooked;   // a coil's current change: the physics step its work was last booked for each ball (once per ball per step); cleared at play end (EndTable)
 
@@ -3866,6 +3936,13 @@ struct ContactSystemImpl
          for (int i = 0; i < g.nb; i++)
             if (cb.OnCord(i))
                on.push_back(balls[i]);
+         if (cb.fixed->pathFail > cb.fixed->pathFailTold)   // band_path: no path found (plan question 2: a fault, the step was retaken shorter; rule 8)
+         {
+            PLOGW << "Rubber " << c->Name() << ": band path found no path, " << cb.fixed->pathFail << " evaluations so far, t=" << g_pplayer->m_time_msec;
+            if (cb.fixed->pathFailTold == 0 && g_pplayer->m_liveUI != nullptr)
+               g_pplayer->m_liveUI->PushNotification("Rubber " + c->Name() + ": band path found no path", 6000);
+            cb.fixed->pathFailTold = cb.fixed->pathFail;
+         }
          if (g.books.energySteps > 0)   // none expected: told each time (rule 8)
          {
             cb.fixed->energySteps += g.books.energySteps;
@@ -3874,11 +3951,11 @@ struct ContactSystemImpl
                g_pplayer->m_liveUI->PushNotification("Rubber " + c->Name() + ": energy step on the fixed-height cord", 6000);
          }
       }
+      cy.steps = (int)g.books.steps;   // this island's own steps, a band's island too (WriteBack adds them to each contact's count; a band island added the last ring island's)
       if (ring)
       {
          cy.partHits.insert(cy.partHits.end(), ringParts.begin(), ringParts.end());
          cy.hitEvents.insert(cy.hitEvents.end(), ringPairs.begin(), ringPairs.end());
-         cy.steps = (int)g.books.steps;
          g_last.substeps += cy.steps;
          g_last.maxSteps = std::max(g_last.maxSteps, cy.steps);
       }
@@ -5224,7 +5301,8 @@ const ContactSystem::CycleStats &ContactSystem::LastCycle()
 // ---- The snapshot of the start of a cycle (docs/unified-physics/archive/UnifiedContactDesign.txt section 11, point 2) ---------------------------------------------------------------------------------
 // Taken only for the snapshot self-test (VPX_SNAPSHOT_TEST, ModelStandards 5b; the overlap replay that also used it was deleted, to-do 38). Everything a step taken again has to put back: every ball's position, velocity and spin, the engaged balls' contacts (the whole entry, copy-assigned in place so the list and the
 // pointers to its entries stay as they are; the vectors inside keep their capacity), the ball pairs, the saved state of every moving part, the size of the event queue. The engaged list and the pair
-// list only change in ApplyReleases, after the step, so a snapshot of their contents is enough. Bats and bands are not saved yet: the self-test skips steps with them.
+// list only change in ApplyReleases, after the step, so a snapshot of their contents is enough. A band_path band is saved with the rest (BandSave); bats and band_path 0 bands are
+// not saved yet: the self-test skips steps with them.
 namespace
 {
    struct PartSnap
@@ -5249,6 +5327,7 @@ namespace
       std::vector<BallContact> contacts;
       std::vector<BallPairState> pairs;
       std::vector<PartSnap> parts;
+      std::vector<ContactSystemImpl::BandSnap> bands;     // band_path bands (ContactSystemImpl::BandSave)
       std::vector<ContactSystemImpl::SleepGroup> sleep;   // pile sleep
       int sleepNextId = 1;                                 // (the next pile's number: a pile formed in the step taken again gets the same one)
       std::vector<const HitBall *> placed;                 // g_placed: the balls a script or the driver put since the last cycle (the step reads it; Step clears it after)
@@ -5262,6 +5341,16 @@ namespace
    StartSnap g_snap;
    bool g_snapSkipParts = false;   // test control (VPX_SNAPSHOT_TEST=2): the parts are not put back; the test must then see a difference wherever a part moved
    bool g_snapKeepMemory = false;  // test control (VPX_SNAPSHOT_TEST=3): the step taken again starts from the per-patch memory the step left (SurfaceState pm .. tEnd), not the snapshot's; the test must then see a memory difference wherever a step changed it
+   // the self-test's counts (SnapshotTest), for the whole process: logged every 500 compared steps, at a difference, and at each play's end (EndTable)
+   long g_stCompared = 0, g_stMismatches = 0, g_stSkipped = 0, g_stWarned = 0, g_stMemMismatch = 0;
+   long g_stBalls = 0, g_stContacts = 0, g_stPairs = 0, g_stParts = 0, g_stMemory = 0;   // compared steps different in each
+   long g_stBand = 0, g_stBandMismatches = 0;   // compared steps with a ball held by a band, and of them different
+   void LogSnapStats()
+   {
+      PLOGI << "SnapshotTest: " << g_stCompared << " steps compared, " << g_stMismatches << " different (balls " << g_stBalls << ", contacts " << g_stContacts << ", pairs " << g_stPairs << ", parts " << g_stParts
+            << ", memory " << g_stMemory << "), band steps " << g_stBand << " (" << g_stBandMismatches << " different), " << g_stSkipped << " skipped (band)"
+            << (g_snapKeepMemory ? ", memory write-back count mismatches " : "") << (g_snapKeepMemory ? std::to_string(g_stMemMismatch) : std::string());
+   }
 }
 
 void ContactSystem::SaveStart()
@@ -5302,6 +5391,15 @@ void ContactSystem::SaveStart()
          np++;
       }
    s.parts.resize(np);
+   size_t nb = 0;
+   for (ContactHost *const o : ContactHost::Registry())
+      if (ContactSurfaceHost *const b = ContactSystemImpl::SnapBand(o))
+      {
+         if (nb >= s.bands.size())
+            s.bands.emplace_back();
+         ContactSystemImpl::BandSave(s.bands[nb++], b);
+      }
+   s.bands.resize(nb);
    s.deferred = g_deferred.size();
    s.valid = true;
    s.us = (unsigned)(usec() - t0);
@@ -5351,8 +5449,12 @@ static void RestoreSnap()
    }
    g_ballPairs = s.pairs;
    if (!g_snapSkipParts)
+   {
       for (const PartSnap &p : s.parts)
          p.p->RestoreState(p.st);
+      for (const ContactSystemImpl::BandSnap &b : s.bands)   // (VPX_SNAPSHOT_TEST=2 leaves the bands out too)
+         ContactSystemImpl::BandRestore(b);
+   }
    if (g_deferred.size() > s.deferred)
       g_deferred.erase(g_deferred.begin() + (long)s.deferred, g_deferred.end());
    if (ContactSystemImpl::s_pendingCy != nullptr)   // the events of the step being undone
@@ -5405,7 +5507,9 @@ void ContactSystem::EndTable()
    ContactSystemImpl::g_sleepOwner = nullptr;   // (SleepTable resets the rest at the next play, even if the new player has the old one's address)
    ContactSystemImpl::s_pendingCy = nullptr;
    ContactSystemImpl::s_nonFiniteTold = false;
-   g_snap = StartSnap();   // (ball and part pointers)
+   if (g_stCompared + g_stSkipped > 0)   // the self-test's totals at the play's end
+      LogSnapStats();
+   g_snap = StartSnap();   // (ball, part and band pointers)
 }
 
 void ContactSystem::RestoreStart()
@@ -5556,6 +5660,66 @@ namespace
             mp->SaveState(st);
             f.parts = Fnv(f.parts, st.bytes, st.used);
          }
+      static ContactSystemImpl::BandSnap bs;   // each band_path band's saved state (BandSave; capacity reused): its records whole, the rest field by field
+      for (ContactHost *const o : ContactHost::Registry())
+         if (ContactSurfaceHost *const band = ContactSystemImpl::SnapBand(o))
+         {
+            ContactSystemImpl::BandSave(bs, band);
+            f.parts = Fnv(f.parts, bs.rec.data(), bs.rec.size());
+            const CordFixed::Part::Kept &k = bs.kept;
+            f.parts = FnvV(f.parts, k.nb);
+            for (const CordFixed::Part::Keep &kp : k.keep)
+            {
+               f.parts = FnvV(f.parts, kp.touching);
+               f.parts = FnvV(f.parts, kp.zero);
+               f.parts = FnvV(f.parts, kp.xi);
+               f.parts = FnvV(f.parts, kp.ra.th);
+               f.parts = FnvV(f.parts, kp.ra.tw);
+               f.parts = FnvV(f.parts, kp.lasting);
+            }
+            for (const RubberContact::V3 &c : k.lastC)
+               f.parts = FnvV(f.parts, c);
+            for (const double r : k.lastR)
+               f.parts = FnvV(f.parts, r);
+            for (const char c : k.swClosed)
+               f.parts = FnvV(f.parts, c);
+            for (const char c : k.farS)
+               f.parts = FnvV(f.parts, c);
+            f.parts = FnvV(f.parts, k.driver.remaining);
+            f.parts = FnvV(f.parts, k.driver.pending);
+            f.parts = FnvV(f.parts, k.driver.fired);
+            f.parts = FnvV(f.parts, k.driver.armed);
+            f.parts = FnvV(f.parts, k.tNow);
+            f.parts = FnvV(f.parts, k.fireAtS);
+            f.parts = FnvV(f.parts, k.gAlpha);
+            for (const bandpd::Kept &kq : k.kp)   // each span's kept path (its circles in order)
+            {
+               f.parts = FnvV(f.parts, kq.n);
+               for (int i = 0; i < kq.n; i++)
+                  f.parts = FnvV(f.parts, kq.seq[i]);
+            }
+            f.parts = FnvV(f.parts, bs.heldJ);
+            f.parts = FnvV(f.parts, bs.heldCycles);
+            f.parts = FnvV(f.parts, bs.attached);
+            for (const HitBall *const pb : bs.slots)
+               f.parts = FnvV(f.parts, pb);
+            for (const HitBall *const pb : bs.onCord)
+               f.parts = FnvV(f.parts, pb);
+            for (const auto &h : bs.hits)
+            {
+               f.parts = FnvV(f.parts, h.first);
+               f.parts = FnvV(f.parts, h.second);
+            }
+            for (const BandBall &e : bs.engaged)
+            {
+               f.parts = FnvV(f.parts, e.ball);
+               f.parts = FnvV(f.parts, e.vin);
+               f.parts = FnvV(f.parts, e.touched);
+            }
+            for (const HitBall *const pb : bs.owned)
+               f.parts = FnvV(f.parts, pb);
+            f.parts = FnvV(f.parts, bs.triggerReq);
+         }
       return f;
    }
    // VPX_SNAPSHOT_TEST=3: a surface's memory fields as the step left them (the Fp memory fields that live in SurfaceState), per (entry, item, surface) in order
@@ -5640,17 +5804,24 @@ namespace
 
 void ContactSystem::SnapshotTest(const double hS)
 {
-   static long compared = 0, mismatches = 0, skipped = 0, warned = 0, memMismatch = 0;
-   static long nBalls = 0, nContacts = 0, nPairs = 0, nParts = 0, nMemory = 0;   // compared steps different in each
    static MemScratch scratch;   // VPX_SNAPSHOT_TEST=3 (capacity reused)
    if (!g_snap.valid)
       return;
+   bool band = false;   // a ball held by a band this step: a band_path band is in the snapshot (BandSave), a band_path 0 band is not (its step skipped)
    for (const BallContact &e : g_engaged)
-      if (e.band != nullptr)
+   {
+      if (e.band == nullptr && e.bandsMore.empty())
+         continue;
+      band = true;
+      bool saved = e.band == nullptr || e.band->ContactSettings().bandPath;
+      for (const ContactSurfaceHost *const b : e.bandsMore)
+         saved = saved && b->ContactSettings().bandPath;
+      if (!saved)
       {
-         skipped++;
+         g_stSkipped++;
          return;
       }
+   }
    if (g_engaged.empty())
       return;   // nothing the step touched
    const Fp a = Fingerprint();
@@ -5658,27 +5829,28 @@ void ContactSystem::SnapshotTest(const double hS)
       MemSave(scratch);
    RestoreStart();
    if (g_snapKeepMemory)
-      memMismatch += MemRestore(scratch);
+      g_stMemMismatch += MemRestore(scratch);
    Step(hS);
    const Fp b = Fingerprint();
-   compared++;
+   g_stCompared++;
    const bool dBalls = a.balls != b.balls, dContacts = a.contacts != b.contacts, dPairs = a.pairs != b.pairs, dParts = a.parts != b.parts, dMemory = a.memory != b.memory;
-   nBalls += dBalls; nContacts += dContacts; nPairs += dPairs; nParts += dParts; nMemory += dMemory;
+   g_stBalls += dBalls; g_stContacts += dContacts; g_stPairs += dPairs; g_stParts += dParts; g_stMemory += dMemory;
+   g_stBand += band;
+   g_stBandMismatches += band && (dBalls || dContacts || dPairs || dParts || dMemory);
    bool warnNow = false;
    if (dBalls || dContacts || dPairs || dParts || dMemory)
    {
-      mismatches++;
-      if (warned < 200)   // (the counts go on)
+      g_stMismatches++;
+      if (g_stWarned < 200)   // (the counts go on)
       {
-         warned++;
+         g_stWarned++;
          warnNow = true;
          PLOGW << "SnapshotTest t=" << g_pplayer->m_time_msec << ": the step taken again from the snapshot gave a different result in:" << (dBalls ? " balls" : "") << (dContacts ? " contacts" : "")
-               << (dPairs ? " pairs" : "") << (dParts ? " parts" : "") << (dMemory ? " memory" : "") << " (" << g_engaged.size() << " engaged balls)";
+               << (dPairs ? " pairs" : "") << (dParts ? " parts" : "") << (dMemory ? " memory" : "") << " (" << g_engaged.size() << " engaged balls" << (band ? ", a band" : "") << ")";
       }
    }
-   if (compared % 500 == 1 || warnNow)
-      PLOGI << "SnapshotTest: " << compared << " steps compared, " << mismatches << " different (balls " << nBalls << ", contacts " << nContacts << ", pairs " << nPairs << ", parts " << nParts
-            << ", memory " << nMemory << "), " << skipped << " skipped (band)" << (g_snapKeepMemory ? ", memory write-back count mismatches " : "") << (g_snapKeepMemory ? std::to_string(memMismatch) : std::string());
+   if (g_stCompared % 500 == 1 || warnNow)
+      LogSnapStats();
 }
 
 

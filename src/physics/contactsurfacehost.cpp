@@ -1072,7 +1072,10 @@ void ContactSurfaceHost::DetectBand()
                bp.fitted = fit(q, true, bp.x, bp.y, bp.r);
          }
          else
-            bp.fitted = fit(all, cnt >= 3, bp.x, bp.y, bp.r);   // (a run on one line: as before, the run and both sides)
+            // band_path: the circle through the run and both sides (a short wrap: the span ends and the curve point lie on the post, so 3 points give it
+            // exactly); the mean distance from their mean centre is a fraction of the radius on a 30-45 deg wrap (Rubber16 on Gorgar: 1.70 mm, less than the
+            // cord). band_path 0: as before, the run and both sides' mean
+            bp.fitted = fit(all, m_set.bandPath || cnt >= 3, bp.x, bp.y, bp.r);
          std::ostringstream fo;
          fo << (bp.fitted ? "fit" : "mean") << " from " << (bp.fitted ? cnt + sides : (int)all.size()) << " points (" << cnt << " wrap + " << (bp.fitted ? sides : (int)all.size() - cnt)
             << " side), radius " << bp.r * mmPerU << " mm; the run and both sides " << all.size() << " points: " << orr * mmPerU << " mm";
@@ -1504,6 +1507,7 @@ static void FixedCordValues(CordFixed::Part &p, const RubberObjectSettings &s)
    p.refHz = s.bandRefHz;
    p.stretchLaw.alpha = s.bandStretchAlpha;
    p.twistLoss = s.bandTwistLoss;
+   p.bandPath = s.bandPath;
    p.twistScale = s.bandTwistScale;
    p.ringRp = s.ToParams();
    p.SetPatchLaw(p.ringRp);
@@ -2774,6 +2778,13 @@ void ContactSurfaceHost::CordEnsure()
       for (int j = 0; j < np; j++)
          if (p.span[j].bent)
             PLOGI << "Band " << m_name << ": a stop holds span " << j << " " << p.span[j].bendMost * 1e3 << " mm off its straight line at rest: the cord's centre lifts " << p.span[j].restLift * 1e3 << " mm, the rest is squash; tension " << p.span[j].restT << " N, " << p.T0 << " N straight";
+      if (p.bandPath)
+      {
+         for (int j = 0; j < np && j < (int)p.spP.size(); j++)
+            PLOGI << "Band " << m_name << ": band_path span " << j << ": frame y = " << p.spP[j].sj << " yh, " << p.spP[j].s.nsol << " other solids" << (p.spP[j].s.plate ? ", the plate" : "") << ", rest length " << (p.span[j].k > 0.0 ? (p.span[j].l0 + p.span[j].restT / p.span[j].k) * 1e3 : 0.0) << " mm, tension " << p.span[j].restT << " N";
+         if (p.pathSolFull > 0 || p.pathPlateFlip)
+            PLOGW << "Band " << m_name << ": band_path set-up fault: " << p.pathSolFull << " solids left out (more than " << bandpd::MAXSOL << " in a span's range)" << (p.pathPlateFlip ? ", the plate pushes toward the posts' side" : "");
+      }
       m_cord = cf;
       m_cordFired = 0;
       for (int j = 0; j < np; j++)

@@ -16,6 +16,7 @@
 #include <string>
 #include "physics/groupstep.h"
 #include "physics/hitsling.h"
+#include "physics/bandpath.h"
 
 namespace CordFixed
 {
@@ -186,6 +187,7 @@ public:
       TmS.assign(ns, 0.0);
       gv.assign(nb, V3());
       farS.assign(ns, 0);
+      L0S.assign(ns, 0.0);
    }
    // With the ball off the cord (or joining): which way it comes, and where it counts from so that nothing is stored. V is zero before and after: the label can't alter it
    // Returns how far the ball's sphere is inside the cord there (0: clear): a ball first seen that deep took it as its zero (found inside, rule 8)
@@ -196,6 +198,16 @@ public:
       const double aL = std::min(std::max(w0.Dot(sp.t), 0.0), sp.len);
       const double y = w0.Dot(sp.yh) - BaseY(sp, aL).y, dz = w0.Dot(sp.up), Rc = b.R + rc;
       u.nh = sp.yh * (y >= 0.0 ? 1.0 : -1.0);
+      if (bandPath)   // (Part D4: no top label; the zero is the dent of the straight line, D3 decision 4)
+      {
+         u.top = false;
+         u.on = false;
+         u.d0 = 0.0;
+         Dent d;
+         DentFill(sp, u, b.c, b.R, phi, d);
+         u.d0 = std::max(d.D, 0.0);
+         return u.d0;
+      }
       u.top = dz > 0.0 && -b.v.Dot(sp.up) > std::fabs(b.v.Dot(sp.yh));
       u.on = false;
       u.d0 = 0.0;
@@ -248,6 +260,20 @@ public:
    {
       phiQ = phi;
       double e = pl.on ? PlateV(phi) + 0.5 * Inertia(phi) * omega * omega : 0.0;
+      if (bandPath)
+      {
+         for (int j = 0; j < ns; j++)
+         {
+            POut P;
+            e += PathAt(j, b, nBalls, nullptr, 0.0, phi, P, false) ? (nBalls == 0 ? nb0[j].E : Es(span[j], P.L)) : span[j].restV;   // (no ball: the saved no-ball energy)
+            for (int i = 0; i < nBalls; i++)
+            {
+               const Touch &u = tch[(size_t)i * ns + j];
+               e += 0.5 * u.kT * u.xiT * u.xiT + 0.5 * u.kB * u.xiB * u.xiB;
+            }
+         }
+         return e;
+      }
       thread_local std::vector<Out> oo;
       oo.resize(nBalls);
       for (int j = 0; j < ns; j++)
@@ -278,12 +304,13 @@ public:
          if (!pinned)
             x[off] = (omega + 0.5 * gAlpha * h) * h;
       }
+      bool ok = true;
       for (int j = 0; j < ns; j++)
          if (farS[j])
             V0S[j] = span[j].restV;
          else
-            BeginSpan(b, j);
-      return true;
+            ok = BeginSpan(b, j) && ok;
+      return ok;
    }
    // The patch's shear, as Group::TakeLaw takes it: the law of a ball on a straight tube of the ring's rubber
    void SetPatchLaw(const RubberContact::RubberParams &rp)
@@ -307,11 +334,16 @@ public:
       L.cL = L.hL > 0.0 ? L.kH * patchBeta * L.reff * sr : 0.0;
       return L.Kt(L.DepthOfForce(N));   // (the law's own inverse, contactlaw.h)
    }
-   void BeginSpan(const Ball *b, const int j)
+   bool BeginSpan(const Ball *b, const int j)
    {
       const Span &sp = span[j];
       double L, T;
-      if (startReady && nb == 1)   // the step's rule has just worked this out at the same positions
+      if (bandPath)   // the path at the step's start: L0, V0, T and each ball's dent (StartPath)
+      {
+         if (!StartPath(b, j, T))
+            return false;
+      }
+      else if (startReady && nb == 1)   // the step's rule has just worked this out at the same positions
       {
          V0S[j] = startV[j];
          T = startT[j];
@@ -345,6 +377,7 @@ public:
          q.lossK = 0.5 * u.kT * u.xiT * u.xiT + 0.5 * u.kB * u.xiB * u.xiB - 0.5 * q.kT * q.xiT * q.xiT - 0.5 * q.kB * q.xiB * q.xiB;
          q.f = grip ? mu * T * o.Gfree : 0.0;
       }
+      return true;
    }
    // A span no ball can touch this step: nothing to do but its constant V. Clear by more than a move the step can make (checked in Eval), not holding anything; the plate's span always counts as it carries the plate's own terms
    bool SpanFar(const Ball *b, const int j) const
@@ -383,7 +416,14 @@ public:
                continue;
             }
             farS[j] = 0;
-            BeginSpan(b0, j);
+            if (!BeginSpan(b0, j))
+               return false;
+         }
+         if (bandPath)
+         {
+            if (!EvalSpanPath(j, x, off, h, F, M, J, dphi, phi1, phm, plDof, tauCord))
+               return false;
+            continue;
          }
          double dn = 0.0, dLf = 0.0;
          for (int i = 0; i < nb; i++)
@@ -698,6 +738,11 @@ public:
       }
       startV.resize(ns);
       startT.resize(ns);
+      if (bandPath)
+      {
+         StepFactsPath(b, f);
+         return;
+      }
       for (int j = 0; j < ns; j++)
       {
          const Span &sp = span[j];
@@ -796,12 +841,12 @@ public:
                return cut + p1 - 0.5 * k * keep * keep;
             };
             double keepT = 0.0, keepB = 0.0;
-            const bool active = q.f > 0.0 && (q.om.Deff > 0.0 || q.o1.Deff > 0.0);
+            const bool active = q.f > 0.0 && (bandPath ? q.om.in || q.o1.in : q.om.Deff > 0.0 || q.o1.Deff > 0.0);   // (band_path: its circle in the path)
             if (active)
             {
                lossJ += Close(q.kT, q.f, q.xiT, q.pT0, q.pT1, q.xiT1, keepT);
                lossJ += Close(q.kB, q.f, q.xiB, q.pB0, q.pB1, q.xiB1, keepB);
-               if (q.o1.Deff <= 0.0)   // off the cord at the step's end: what it held goes as heat
+               if (bandPath ? !q.o1.in : q.o1.Deff <= 0.0)   // off the cord at the step's end: what it held goes as heat
                {
                   lossJ += 0.5 * q.kT * keepT * keepT + 0.5 * q.kB * keepB * keepB;
                   keepT = keepB = 0.0;
@@ -845,7 +890,18 @@ public:
             driver.Trigger();
             fireAtS = -1.0;
          }
-         if (pinned && !atRest)
+         if (pinned && !atRest && bandPath)
+         {
+            POut P;
+            if (PathAt(pl.span, &g.ball[0], nb, nullptr, 0.0, phi, P, false))
+            {
+               const Span &sp = span[pl.span];
+               dVdP = std::max(sp.k * (P.L - sp.l0), 0.0) * P.g[P.nv - 1];
+               if (-dVdP - PlateVp(phi) + CoilTorqueAt(phi) < 0.0)
+                  pinned = false;
+            }
+         }
+         else if (pinned && !atRest)
          {
             // off the coil stop once the torque on it points away
             thread_local std::vector<Out> oo;
@@ -865,6 +921,33 @@ public:
       startReady = false;
       for (int j = 0; j < ns; j++)
          farS[j] = SpanFar(&g.ball[0], j) ? 1 : 0;
+      if (bandPath)   // on the band: the ball's circle in the span's path at the step's end (the sides read first: past an end, the actual one)
+      {
+         for (int j = 0; j < ns; j++)
+         {
+            if (farS[j])
+               continue;
+            const Span &sp = span[j];
+            for (int i = 0; i < nb; i++)
+            {
+               Touch &u = tch[(size_t)i * ns + j];
+               const V3 w0 = g.ball[i].c - sp.A;
+               const double aRaw = w0.Dot(sp.t);
+               if (u.on && (aRaw < 0.0 || aRaw > sp.len))
+                  u.nh = sp.yh * (w0.Dot(sp.yh) - BaseY(sp, std::min(std::max(aRaw, 0.0), sp.len)).y >= 0.0 ? 1.0 : -1.0);
+            }
+            POut P;
+            const bool ok = PathAt(j, &g.ball[0], nb, nullptr, 0.0, phi, P, false);
+            for (int i = 0; i < nb; i++)
+            {
+               Touch &u = tch[(size_t)i * ns + j];
+               u.on = ok && P.in[i];
+               if (!u.on)
+                  Label(sp, u, g.ball[i]);
+            }
+         }
+         return;
+      }
       for (int i = 0; i < nb; i++)
          for (int j = 0; j < ns; j++)
          {
@@ -1084,6 +1167,13 @@ public:
       {
          Out o;
          const Touch &u = tch[(size_t)i * ns + j];
+         if (bandPath)
+         {
+            Dent d;
+            DentFill(span[j], u, lastC[i], lastR[i], phi, d);
+            gap = std::min(gap, u.on ? 0.0 : -d.Deff);
+            continue;
+         }
          Length(span[j], u, lastC[i], lastR[i], false, o);
          gap = std::min(gap, u.on ? 0.0 : o.gap);
       }
@@ -1111,6 +1201,17 @@ public:
       for (int j = 0; j < ns; j++)
       {
          const Span &sp = span[j];
+         double pd = 0.0;
+         if (bandPath && PathDist(j, c, R, phi, pd))   // band_path: the span's path with no ball on it, at the plate's angle now (no BaseY line)
+         {
+            gap = std::min(gap, pd - rc - R - D(j));
+            continue;
+         }
+         if (bandPath)   // no path: nothing bounds the cord there (a fault, counted)
+         {
+            gap = std::min(gap, -1.0);
+            continue;
+         }
          const double u = std::min(std::max((c - sp.A).Dot(sp.t), 0.0), sp.len);
          gap = std::min(gap, (c - (sp.A + sp.t * u + sp.yh * BaseY(sp, u).y)).Length() - rc - R - D(j));
       }
@@ -1133,6 +1234,14 @@ public:
          const Span &sp = span[pl.span];
          double yl = 0.0, dyl = 0.0;
          Limit(phi, yl, dyl);
+         if (bandPath)   // the cord on the plate: the stadium round its corners (PlateTube)
+         {
+            double dz, aa, Din;
+            V3 ein;
+            bool corner;
+            PlateStadium(c, phi, dz, aa, Din, ein, corner);
+            return std::min(gap, std::sqrt(aa * aa + dz * dz) - rc - R - plateMove);
+         }
          const V3 p0 = sp.A + sp.t * pl.x0 + sp.yh * (pl.sgn * yl), dp = sp.t * (pl.x1 - pl.x0);
          const double ll = dp.Dot(dp), u = ll > 0.0 ? std::min(std::max((c - p0).Dot(dp) / ll, 0.0), 1.0) : 0.0;
          gap = std::min(gap, (c - (p0 + dp * u)).Length() - rc - R - plateMove);
@@ -1244,6 +1353,13 @@ public:
          bool sw = false;
          for (int i = 0; i < nb; i++)
          {
+            if (bandPath)
+            {
+               Dent d;
+               DentFill(span[pl.span], tch[(size_t)i * ns + pl.span], lastC[i], lastR[i], phi, d);
+               sw = sw || d.Deff >= swGapM;
+               continue;
+            }
             Out o;
             Length(span[pl.span], tch[(size_t)i * ns + pl.span], lastC[i], lastR[i], false, o);
             sw = sw || o.Deff >= swGapM;
@@ -1363,10 +1479,21 @@ public:
    void SetupRest()
    {
       phiQ = phi;
+      SetupPath();
       for (Span &sp : span)
       {
          double L;
          sp.restV = Solve(sp, [](const int) -> const Out & { static const Out none; return none; }, 0, L, sp.restT, nullptr);
+         if (bandPath)   // the path with no ball: round the stop posts and the plate's corners
+         {
+            POut P;
+            const int j = (int)(&sp - &span[0]);
+            if (PathAt(j, nullptr, 0, nullptr, 0.0, phi, P, false))
+            {
+               sp.restV = Es(sp, P.L);
+               sp.restT = std::max(sp.k * (P.L - sp.l0), 0.0);
+            }
+         }
          for (const Obstacle &ob : sp.ob)
             if (ob.bend != 0.0 && sp.restLift == 0.0)
             {
@@ -1399,6 +1526,55 @@ public:
    std::vector<double> lastR;
    std::vector<char> swClosed;
    std::vector<std::shared_ptr<StopBody>> stopBodies;   // what the obstacles point at
+   // The engine's snapshot (contactsystem.cpp SaveStart, band_path; BandDesign B4): what a later cycle reads beyond the part's records (CordState, tch). The ball count the touches are
+   // sized by; each ball's memory on each post and the plate (keep: the ring Items', put back by RestorePostItems); where each ball was at the last step's end (lastC, lastR: the band
+   // query and the switches read them before the next cycle's start); the switches (swClosed: the host reads them while the sling is off); the spans clear of every ball (farS: a
+   // step of the cord alone starts from the last step's); the coil's driver and the plate's clock (tNow, fireAtS); the plate's last acceleration (gAlpha: the next step's first guess)
+   struct Kept
+   {
+      int nb = 0;
+      std::vector<Keep> keep;
+      std::vector<V3> lastC;
+      std::vector<double> lastR;
+      std::vector<char> swClosed, farS;
+      SlingDriver driver;
+      double tNow = 0.0, fireAtS = -1.0, gAlpha = 0.0;
+      std::vector<bandpd::Kept> kp;   // band_path: each span's kept path (BandDesign D7 REVISED 2026-12-06)
+   };
+   void SaveKept(Kept &k) const
+   {
+      k.nb = nb;
+      k.keep = keep;
+      k.lastC = lastC;
+      k.lastR = lastR;
+      k.swClosed = swClosed;
+      k.farS = farS;
+      k.driver = driver;
+      k.tNow = tNow;
+      k.fireAtS = fireAtS;
+      k.gAlpha = gAlpha;
+      k.kp = kp;
+   }
+   // after RestoreRecords (the touches put back at their saved size); AfterRestore then remakes phiQ
+   void RestoreKept(const Kept &k)
+   {
+      if (k.nb != nb)   // the step's work sized by the ball count (Setup), its contents remade by the next step
+      {
+         st.assign((size_t)k.nb * ns, Scr());
+         gv.assign(k.nb, V3());
+      }
+      nb = k.nb;
+      keep = k.keep;
+      lastC = k.lastC;
+      lastR = k.lastR;
+      swClosed = k.swClosed;
+      farS = k.farS;
+      driver = k.driver;
+      tNow = k.tNow;
+      fireAtS = k.fireAtS;
+      gAlpha = k.gAlpha;
+      kp = k.kp;
+   }
    // the plate's laws
    double PhiStop() const { return sl.mech.stopDeg * FlipperModel::DEG; }
    // the energy reach, the coil law (runs/2026-11-14-reach-p1b/brief_coil.md items 2-3): the most work the sling's coil can do on the plate in the coming cycle T. Its driver
@@ -1519,6 +1695,7 @@ public:
    {
       double L = 0.0, D = 0.0, Deff = 0.0, a = 0.0, qLen = 0.0, gap = 0.0, Rc = 0.0, Gfree = 0.0;
       bool pastLine = false;
+      bool in = false;   // band_path: the ball's circle is in the span's path (FillOut)
       V3 G, n, ohat;
       // what the squash needs: the same wrap at a smaller radius
       double La = 0.0, Ld = 0.0, LR = 0.0, sg = 1.0;   // the free length's slopes along the span, across it, with the circle's radius; which side the ball presses from
@@ -1870,11 +2047,27 @@ public:
       for (int j = 0; j < ns; j++)
       {
          const Span &sp = span[j];
-         for (int i = 0; i < nb; i++)
-            Length(sp, tch[(size_t)i * ns + j], b[i].c, b[i].R, true, oo[i]);
-         Chain(sp, [&](const int i) -> Out & { return oo[i]; }, nb, true);
          double L, T;
-         Solve(sp, [&](const int i) -> const Out & { return oo[i]; }, nb, L, T, gg.data());
+         if (bandPath)
+         {
+            POut P;
+            if (!PathAt(j, b, nb, nullptr, 0.0, phi, P, false))
+               continue;
+            T = std::max(sp.k * (P.L - sp.l0), 0.0);
+            for (int i = 0; i < nb; i++)
+            {
+               Dent d;
+               DentFill(sp, tch[(size_t)i * ns + j], b[i].c, b[i].R, phi, d, &P, i, &oo[i]);
+               gg[i] = oo[i].G * T;
+            }
+         }
+         else
+         {
+            for (int i = 0; i < nb; i++)
+               Length(sp, tch[(size_t)i * ns + j], b[i].c, b[i].R, true, oo[i]);
+            Chain(sp, [&](const int i) -> Out & { return oo[i]; }, nb, true);
+            Solve(sp, [&](const int i) -> const Out & { return oo[i]; }, nb, L, T, gg.data());
+         }
          for (int i = 0; i < nb; i++)
          {
             F[i] = F[i] - gg[i];
@@ -2056,6 +2249,666 @@ public:
       return e > 0.0 ? 0.5 * sp.k * e * e : 0.0;
    }
 
+   // ---- band_path (BandDesign Part D; runs/2026-12-05-band-wire/plan.txt): each span's length is bandpath.h's taut path (posts, stop posts, the plate's corners, the balls'
+   // slice circles), with its exact gradient and Hessian; the stretch V = 1/2 k max(L - l0, 0)^2; the dent each ball reads (Hunt-Crossley, the grip's normal, found
+   // inside) is the straight line's (BaseY, today's over-the-end branch) with the slice circle Rs = sqrt(Rc^2 - dz^2) always (D3 decision 4); a ball is on the band (u.on, the
+   // grip) while its circle is in the path; the kept sides are barriers in the path's search (D4 REVISED). Newton's slope exact (runs/2026-12-05-band-grip/check.py evaluate) ----
+   bool bandPath = true;   // [Rubber] band_path, copied at load (FixedCordValues); the spans' path geometry is set at load (SetupPath)
+   static constexpr double kPlateEdgeM = 1e-3;   // the plate's edge radius, m (its corner circles: edge + rc). ASSUMED: BandDesign B3 (load log 481, the mesh), not measured (lead 2026-12-05, plan question 1)
+   struct SpanPath
+   {
+      double sj = -1.0;   // the header's y is sj yh: its solids (the span's own posts) lie on its -y
+      bandpd::Span s{};
+   };
+   std::vector<SpanPath> spP;
+   mutable std::vector<bandpd::Path> ws;   // the header's workspace, one per span (about 80 kB each), sized at load, no state kept between calls
+   // the kept path per span (BandDesign D7 REVISED 2026-12-06): band state, in the snapshot (Kept.kp); PathAt starts from it, the full search only where it fails
+   mutable std::vector<bandpd::Kept> kp;
+   mutable long pathFail = 0;              // evaluations that found no path (or more balls than the header holds): none expected (rule 8; the contact system tells each)
+   long pathFailTold = 0;
+   int pathSolFull = 0;                    // solids left out at load: more in a span's range than the header holds (bandpd::MAXSOL)
+   bool pathPlateFlip = false;             // the plate's push and the span's posts on the same side of the header's frame (a fault: logged at load)
+   struct POut
+   {
+      bool ok = false;
+      double L = 0.0;
+      int nv = 1;   // 3 per ball (world x, y, z), then phi
+      double g[bandpd::MAXNX] = {};
+      double H[bandpd::MAXNX][bandpd::MAXNX];   // written (nv x nv) only when PathAt is asked for it (wantH)
+      bool in[bandpd::MAXBALL] = {};   // the ball's circle is in the path (its own element or a corner on it): the ball is on the band (u.on, the grip's active test)
+   };
+   // Reuse, exact (BandDesign D7 REVISED point 4): a span's last PathAt results with the inputs they came from (the balls in the span's frame with their sides, R + rc,
+   // the plate angle on the plate's span, the ball count) and the kept path before and after. A call whose inputs and kept path are bitwise the same reads the result and
+   // sets the kept path as that call did: the same as computing it again, so the reuse is a pure cache (not in the snapshot). kMemo: entries per span (the step's end,
+   // its mid point, and two more), searched newest first
+   static constexpr int kMemo = 4;
+   struct MemoE
+   {
+      bool used = false, hasH = false, ok = false;
+      int n = 0;
+      double Rc = 0.0, ph = 0.0;
+      bandpd::Ball bb[bandpd::MAXBALL];
+      bandpd::Kept k0, k1;
+      POut o;
+   };
+   struct SpanMemo
+   {
+      MemoE e[kMemo];
+      int next = 0;
+   };
+   mutable std::vector<SpanMemo> memo;
+   // QueryGap's PathDist (D7 REVISED point 4): the span's path with no ball, per (span, plate angle on the plate's span, R + rc), bitwise; the runs and arcs it reads
+   struct DistGeo
+   {
+      bool used = false, ok = false;
+      double Rc = 0.0, ph = 0.0;
+      int nr = 0, na = 0;
+      double run[bandpd::MAXSEQ][4];   // p1, p2 of each straight run (not the zero ones)
+      double arc[bandpd::MAXSEQ][6];   // cx, cy, r, side, heading in, turn of each arc read
+   };
+   mutable std::vector<DistGeo> dg;
+   // The ball-free span (D7 REVISED; brief runs/2026-12-06-band-eval): a kept path with no ball circle on it, and every ball clear of its pieces by keptPath's own ball tests, is
+   // the ball-free kept path: L and its phi slopes made once per (kept path, R + rc, phi on the plate span) and reused bitwise, the balls' slopes zero. Exact (bandpath.h Free):
+   // a pure cache, not in the snapshot
+   struct FreeE
+   {
+      bool used = false;
+      double Rc = 0.0, ph = 0.0;
+      bandpd::Kept k;
+      bandpd::Free f;
+   };
+   mutable std::vector<FreeE> fr;
+   // The span with no ball (brief runs/2026-12-06-band-held): its shape depends only on the plate angle, so the full search with no ball (no history) gives L, its phi slopes
+   // and its stored energy: made at load (SetupRest's no-ball PathAt) and kept; on the plate's span kept per plate angle, reused bitwise while the angle is the same. Every
+   // no-ball query (Energy(b, 0): CordBand::heldJ each cycle) reads it; the kept path (kp) is neither read nor written. A pure cache, not in the snapshot
+   struct NoBallE
+   {
+      bool used = false, ok = false;
+      double ph = 0.0, L = 0.0, g = 0.0, H = 0.0, E = 0.0;
+   };
+   mutable std::vector<NoBallE> nb0;
+   const NoBallE &NoBall(const int j, const double ph) const   // (one call site: PathAt)
+   {
+      NoBallE &z = nb0[j];
+      if (z.used && (!spP[j].s.plate || SameBits(z.ph, ph)))
+         return z;
+      z.used = true;
+      z.ph = ph;
+      bandpd::Result r;
+      bandpd::evaluate(ws[j], spP[j].s, nullptr, 0, ph, r);
+      z.ok = r.ok;
+      if (z.ok)
+      {
+         z.L = r.L;
+         z.g = r.g[0];
+         z.H = r.H[0][0];
+         z.E = Es(span[j], r.L);
+      }
+      return z;
+   }
+   static bool SameBits(const double a, const double b) { return std::memcmp(&a, &b, sizeof a) == 0; }
+   // a POut's values read by the callers: L, g, in, and H when asked for
+   static void CopyOut(POut &d, const POut &s, const int n, const bool wantH)
+   {
+      d.ok = s.ok;
+      d.L = s.L;
+      d.nv = s.nv;
+      for (int v = 0; v < s.nv; v++)
+         d.g[v] = s.g[v];
+      for (int i = 0; i < n; i++)
+         d.in[i] = s.in[i];
+      if (wantH)
+         for (int r = 0; r < s.nv; r++)
+            for (int c = 0; c < s.nv; c++)
+               d.H[r][c] = s.H[r][c];
+   }
+   static double Cmp(const V3 &v, const int a) { return a == 0 ? v.x : a == 1 ? v.y : v.z; }
+   void SetupPath()
+   {
+      spP.assign((size_t)ns, SpanPath());
+      ws.assign((size_t)ns, bandpd::Path());
+      kp.assign((size_t)ns, bandpd::Kept());
+      memo.assign((size_t)ns, SpanMemo());
+      dg.assign((size_t)ns, DistGeo());
+      fr.assign((size_t)ns, FreeE());
+      nb0.assign((size_t)ns, NoBallE());
+      pathSolFull = 0;
+      pathPlateFlip = false;
+      for (int j = 0; j < ns && (int)circles.size() >= ns; j++)
+      {
+         const Span &sp = span[j];
+         SpanPath &P = spP[j];
+         bandpd::Span &s = P.s;
+         const int k0 = j, k1 = (j + 1) % ns;   // span j runs from loop post j to the next (contactsurfacehost.cpp CordEnsure)
+         P.sj = (V3(circles[k0].x, circles[k0].y, sp.A.z) - sp.A).Dot(sp.yh) > 0.0 ? -1.0 : 1.0;
+         const auto Loc = [&](const Circle &q, double &x, double &y) {
+            const V3 w0 = V3(q.x, q.y, sp.A.z) - sp.A;
+            x = w0.Dot(sp.t);
+            y = P.sj * w0.Dot(sp.yh);
+         };
+         s.notch[0][0] = s.notch[0][1] = s.notch[1][1] = 0.0;
+         s.notch[1][0] = sp.len;
+         for (int e = 0; e < 2; e++)
+         {
+            const Circle &q = circles[e == 0 ? k0 : k1];
+            Loc(q, s.post[e][0], s.post[e][1]);
+            s.post[e][2] = q.r;
+         }
+         // every other post and stop post in the span's range (lead answer 3: every solid in the hull)
+         s.nsol = 0;
+         for (const Circle &q : circles)
+         {
+            bool own = q.twin;
+            for (const int e : { k0, k1 })
+               own = own || (std::fabs(circles[e].x - q.x) < 1e-6 && std::fabs(circles[e].y - q.y) < 1e-6);
+            double x, y;
+            Loc(q, x, y);
+            if (own || !(x > -q.r && x < sp.len + q.r))
+               continue;
+            if (s.nsol >= bandpd::MAXSOL)
+            {
+               pathSolFull++;
+               continue;
+            }
+            s.sol[s.nsol][0] = x;
+            s.sol[s.nsol][1] = y;
+            s.sol[s.nsol][2] = q.r;
+            s.nsol++;
+         }
+         s.plate = pl.on && j == pl.span;
+         if (s.plate)
+         {
+            pathPlateFlip = P.sj != pl.sgn;
+            s.P.E[0] = pl.x0;
+            s.P.E[1] = pl.x1;
+            s.P.re = kPlateEdgeM + rc;
+            s.P.oN = pl.originN * 1e3;   // the header's G(phi) = -Limit(phi).y, in mm (d2kick Gof)
+            s.P.pa = pl.a * 1e3;
+            s.P.ph = pl.h * 1e3;
+            s.P.rest = pl.rest;
+            s.P.rcm = rc * 1e3;
+         }
+         s.Rc = rc;   // (per call: the ball's R + rc; with no ball only the header's 1e-9 Rc margin reads it)
+         s.H0 = 0.0;
+      }
+   }
+   // span j's length at the balls c + frac dc (x: the group's unknowns, null: no move) and plate angle ph, and its slopes in world (x, y, z) per ball and phi; wantH: the
+   // Hessian too (o.H is not written without it). From the span's kept path (kp), the full search only where it fails; a call with the same inputs and kept path as one of
+   // the span's last kMemo reads that one's result (memo)
+   bool PathAt(const int j, const Ball *b, const int n, const double *x, const double frac, const double ph, POut &o, const bool wantH) const
+   {
+      o.ok = false;
+      o.nv = 3 * n + 1;
+      if (n > bandpd::MAXBALL || j >= (int)spP.size())
+      {
+         pathFail++;
+         return false;
+      }
+      if (n == 0)   // no ball: the span's no-ball shape (NoBall), the kept path untouched
+      {
+         const NoBallE &z = NoBall(j, ph);
+         if (!z.ok)
+         {
+            pathFail++;
+            return false;
+         }
+         o.ok = true;
+         o.L = z.L;
+         o.g[0] = z.g;
+         if (wantH)
+            o.H[0][0] = z.H;
+         return true;
+      }
+      const Span &sp = span[j];
+      const SpanPath &P = spP[j];
+      bandpd::Span s = P.s;
+      if (n > 0)
+         s.Rc = b[0].R + rc;
+      bandpd::Ball bb[bandpd::MAXBALL];
+      for (int i = 0; i < n; i++)
+      {
+         const V3 c = x ? b[i].c + V3(x[6 * i], x[6 * i + 1], x[6 * i + 2]) * frac : b[i].c, w0 = c - sp.A;
+         bb[i].x = w0.Dot(sp.t);
+         bb[i].y = P.sj * w0.Dot(sp.yh);
+         bb[i].z = w0.Dot(sp.up);
+         bb[i].side = (tch[(size_t)i * ns + j].nh.Dot(sp.yh) >= 0.0 ? 1 : -1) * (P.sj > 0.0 ? 1 : -1);   // the side kept per touch (Touch.nh, D1)
+      }
+      bandpd::Kept &K = kp[j];
+      if (bandpd::keptFree(K))   // the ball-free span: the kept path holds no ball and every ball is clear of it
+      {
+         FreeE &f = fr[j];
+         if (!f.used || !SameBits(f.Rc, s.Rc) || (s.plate && !SameBits(f.ph, ph)) || !bandpd::sameKept(f.k, K))
+         {
+            f.used = true;
+            f.Rc = s.Rc;
+            f.ph = ph;
+            f.k = K;
+            bandpd::makeFree(ws[j], K, s, ph, f.f);
+         }
+         if (f.f.ok && bandpd::ballsClear(ws[j], f.f, s, bb, n, ph))
+         {
+            const int ip = o.nv - 1;
+            o.ok = true;
+            o.L = f.f.L;
+            for (int i = 0; i < n; i++)
+               o.in[i] = false;
+            for (int v = 0; v < ip; v++)
+               o.g[v] = 0.0;
+            o.g[ip] = f.f.g;
+            if (wantH)
+            {
+               for (int r = 0; r < o.nv; r++)
+                  for (int c = 0; c < o.nv; c++)
+                     o.H[r][c] = 0.0;
+               o.H[ip][ip] = f.f.H;
+            }
+            return true;
+         }
+      }
+      SpanMemo &M = memo[j];
+      for (int q = 1; q <= kMemo; q++)   // the reuse: newest first
+      {
+         const MemoE &e = M.e[(M.next - q + kMemo) % kMemo];
+         if (!e.used || (wantH && !e.hasH) || e.n != n || !SameBits(e.Rc, s.Rc) || (s.plate && !SameBits(e.ph, ph)) || !bandpd::sameKept(e.k0, K))
+            continue;
+         bool same = true;
+         for (int i = 0; i < n && same; i++)
+            same = SameBits(e.bb[i].x, bb[i].x) && SameBits(e.bb[i].y, bb[i].y) && SameBits(e.bb[i].z, bb[i].z) && e.bb[i].side == bb[i].side;
+         if (!same)
+            continue;
+         K = e.k1;
+         if (!e.ok)
+         {
+            pathFail++;
+            return false;
+         }
+         CopyOut(o, e.o, n, wantH);
+         return true;
+      }
+      MemoE &e = M.e[M.next];
+      M.next = (M.next + 1) % kMemo;
+      e.used = true;
+      e.hasH = wantH;
+      e.n = n;
+      e.Rc = s.Rc;
+      e.ph = ph;
+      for (int i = 0; i < n; i++)
+         e.bb[i] = bb[i];
+      e.k0 = K;
+      bandpd::Result r;
+      bandpd::evaluateKept(ws[j], K, s, bb, n, ph, wantH, r);
+      e.k1 = K;
+      e.ok = r.ok;
+      if (!r.ok)
+      {
+         pathFail++;
+         return false;
+      }
+      o.ok = true;
+      o.L = r.L;
+      for (int i = 0; i < n; i++)
+         o.in[i] = false;
+      for (int k = 0; k < r.nseq; k++)
+         if (r.seq[k].k == bandpd::BALL || r.seq[k].k == bandpd::XC)
+            o.in[r.seq[k].j] = true;
+      const V3 ax[3] = { sp.t, sp.yh * P.sj, sp.up };   // the header's x, y, z in world
+      double A[3][3];
+      for (int c = 0; c < 3; c++)
+         for (int a = 0; a < 3; a++)
+            A[c][a] = Cmp(ax[c], a);
+      const int ip = o.nv - 1;
+      for (int i = 0; i < n; i++)
+         for (int a = 0; a < 3; a++)
+         {
+            double g = 0.0;
+            for (int c = 0; c < 3; c++)
+               g += A[c][a] * r.g[3 * i + c];
+            o.g[3 * i + a] = g;
+            if (!wantH)
+               continue;
+            double gp = 0.0;
+            for (int c = 0; c < 3; c++)
+               gp += A[c][a] * r.H[3 * i + c][ip];
+            o.H[3 * i + a][ip] = o.H[ip][3 * i + a] = gp;
+            for (int k = 0; k < n; k++)
+               for (int bq = 0; bq < 3; bq++)
+               {
+                  double hv = 0.0;
+                  for (int c = 0; c < 3; c++)
+                     for (int d = 0; d < 3; d++)
+                        hv += A[c][a] * A[d][bq] * r.H[3 * i + c][3 * k + d];
+                  o.H[3 * i + a][3 * k + bq] = hv;
+               }
+         }
+      o.g[ip] = r.g[ip];
+      if (wantH)
+         o.H[ip][ip] = r.H[ip][ip];
+      CopyOut(e.o, o, n, wantH);
+      return true;
+   }
+   // how far a ball centre c is from span j's path with no ball on it (round its posts, stop posts and the plate's corners at angle ph), in 3-D: the in-plane distance to the
+   // path's runs and arcs, with the height off the band's plane. Exact, for QueryGap's bound (no BaseY line). false: no path (counted as a fail)
+   bool PathDist(const int j, const V3 &c, const double R, const double ph, double &dist) const
+   {
+      if (j >= (int)spP.size())
+         return false;
+      const Span &sp = span[j];
+      const SpanPath &P = spP[j];
+      DistGeo &q = dg[j];
+      if (!q.used || !SameBits(q.Rc, R + rc) || (P.s.plate && !SameBits(q.ph, ph)))   // the path's pieces, made once per (R + rc, and the plate angle on its span)
+      {
+         bandpd::Span s = P.s;
+         s.Rc = R + rc;
+         bandpd::Path &p = ws[j];
+         int settled;
+         p.setup(s, nullptr, 0, ph);
+         q.used = true;
+         q.Rc = s.Rc;
+         q.ph = ph;
+         q.ok = p.search(settled) == 0;
+         q.nr = q.na = 0;
+         if (q.ok)
+         {
+            for (int k = 0; k + 1 < p.seqn; k++)   // the straight runs (a zero run is a point on its neighbours' arcs)
+               if (!p.run[k].zero)
+               {
+                  double *const rq = q.run[q.nr++];
+                  rq[0] = p.run[k].p1[0];
+                  rq[1] = p.run[k].p1[1];
+                  rq[2] = p.run[k].p2[0];
+                  rq[3] = p.run[k].p2[1];
+               }
+            for (int i = 0; i < p.seqn; i++)   // the arcs: element i's circle from its incoming heading, turning tr[i] (bandpath.h ptat / turn)
+            {
+               double cx, cy, rr, sg;
+               p.circ(p.seq[i], cx, cy, rr, sg);
+               if (rr <= 0.0 || p.tr[i] <= 0.0)
+                  continue;
+               double tin;
+               if (i > 0)
+                  tin = p.run[i - 1].th;
+               else if (p.seq[0].k == bandpd::POST0)
+                  tin = bandpd::Path::head(s.post[0][0], s.post[0][1], 1, s.notch[0][0], s.notch[0][1]);
+               else
+                  continue;
+               double *const aq = q.arc[q.na++];
+               aq[0] = cx;
+               aq[1] = cy;
+               aq[2] = rr;
+               aq[3] = sg;
+               aq[4] = tin;
+               aq[5] = p.tr[i];
+            }
+         }
+      }
+      if (!q.ok)
+      {
+         pathFail++;
+         return false;
+      }
+      const V3 w0 = c - sp.A;
+      const double px = w0.Dot(sp.t), py = P.sj * w0.Dot(sp.yh), dz = w0.Dot(sp.up), pt[2] = { px, py };
+      double d = 1e30;
+      for (int k = 0; k < q.nr; k++)
+      {
+         const double p1[2] = { q.run[k][0], q.run[k][1] }, p2[2] = { q.run[k][2], q.run[k][3] };
+         d = std::min(d, bandpd::Path::segdist(px, py, p1, p2));
+      }
+      for (int k = 0; k < q.na; k++)
+      {
+         const double cx = q.arc[k][0], cy = q.arc[k][1], rr = q.arc[k][2], sg = q.arc[k][3], tin = q.arc[k][4], tr = q.arc[k][5];
+         const double dx = px - cx, dy = py - cy, dc = std::hypot(dx, dy), th = std::atan2(-sg * dx, sg * dy);
+         if (dc > 0.0 && bandpd::Path::turn(sg, tin, th) <= tr)
+            d = std::min(d, std::fabs(dc - rr));
+         else
+            for (const double te : { tin, tin - sg * tr })   // the arc's ends
+            {
+               const double ex = cx - sg * rr * std::sin(te), ey = cy + sg * rr * std::cos(te);
+               d = std::min(d, std::hypot(pt[0] - ex, pt[1] - ey));
+            }
+      }
+      dist = std::sqrt(d * d + dz * dz);
+      return true;
+   }
+   // BaseY with its second slopes: y, d/da, d2/da2, d/dphi, d2/da dphi, d2/dphi2 (the same formulas, the plate at angle ph)
+   struct Base2 { double y = 0.0, ya = 0.0, yaa = 0.0, yp = 0.0, yap = 0.0, ypp = 0.0; };
+   static void SoftMin2(const double a, const double len, const double x0, const double x1, const double w, double &s2, double &d1, double &d2)
+   {
+      const double p = a / x0, q = (len - a) / (len - x1), e1 = w / x0, e2 = w / (len - x1);
+      const double r1 = std::sqrt((p - 1.0) * (p - 1.0) + e1 * e1), s1 = 0.5 * (p + 1.0 - r1), ds1 = 0.5 * (1.0 - (p - 1.0) / r1) / x0, dds1 = -0.5 * e1 * e1 / (r1 * r1 * r1 * x0 * x0);
+      const double r2 = std::sqrt((s1 - q) * (s1 - q) + e2 * e2), dq = -1.0 / (len - x1), v = s1 - q, dv = ds1 - dq;
+      s2 = 0.5 * (s1 + q - r2);
+      d1 = 0.5 * (ds1 + dq - v * dv / r2);
+      d2 = 0.5 * (dds1 - dv * dv * e2 * e2 / (r2 * r2 * r2) - v * dds1 / r2);
+   }
+   Base2 BaseY2(const Span &sp, const double a, const double ph) const
+   {
+      Base2 b;
+      double s2, d1, d2;
+      if (sp.bent)
+         for (const Obstacle &ob : sp.ob)
+            if (ob.bend != 0.0)
+            {
+               SoftMin2(a, sp.len, ob.x, ob.x, w, s2, d1, d2);
+               b.y += ob.bend * s2;
+               b.ya += ob.bend * d1;
+               b.yaa += ob.bend * d2;
+            }
+      if (!pl.on || &sp != &span[pl.span])
+         return b;
+      double yl, dy;
+      Limit(ph, yl, dy);
+      if (yl <= 0.0)
+         return b;
+      const double t = ph + pl.rest, ct = std::cos(t), st = std::sin(t), Aa = pl.a + rc;
+      const double ddy = Aa * (1.0 / ct + 2.0 * st * st / (ct * ct * ct)) + 2.0 * pl.h * st / (ct * ct * ct);
+      const double yr = yl < w ? yl * yl / (2.0 * w) : yl - 0.5 * w, dyr = yl < w ? yl / w : 1.0, ddyr = yl < w ? 1.0 / w : 0.0;
+      SoftMin2(a, sp.len, pl.x0, pl.x1, w, s2, d1, d2);
+      b.y += pl.sgn * yr * s2;
+      b.ya += pl.sgn * yr * d1;
+      b.yaa += pl.sgn * yr * d2;
+      b.yp = pl.sgn * dyr * dy * s2;
+      b.yap = pl.sgn * dyr * dy * d1;
+      b.ypp = pl.sgn * (ddyr * dy * dy + dyr * ddy) * s2;
+      return b;
+   }
+   // the dent a ball reads (D3 decision 4, today's form): D = Rs - cen, Rs the slice circle (none: 0); cen = sgn (y - BaseY) at the station, and behind the span's end
+   // (today's over-the-end branch, Length) the distance to the end in the plane, either side: cen = |(y, over)|. Its slopes in world (gR - gC), with the plate's angle
+   // (-cenP); cen's second slopes Cxx (world 3x3), Cxp, cpp and Rs's Rzz; the way to the cord in the plane e (n = (-Rs e - dz up) / Rc) and its slopes dE, dEp
+   struct Dent
+   {
+      double D = 0.0, Deff = 0.0, Rs = 0.0, dz = 0.0, sgn = 1.0, a = 0.0, cenP = 0.0, cpp = 0.0, Rzz = 0.0;
+      double Cxx[3][3] = {}, Cxp[3] = {}, dE[3][3] = {}, dEp[3] = {};
+      V3 gC, gR, e;
+   };
+   void DentAt(const Span &sp, const Touch &u, const V3 &c, const double R, const double ph, Dent &d) const
+   {
+      const double Rc = R + rc;
+      const V3 w0 = c - sp.A;
+      const double aRaw = w0.Dot(sp.t), ia = aRaw > 0.0 && aRaw < sp.len ? 1.0 : 0.0;
+      d.a = std::min(std::max(aRaw, 0.0), sp.len);
+      const double over = aRaw - d.a;
+      const Base2 bs = BaseY2(sp, d.a, ph);
+      const double y = w0.Dot(sp.yh) - bs.y;
+      d.dz = w0.Dot(sp.up);
+      d.sgn = u.on ? (u.nh.Dot(sp.yh) >= 0.0 ? 1.0 : -1.0) : (y >= 0.0 ? 1.0 : -1.0);
+      const double qq = Rc * Rc - d.dz * d.dz;
+      d.Rs = qq > 0.0 ? std::sqrt(qq) : 0.0;
+      d.gR = qq > 0.0 ? sp.up * (-d.dz / d.Rs) : V3();
+      d.Rzz = qq > 0.0 ? -Rc * Rc / (d.Rs * d.Rs * d.Rs) : 0.0;
+      if (over == 0.0)
+      {
+         d.gC = sp.yh * d.sgn - sp.t * (d.sgn * bs.ya * ia);
+         d.cenP = -d.sgn * bs.yp;
+         d.cpp = -d.sgn * bs.ypp;
+         for (int a = 0; a < 3; a++)
+         {
+            for (int k = 0; k < 3; k++)
+               d.Cxx[a][k] = -d.sgn * bs.yaa * ia * Cmp(sp.t, a) * Cmp(sp.t, k);
+            d.Cxp[a] = -d.sgn * bs.yap * ia * Cmp(sp.t, a);
+         }
+         d.e = sp.yh * d.sgn;
+         d.D = d.Rs - d.sgn * y;
+      }
+      else
+      {
+         // behind the end: cen = sqrt(y^2 + over^2), the station fixed at the end (BaseY's y there still moves with the plate's angle)
+         const double yy = std::max(std::sqrt(y * y + over * over), 1e-12);
+         d.gC = (sp.yh * y + sp.t * over) * (1.0 / yy);
+         d.cenP = -bs.yp * y / yy;
+         d.cpp = -bs.ypp * y / yy + bs.yp * bs.yp * over * over / (yy * yy * yy);
+         const double gy = y / yy;
+         for (int a = 0; a < 3; a++)
+         {
+            for (int k = 0; k < 3; k++)
+               d.Cxx[a][k] = (Cmp(sp.yh, a) * Cmp(sp.yh, k) + Cmp(sp.t, a) * Cmp(sp.t, k) - Cmp(d.gC, a) * Cmp(d.gC, k)) / yy;
+            d.Cxp[a] = -bs.yp / yy * (Cmp(sp.yh, a) - Cmp(d.gC, a) * gy);
+         }
+         d.e = d.gC;
+         for (int a = 0; a < 3; a++)
+         {
+            for (int k = 0; k < 3; k++)
+               d.dE[a][k] = d.Cxx[a][k];
+            d.dEp[a] = d.Cxp[a];
+         }
+         d.D = d.Rs - yy;
+      }
+      d.Deff = d.D - u.d0;
+   }
+   // what the rest of the part reads of a ball on a span (Out), from the path and the dent
+   void FillOut(Out &o, const Dent &d, const POut &P, const int i, const double R, const Span &sp) const
+   {
+      o.D = d.D;
+      o.Deff = d.Deff;
+      o.gap = -d.Deff;
+      o.a = d.a;
+      o.Rc = R + rc;
+      o.G = V3(P.g[3 * i], P.g[3 * i + 1], P.g[3 * i + 2]);
+      o.Gfree = o.G.Length();
+      o.LP = P.g[P.nv - 1];
+      o.n = (d.e * -d.Rs + sp.up * -d.dz) * (1.0 / (R + rc));   // centre to the cord, the slice circle always (check.py nvec; behind an end toward the end, as Length)
+      o.in = P.in[i];
+   }
+   // Every band_path dent (and, o not null, what the part reads of it, from the path P's slopes for ball i) is made here and only here, out of line: one compiled copy, so
+   // each value has one rounding wherever it is asked for (/fp:fast rounds an inlined copy at each site its own way: runs/2026-12-06-band-helpers V2, o.n by 1 ulp)
+#if defined(_MSC_VER)
+   __declspec(noinline)
+#else
+   __attribute__((noinline))
+#endif
+   void DentFill(const Span &sp, const Touch &u, const V3 &c, const double R, const double ph, Dent &d, const POut *P = nullptr, const int i = 0, Out *o = nullptr) const
+   {
+      DentAt(sp, u, c, R, ph, d);
+      if (o != nullptr)
+         FillOut(*o, d, *P, i, R, sp);
+   }
+   // the step's start: L0, V0, T and each ball's dent and slopes (st[].o0)
+   bool StartPath(const Ball *b, const int j, double &T)
+   {
+      const Span &sp = span[j];
+      POut P;
+      T = 0.0;
+      if (!PathAt(j, b, nb, nullptr, 0.0, phi, P, false))
+      {
+         L0S[j] = std::numeric_limits<double>::quiet_NaN();
+         return false;
+      }
+      L0S[j] = P.L;
+      V0S[j] = Es(sp, P.L);
+      T = std::max(sp.k * (P.L - sp.l0), 0.0);
+      for (int i = 0; i < nb; i++)
+      {
+         const size_t q = (size_t)i * ns + j;
+         const Touch &u = tch[q];
+         Out &o = st[q].o0;
+         Dent d;
+         DentFill(sp, u, b[i].c, b[i].R, phi, d, &P, i, &o);
+      }
+      return true;
+   }
+   static double MaxEig3(const double A[3][3])
+   {
+      const double p1 = A[0][1] * A[0][1] + A[0][2] * A[0][2] + A[1][2] * A[1][2], q = (A[0][0] + A[1][1] + A[2][2]) / 3.0;
+      if (p1 <= 0.0)
+         return std::max({ A[0][0], A[1][1], A[2][2] });
+      const double p2 = (A[0][0] - q) * (A[0][0] - q) + (A[1][1] - q) * (A[1][1] - q) + (A[2][2] - q) * (A[2][2] - q) + 2.0 * p1, p = std::sqrt(p2 / 6.0);
+      double B[3][3];
+      for (int r = 0; r < 3; r++)
+         for (int c = 0; c < 3; c++)
+            B[r][c] = (A[r][c] - (r == c ? q : 0.0)) / p;
+      const double r = 0.5 * (B[0][0] * (B[1][1] * B[2][2] - B[1][2] * B[2][1]) - B[0][1] * (B[1][0] * B[2][2] - B[1][2] * B[2][0]) + B[0][2] * (B[1][0] * B[2][1] - B[1][1] * B[2][0]));
+      const double an = r <= -1.0 ? kPi_ / 3.0 : r >= 1.0 ? 0.0 : std::acos(r) / 3.0;
+      return q + 2.0 * p * std::cos(an);
+   }
+   // the step's facts (D5): the stretch's stiffness the ball feels, the largest eigenvalue of its block of V's Hessian k g g^T + T H at the start (lead answer 6); the
+   // approach from the dent (its exact slope gR - gC)
+   void StepFactsPath(const Ball *b, GroupStep::StepFactList &f)
+   {
+      for (int j = 0; j < ns; j++)
+      {
+         const Span &sp = span[j];
+         POut P;
+         if (!PathAt(j, b, nb, nullptr, 0.0, phi, P, true))
+            continue;
+         const double T = std::max(sp.k * (P.L - sp.l0), 0.0);
+         startV[j] = Es(sp, P.L);
+         startT[j] = T;
+         for (int i = 0; i < nb; i++)
+         {
+            const size_t q = (size_t)i * ns + j;
+            const Touch &u = tch[q];
+            Out &o = st[q].o0;
+            Dent d;
+            DentFill(sp, u, b[i].c, b[i].R, phi, d, &P, i, &o);
+            double K[3][3];
+            for (int a = 0; a < 3; a++)
+               for (int c = 0; c < 3; c++)
+                  K[a][c] = P.L > sp.l0 ? sp.k * P.g[3 * i + a] * P.g[3 * i + c] + T * P.H[3 * i + a][3 * i + c] : 0.0;
+            const double omega = std::sqrt(std::max(MaxEig3(K), 0.0) / b[i].m);
+            if (d.Deff > 0.0)
+               f.Stiffness(omega, false, 100);
+            else
+            {
+               const V3 gD = d.gR - d.gC;
+               const double rate = gD.Dot(b[i].v), m = b[i].m;
+               if (rate > 1e-6 && -d.Deff < 0.05)
+                  f.Approach(std::max(-d.Deff, 0.0), rate, omega, 102, [&f, gD, i, m] { return gD.Dot(f.BallF(i)) / m; });
+            }
+         }
+      }
+      startReady = true;
+   }
+   // Chord's slope in the slip S at the same k, f, xi0 (check.py chord: fS)
+   static double ChordDS(const double k, const double f, const double xi0, const double S, const double fc)
+   {
+      if (k <= 0.0 || f <= 0.0)
+         return 0.0;
+      const double lim = f / k, x0 = std::min(std::max(xi0, -lim), lim), xi1 = x0 + S;
+      if (std::fabs(S) <= 1e-14)
+         return 0.5 * k;
+      const double dPsi = std::fabs(xi1) <= lim ? k * xi1 : (xi1 > 0.0 ? f : -f);
+      return (dPsi - fc) / S;
+   }
+   // the plate's stadium (Part D2): the corner circles' centre segment, at the cord's height, the face's line less re; a ball centre's height off the plane, its in-plane
+   // distance from the cord's outline round the plate (aa), from the segment (Din) and the direction, and whether it is past a corner's station
+   void PlateStadium(const V3 &c, const double ph, double &dz, double &aa, double &Din, V3 &ein, bool &corner) const
+   {
+      const Span &sp = span[pl.span];
+      double yl, dy;
+      Limit(ph, yl, dy);
+      const double re = kPlateEdgeM + rc;
+      const V3 up = sp.yh * pl.sgn, w0 = c - sp.A;
+      const double xa = w0.Dot(sp.t), u = std::min(std::max(xa, pl.x0), pl.x1);
+      corner = xa < pl.x0 || xa > pl.x1;
+      const V3 d = c - (sp.A + sp.t * u + up * (yl - re));
+      dz = d.Dot(sp.up);
+      const V3 din = d - sp.up * dz;
+      Din = din.Length();
+      ein = Din > 0.0 ? din * (1.0 / Din) : up;
+      aa = Din - re;
+   }
+   bool EvalSpanPath(const int j, const double *x, const int off, const double h, V3 *F, V3 *M, GroupStep::Jac J, const double dphi, const double phi1, const double phm, const bool plDof, double &tauCord);
+
 private:
    static constexpr double kPi_ = 3.14159265358979323846;
    // A grip axis inside a step: its limit and the start held, Coulomb's elastic-plastic energy; the chord's force over the slip S; the energies at both ends
@@ -2106,7 +2959,7 @@ private:
    bool startReady = false;   // StepFacts has left each ball's length at the positions now in st[].o0
    std::vector<double> startV, startT;
    std::vector<Scr> st;
-   std::vector<double> V0S, dLS, TdS, TmS;
+   std::vector<double> V0S, dLS, TdS, TmS, L0S;   // (L0S: band_path, the span's length at the step's start)
    std::vector<V3> gv;
    bool gFreed = false;
    double gTauPinned = 0.0;
@@ -2128,6 +2981,34 @@ public:
       const Span &sp = pt->span[pt->pl.span];
       double yl, dy;
       pt->Limit(pt->phi + (trial ? trial[0] : 0.0), yl, dy);
+      if (pt->bandPath)
+      {
+         // the cord on the plate (Part D2): its centre on the stadium round the plate's corner circles (radius re = edge + rc, centres on the face's line less re). On the face
+         // a straight tube as before; past a corner station the ring round that corner (PostShape's torus, radius re). One Item: the distance to the segment is C1 at the joins
+         double dz, aa, Din;
+         V3 ein;
+         bool corner;
+         pt->PlateStadium(c, pt->phi + (trial ? trial[0] : 0.0), dz, aa, Din, ein, corner);
+         const double dist = std::sqrt(aa * aa + dz * dz), na = dist > 0.0 ? aa / dist : 1.0, nz = dist > 0.0 ? dz / dist : 0.0, R1 = R * pt->rc / (R + pt->rc);
+         h.delta = R + pt->rc - dist;
+         h.n = ein * na + sp.up * nz;
+         if (corner)
+         {
+            const double kLong = RubberContact::TubeAlongCurvature(1.0 / (Part::kPlateEdgeM + pt->rc), pt->rc, na);
+            h.reff = std::sqrt(R1 / std::max(1.0 / R + kLong, 0.05 / R));
+            h.curvDist = Din;
+         }
+         else
+         {
+            h.reff = std::sqrt(R1 * R);
+            h.curvDist = 0.0;
+         }
+         h.grad = 1.0;
+         h.nc = 1;
+         const V3 vq = sp.yh * pt->pl.sgn * dy;
+         h.c[0].Set(0, h.n.Dot(vq), vq, V3());
+         return;
+      }
       const V3 up = sp.yh * pt->pl.sgn, p0 = sp.A + sp.t * pt->pl.x0 + up * yl, dp = sp.t * (pt->pl.x1 - pt->pl.x0);
       const double ll = dp.Dot(dp), u = std::min(std::max((c - p0).Dot(dp) / ll, 0.0), 1.0);
       const V3 d = c - (p0 + dp * u);
@@ -2167,4 +3048,310 @@ public:
       return 2.0 * dev;
    }
 };
+// band_path: one span's terms in Eval (plan.txt C; the exact Jacobian is check.py evaluate()'s, term by term). v: (x, y, z) per ball and phi; the part's unknowns l: (dc, dw)
+// per ball, then phi (off, only while the plate is free)
+inline bool Part::EvalSpanPath(const int j, const double *x, const int off, const double h, V3 *F, V3 *M, GroupStep::Jac J, const double dphi, const double phi1, const double phm, const bool plDof, double &tauCord)
+{
+   using bandpd::MAXNX;
+   const Span &sp = span[j];
+   if (!std::isfinite(L0S[j]))
+      return false;
+   POut P1, Pm;
+   if (!PathAt(j, b0, nb, x, 1.0, phi1, P1, false) || !PathAt(j, b0, nb, x, 0.5, phm, Pm, static_cast<bool>(J)))
+      return false;
+   const int nv = 3 * nb + 1, ip = nv - 1, nl = 6 * nb + 1;
+   const auto LofV = [&](const int v) { return v < ip ? 6 * (v / 3) + v % 3 : 6 * nb; };
+   const auto Col = [&](const int l) { return l < 6 * nb ? l : (plDof ? off : -1); };
+   double dv[MAXNX], Wv[MAXNX], dn = 0.0;
+   for (int i = 0; i < nb; i++)
+      for (int a = 0; a < 3; a++)
+      {
+         dv[3 * i + a] = x[6 * i + a];
+         Wv[3 * i + a] = 1.0;
+      }
+   dv[ip] = dphi;
+   Wv[ip] = kArm * kArm;
+   for (int v = 0; v < nv; v++)
+      dn += Wv[v] * dv[v] * dv[v];
+   const double L0 = L0S[j], L1 = P1.L, Lm = Pm.L;
+   const double Tm = std::max(sp.k * (Lm - sp.l0), 0.0), T1 = std::max(sp.k * (L1 - sp.l0), 0.0), V1 = Es(sp, L1), V0 = V0S[j];
+   TmS[j] = Tm;
+   maxT = std::max(maxT, T1);
+   // the stretch: V's mid-step slope Tm g, closed along the move to the exact difference of V (Gonzalez over the whole span, as today)
+   double gV[MAXNX], mid = 0.0, gdSum = 0.0;
+   for (int v = 0; v < nv; v++)
+   {
+      gV[v] = Tm * Pm.g[v];
+      mid += gV[v] * dv[v];
+      gdSum += Pm.g[v] * dv[v];
+   }
+   const double missV = (V1 - V0) - mid, roundV = std::numeric_limits<double>::epsilon() * (std::fabs(V1) + std::fabs(V0) + 2.0 * Tm * Lm);
+   const double close = dn > 1e-24 && std::fabs(missV) > roundV ? missV / dn : 0.0;
+   // the cord's own loss: the dashpot on the stretch rate, along L's closed path
+   const double eta = EA * tanD / (2.0 * kPi_ * refHz), dLf = L1 - L0, Td = eta * dLf / (h * sp.l0), cEta = eta / (h * sp.l0);
+   dLS[j] = dLf;
+   TdS[j] = Td;
+   const double rsAll = dn > 1e-24 ? (dLf - gdSum) / dn : 0.0;
+   double Gd[MAXNX];
+   for (int v = 0; v < nv; v++)
+      Gd[v] = Pm.g[v] + Wv[v] * dv[v] * rsAll;
+   for (int i = 0; i < nb; i++)
+   {
+      const V3 dc(x[6 * i], x[6 * i + 1], x[6 * i + 2]);
+      F[i] = F[i] - V3(gV[3 * i], gV[3 * i + 1], gV[3 * i + 2]) - dc * close - V3(Gd[3 * i], Gd[3 * i + 1], Gd[3 * i + 2]) * Td;
+   }
+   tauCord -= gV[ip] + kArm * kArm * dphi * close + Gd[ip] * Td;
+   if (J)
+   {
+      // h [0.5 HV + W close + W dv drV^T] + h [Td (0.5 Hm + W rsAll + W dv drL^T) + Gd cEta g1^T]  (check.py gonz, dashpot)
+      double HV[MAXNX][MAXNX], drV[MAXNX], drL[MAXNX];
+      const bool taut = Lm > sp.l0;
+      for (int r = 0; r < nv; r++)
+         for (int c = 0; c < nv; c++)
+            HV[r][c] = taut ? sp.k * Pm.g[r] * Pm.g[c] + Tm * Pm.H[r][c] : 0.0;
+      for (int r = 0; r < nv; r++)
+      {
+         double hv = 0.0, hl = 0.0;
+         for (int c = 0; c < nv; c++)
+         {
+            hv += HV[r][c] * dv[c];
+            hl += Pm.H[r][c] * dv[c];
+         }
+         drV[r] = close != 0.0 ? (T1 * P1.g[r] - gV[r] - 0.5 * hv - 2.0 * close * Wv[r] * dv[r]) / dn : 0.0;
+         drL[r] = dn > 1e-24 ? (P1.g[r] - Pm.g[r] - 0.5 * hl - 2.0 * rsAll * Wv[r] * dv[r]) / dn : 0.0;
+      }
+      for (int r = 0; r < nv; r++)
+      {
+         const int ur = Col(LofV(r));
+         if (ur < 0)
+            continue;
+         for (int c = 0; c < nv; c++)
+         {
+            const int uc = Col(LofV(c));
+            if (uc < 0)
+               continue;
+            const double dgV = 0.5 * HV[r][c] + (r == c ? Wv[r] * close : 0.0) + Wv[r] * dv[r] * drV[c];
+            const double dGd = 0.5 * Pm.H[r][c] + (r == c ? Wv[r] * rsAll : 0.0) + Wv[r] * dv[r] * drL[c];
+            J[ur][uc] += h * (dgV + Td * dGd + Gd[r] * cEta * P1.g[c]);
+         }
+      }
+   }
+   for (int i = 0; i < nb; i++)
+   {
+      const Ball &bb = b0[i];
+      const Touch &u = tch[(size_t)i * ns + j];
+      Scr &q = st[(size_t)i * ns + j];
+      const V3 dc(x[6 * i], x[6 * i + 1], x[6 * i + 2]), dw(x[6 * i + 3], x[6 * i + 4], x[6 * i + 5]);
+      const int b3 = 3 * i;
+      Dent d1, dm;
+      DentFill(sp, u, bb.c + dc, bb.R, phi1, d1, &P1, i, &q.o1);
+      DentFill(sp, u, bb.c + dc * 0.5, bb.R, phm, dm, &Pm, i, &q.om);
+      const V3 Gc = q.om.G;
+      const double Gn = q.om.Gfree, Gca[3] = { Gc.x, Gc.y, Gc.z }, gCa[3] = { dm.gC.x, dm.gC.y, dm.gC.z }, tv[3] = { sp.t.x, sp.t.y, sp.t.z }, uv[3] = { sp.up.x, sp.up.y, sp.up.z };
+      double dTm[MAXNX];
+      for (int v = 0; v < nv; v++)
+         dTm[v] = Tm > 0.0 ? 0.5 * sp.k * Pm.g[v] : 0.0;
+      // Hunt-Crossley on the stretch: feS = Tm max(-(G.gC) / (gC.gC), 0) (decision 4), on the dent's exact difference closed along the move
+      q.lossS = 0.0;
+      const double num = -Gc.Dot(dm.gC), den = dm.gC.Dot(dm.gC), sv = den > 0.0 ? std::max(num / den, 0.0) : 0.0, feS = Tm * sv;
+      if (stretchLaw.alpha > 0.0 && feS > 0.0)
+      {
+         const double dD = d1.D - q.o0.D;
+         double gD[MAXNX] = {}, g1D[MAXNX] = {}, Wi[MAXNX] = {}, dn1 = 0.0, gdd = 0.0;
+         const V3 gDm = dm.gR - dm.gC, gD1 = d1.gR - d1.gC;
+         for (int a = 0; a < 3; a++)
+         {
+            gD[b3 + a] = Cmp(gDm, a);
+            g1D[b3 + a] = Cmp(gD1, a);
+            Wi[b3 + a] = 1.0;
+         }
+         gD[ip] = -dm.cenP;
+         g1D[ip] = -d1.cenP;
+         Wi[ip] = kArm * kArm;
+         for (int v = 0; v < nv; v++)
+         {
+            dn1 += Wi[v] * dv[v] * dv[v];
+            gdd += gD[v] * dv[v];
+         }
+         const double rsD = dn1 > 1e-24 ? (dD - gdd) / dn1 : 0.0;
+         const double cD = stretchLaw.DampC(dm.Deff, feS), fr = cD * dD / h, fS = std::max(fr, -feS);
+         double gDd[MAXNX];
+         for (int v = 0; v < nv; v++)
+            gDd[v] = gD[v] + Wi[v] * dv[v] * rsD;
+         F[i] = F[i] - V3(gDd[b3], gDd[b3 + 1], gDd[b3 + 2]) * fS;
+         tauCord -= gDd[ip] * fS;
+         q.lossS = fS * dD;
+         if (J)
+         {
+            // D = Rs - cen: its second slopes at mid (ball i and phi), and cen's rows of ball i
+            double HD[MAXNX][MAXNX] = {}, HC3[3][MAXNX] = {};
+            for (int a = 0; a < 3; a++)
+            {
+               for (int c = 0; c < 3; c++)
+               {
+                  HD[b3 + a][b3 + c] = -dm.Cxx[a][c] + dm.Rzz * uv[a] * uv[c];
+                  HC3[a][b3 + c] = dm.Cxx[a][c];
+               }
+               HD[b3 + a][ip] = HD[ip][b3 + a] = -dm.Cxp[a];
+               HC3[a][ip] = dm.Cxp[a];
+            }
+            HD[ip][ip] = -dm.cpp;
+            const bool held = fr < -feS;
+            double dfS[MAXNX], drsD[MAXNX];
+            for (int v = 0; v < nv; v++)
+            {
+               double dnum = 0.0, dden = 0.0, hd = 0.0;
+               for (int a = 0; a < 3; a++)
+               {
+                  dnum += -0.5 * (Pm.H[b3 + a][v] * gCa[a] + HC3[a][v] * Gca[a]);
+                  dden += HC3[a][v] * gCa[a];
+               }
+               const double dsv = num / den > 0.0 ? (dnum * den - num * dden) / (den * den) : 0.0, dfeS = sv * dTm[v] + Tm * dsv;
+               dfS[v] = held ? -dfeS : 1.5 * stretchLaw.alpha * dD / h * dfeS + cD / h * g1D[v];
+               for (int c = 0; c < nv; c++)
+                  hd += HD[v][c] * dv[c];
+               drsD[v] = dn1 > 1e-24 ? (g1D[v] - gD[v] - 0.5 * hd - 2.0 * rsD * Wi[v] * dv[v]) / dn1 : 0.0;
+            }
+            for (int r = 0; r < nv; r++)
+            {
+               const int ur = Col(LofV(r));
+               if (ur < 0)
+                  continue;
+               for (int c = 0; c < nv; c++)
+               {
+                  const int uc = Col(LofV(c));
+                  if (uc < 0)
+                     continue;
+                  const double dg = 0.5 * HD[r][c] + (r == c ? Wi[r] * rsD : 0.0) + Wi[r] * dv[r] * drsD[c];
+                  J[ur][uc] += h * (dg * fS + gDd[r] * dfS[c]);
+               }
+            }
+         }
+      }
+      // the grip: limit mu Tm |G| (decision 5), axes t and n x t (decision 3)
+      if (gripInStep)
+         q.f = grip ? mu * Tm * Gn : 0.0;
+      q.xiT1 = q.xiB1 = 0.0;
+      q.lossTw = 0.0;
+      if (q.f > 0.0 && (q.om.in || q.o1.in))   // on the band: its circle in the path at mid or end
+      {
+         const V3 &tt = sp.t;
+         const double Rc = bb.R + rc;
+         const V3 s0 = q.o0.n + q.o1.n;
+         const double nlen = s0.Length();
+         const V3 nm = nlen > 1e-9 ? s0 * (1.0 / nlen) : q.o1.n;
+         // n1 = (-Rs e - dz up) / Rc at the end: its slopes in the ball's x, y, z (k 0-2) and the plate's angle (k 3) (check.py nvec; e moves only behind an end)
+         V3 dnm[4], dbm[4], dRn[4];
+         double dupB[4];
+         for (int k = 0; k < 4; k++)
+         {
+            V3 dn1v;
+            if (d1.Rs > 0.0)
+               dn1v = k < 3 ? (d1.e * -Cmp(d1.gR, k) - V3(d1.dE[0][k], d1.dE[1][k], d1.dE[2][k]) * d1.Rs - sp.up * Cmp(sp.up, k)) * (1.0 / Rc)
+                            : V3(d1.dEp[0], d1.dEp[1], d1.dEp[2]) * (-d1.Rs / Rc);
+            dnm[k] = nlen > 1e-9 ? (dn1v - nm * nm.Dot(dn1v)) * (1.0 / nlen) : dn1v;
+            dbm[k] = dnm[k].Cross(tt);
+            dupB[k] = sp.up.Dot(dbm[k]);
+            dRn[k] = dnm[k] * bb.R;
+         }
+         const V3 bm = nm.Cross(tt);
+         const double upB = sp.up.Dot(bm);
+         const V3 Rn = nm * bb.R;
+         const V3 dth = (bb.w + dw * 0.5) * h, cr = dth.Cross(Rn);
+         const double spT = cr.Dot(tt), spB = cr.Dot(bm);
+         const double St = dc.Dot(tt) + spT, Sb = dc.Dot(sp.up) * upB + spB;
+         double fT = 0.0, fB = 0.0;
+         Chord(q.kT, q.f, q.xiT, St, fT, q.xiT1, q.pT0, q.pT1);
+         Chord(q.kB, q.f, q.xiB, Sb, fB, q.xiB1, q.pB0, q.pB1);
+         // the forces' slopes: fT = cTS dSt + cTf df (and B)
+         double cTS = ChordDS(q.kT, q.f, q.xiT, St, fT), cBS = ChordDS(q.kB, q.f, q.xiB, Sb, fB);
+         double cTf = gripInStep ? ChordDf(q.kT, q.f, q.xiT, St) : 0.0, cBf = gripInStep ? ChordDf(q.kB, q.f, q.xiB, Sb) : 0.0;
+         if (twistLoss)
+         {
+            const double mt = 1.0 / (1.0 / bb.m + bb.R * bb.R / bb.I());
+            const auto Damp = [&](const double k, const double xi1, const double S, double &fc, double &cS, double &cf) {
+               if (k <= 0.0 || std::fabs(xi1) * k > q.f)
+                  return;
+               const double cc = tanD * std::sqrt(k * mt), tr = fc + cc * S / h;
+               const double fD = std::min(std::max(tr, -q.f), q.f) - fc;
+               if (tr > q.f || tr < -q.f)   // (held at the limit: it moves with it)
+               {
+                  cS = 0.0;
+                  cf = tr > q.f ? 1.0 : -1.0;
+               }
+               else
+                  cS += cc / h;
+               fc += fD;
+               q.lossTw += fD * S;
+            };
+            Damp(q.kB, q.xiB1, Sb, fB, cBS, cBf);
+            if (patchShear)
+               Damp(q.kT, q.xiT1, St, fT, cTS, cTf);
+         }
+         const V3 Fs = (tt * fT + bm * fB) * -1.0;
+         F[i] = F[i] - tt * fT - sp.up * (upB * fB);
+         M[i] = M[i] + Rn.Cross(Fs);
+         if (J)
+         {
+            double df[MAXNX] = {};
+            if (gripInStep && Gn > 0.0)
+               for (int v = 0; v < nv; v++)
+               {
+                  double hg = 0.0;
+                  for (int a = 0; a < 3; a++)
+                     hg += Pm.H[b3 + a][v] * Gca[a];
+                  df[v] = mu * (Gn * dTm[v] + Tm * 0.5 * hg / Gn);
+               }
+            const V3 tw = Rn.Cross(tt) * (0.5 * h), bw = Rn.Cross(bm) * (0.5 * h);
+            double nT[4], nB[4];   // St's and Sb's slopes through n
+            for (int k = 0; k < 4; k++)
+            {
+               nT[k] = dth.Cross(dRn[k]).Dot(tt);
+               nB[k] = dc.Dot(sp.up) * dupB[k] + dth.Cross(dRn[k]).Dot(bm) + cr.Dot(dbm[k]);
+            }
+            const double dSt[6] = { tt.x + nT[0], tt.y + nT[1], tt.z + nT[2], tw.x, tw.y, tw.z };
+            const double dSb[6] = { sp.up.x * upB + nB[0], sp.up.y * upB + nB[1], sp.up.z * upB + nB[2], bw.x, bw.y, bw.z };
+            double dT[6 * bandpd::MAXBALL + 1] = {}, dB[6 * bandpd::MAXBALL + 1] = {};
+            for (int a = 0; a < 6; a++)
+            {
+               dT[6 * i + a] += cTS * dSt[a];
+               dB[6 * i + a] += cBS * dSb[a];
+            }
+            dT[6 * nb] += cTS * nT[3];
+            dB[6 * nb] += cBS * nB[3];
+            for (int v = 0; v < nv; v++)
+            {
+               dT[LofV(v)] += cTf * df[v];
+               dB[LofV(v)] += cBf * df[v];
+            }
+            for (int l = 0; l < nl; l++)
+            {
+               const int uc = Col(l), kn = l >= 6 * i && l < 6 * i + 3 ? l - 6 * i : l == 6 * nb ? 3 : -1;   // kn: n moves with this unknown
+               if (uc < 0 || (dT[l] == 0.0 && dB[l] == 0.0 && kn < 0))
+                  continue;
+               V3 dF = (tt * dT[l] + sp.up * (upB * dB[l])) * -1.0, dFs = (tt * dT[l] + bm * dB[l]) * -1.0;
+               if (kn >= 0)
+               {
+                  dF = dF - sp.up * (fB * dupB[kn]);
+                  dFs = dFs - dbm[kn] * fB;
+               }
+               V3 dM = Rn.Cross(dFs);
+               if (kn >= 0)
+                  dM = dM + dRn[kn].Cross(Fs);
+               J[6 * i + 0][uc] += -h * dF.x;
+               J[6 * i + 1][uc] += -h * dF.y;
+               J[6 * i + 2][uc] += -h * dF.z;
+               J[6 * i + 3][uc] += -h * dM.x;
+               J[6 * i + 4][uc] += -h * dM.y;
+               J[6 * i + 5][uc] += -h * dM.z;
+            }
+         }
+      }
+      else
+      {
+         q.pT0 = q.pT1 = q.pB0 = q.pB1 = 0.0;
+      }
+   }
+   return true;
+}
 }
