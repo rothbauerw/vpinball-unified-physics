@@ -13,10 +13,9 @@ G4. Contact system runs once per 1 ms cycle, not per stock sub-interval.
 
 ## Now
 Core (1.55): EngineDesign 8 approved; pieces 1 (law) and 2 (surfaces) committed ceb4bd2a0; hit/step patches there off until decided.
-Core next: ring out of hold. Later: rest friction at 1 ms (F4). Now: Keep 2.8 contact table accepted, brief it; K0/K0b/K5a in wt-bench uncommitted; K5b dropped.
+Core next: ring out of hold. Later: rest friction at 1 ms (F4). Now: Keep 2.8 contact table building in wt-bench-2 (runs/2026-12-06-contact-table); K0/K0b/K5a in wt-bench uncommitted.
 Touch prediction (1.52): design 3.8 + ball touches on the go-back pushed (6988fb3e1; a9ee0bd50 comment pushed with bca6c9925); Gorgar load clean. Worst Gorgar cycle = BottomJet ring kick on its contact clock, on and off (1.40, parked by the user).
 Bands (3.5): Part D committed 999443c55 (band_path 1): stress, snapshot done; cost 168 -> ~24 us mean / 120 p99 per band-cycle vs committed 12 / 87; cost paused 12-06 (user). Next: user plays Gorgar; target stays no more than committed.
-Open (lead 14): BodyAxis held energy vs step (stops lead).
 Jet skirt (1.40): massless skirt, JetBumperDesign 2.2R, in wt-bench-3 (not merged): wiring in, 3d2b-4 checks, then bench. Log runs/2026-12-04-lead-bumper.
 Step halvings (1.42, 1.50): averaged push (push_average, bca6c9925) cleared stress v2 76690 and 249784 (tested on 2df841ee4, not on 6988fb3e1). Snapshot test and cost not run. Rest: 1.50 below. runs/2026-11-23-lead19/log.md.
 Drop targets: branch drop-axis (wt-drop-axis, not merged). PAUSED (user 11-22): hits 15-30x over 30 us. To be rewritten on the shared path to ModelStandards; drop-axis code not reused (user 11-22). DropTargetDesign 6 STATUS.
@@ -26,16 +25,17 @@ N12. Physical kicker hole sizes (user 2026-11-17, 'extend at some point'): today
 N10. Performance tests: not built; review TestMatrixDesign with the user when building them. Includes the stress table driver clock after start-up and the 144 Hz frame budget. Any safety-net trip (e.g. the cord's hold and let-go) fails the run.
 
 ## 1. Contact system (tasks)
-59. Snapshot self-test on Gorgar MB: 6 of 467 steps differ when retaken (contacts 6, balls 1, memory 1), same before to-do 38 (runs/2026-12-06-noreplay). Find the state the snapshot misses.
+59. Snapshot self-test on Gorgar MB: 6 of 467 steps differ when retaken (runs/2026-12-06-noreplay; earlier 30 of 8001, was 8.12). Find the state it misses. Lead: a retake dropped JewelRamp from a ball's list (aircore-ff/snap_trace).
 39. Stress v2 cost over rule 5: worst 7-cycle window 6.95-7.69 ms focused (limit 3 ms), worst cycle 2.4-2.6 ms (runs/2026-11-22-ringcap/cost). Cause not traced.
 10. Sleep (default off): a ball on a flipper never sleeps (bats have no rest check). Whether sleep becomes default: user.
 13. Moving script/animated primitives: details from the user.
 27. Shared stop piece (runs/2026-11-22-stops/design.md): (a) done d408b70ac; (b) on branch stops-wip (ad9578d64), not merged: fix the released-row search first (s4_results 5-6). Then the skirt (1.40), then (c) = 1.52 (user 11-22).
+60. BodyAxis stops (gates, spinners, disc): bounce or stay uses a force from the last step's speed change over its length (bodypart.h:387), so it depends on step size; gap stops fixed 11-22. Paper only. With 27.
 32. Env switches that change behaviour (rule: diagnostics only): VPX_PREVENT, VPX_VISCOELASTIC. Remove each or make it an ini key.
 31. After G1: check every converted part (flipper, gates, spinners, bumper, disc, rubbers, cord) against the ModelStandards definition of done (top of the file).
 30. part_guess_accel (default off): design evaluation for all moving parts, then a test plan if kept. After the shared-engine items, unless one of them needs it.
-40. Jet bumpers PARKED (user 11-23). Skirt seat round 4 on branch stops-wip (0ee3cd69d). Struck cycles: ring kick ~45 % of steps, seat ~20 % (runs/2026-11-23-struck-skirt). Halving at the lip seat's cone point, skirt rocking at rest (stress gb4, Bumper2, t 20120).
-42. Step halvings: stress v2 0 to 260 s and Gorgar 0 with push_average (bca6c9925). Recheck the 11-15 repro: slow ball rocking on a slope below the flippers, 1,269 halvings (runs/2026-11-15-finder-P6b3/drive_burst.txt).
+40. Jet bumpers. Skirt seat round 4 on branch stops-wip (0ee3cd69d). Struck cycles: ring kick ~45 % of steps, seat ~20 % (runs/2026-11-23-struck-skirt). Halving at the lip seat's cone point, skirt rocking at rest (stress gb4, Bumper2, t 20120).
+42. Step halvings: recheck the 11-15 repro: slow ball rocking on a slope below the flippers, 1,269 halvings (runs/2026-11-15-finder-P6b3/drive_burst.txt).
 43. After the finder work (1.34): tables/turn table/turn table test 4 (user's worst-case table) runs slower on today's build than on the 11-09 build (user's play). Measure both on one machine and find the cause.
 48. Joint zero floor (built f1397fb66): paper check that a joint of 3+ wires never adds energy at the raise between cycles; shared-line negative terms get no floor.
 41. Magnet pull in the energy reach is taken at the ball's place, not the largest over its travel: a true bound needs current, saturation, in-winding and per-type terms. Re-looks while a magnet is on (stress C1).
@@ -91,12 +91,10 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 9. 750 bench: 4 energy lines (Hgo1_2, Hgo1_29 87.1 mJ; Hgo2_55 24.9; Hgo2_66 53.4) = ball 2.3-3.8 mm in Rubber4 at first sight; likely replay starting mid-hit (inferred). Confirm, then start earlier or declare (rule 10b).
 8. Build-compare script compiles /fp:precise by default, so a reported difference is logic, not rounding (ModelStandards trap: a byte difference is not a logic difference).
 10. A state carries between replays in one chunk: Hgo5_77 differs only after earlier balls change, identical when run alone; find what carries over (runs/2026-11-10-old-loop/results_piece1.txt).
-12. Snapshot self-test fails on Gorgar: 30 of 8001 steps differ (19 with free_flight), "contacts (3 engaged balls)", before free flight too. Find what the snapshot misses. Lead: a retake dropped JewelRamp from a ball's list (aircore-ff/snap_trace).
 11. Accuracy bench for moving parts: real hits on flipper bats, jet bumpers, gates, spinners, wire switches and sling plates, judged by impulse against the 1 us reference as the static bench is (today's 750 hits are static surfaces only).
 13. 750 replays: ~390 halvings (408 on 11-19, 389 at 6244dbce1), mostly wire switches sw33 / sw32 with a ball; 0 in full Gorgar play on the same hits: find what the replay start misses.
 
 ## 9. Still stock (ask before converting)
-1. Drop targets (stand-up targets converted: StandupTargetDesign).
 6. Playfield material values unverified: compare with the user's video of a ball rolling on a playfield.
 7. Playfield bounce too high (user 2026-11-19): a falling ball rebounds at 0.77-0.98 of its fall speed at 0.28-0.56 m/s (Gorgar, runs/2026-11-19-laptop-lead/gate run_F1, t 3559-3871). No measured value in PartData; find where the restitution comes from.
 
