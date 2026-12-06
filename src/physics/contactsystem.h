@@ -64,7 +64,7 @@ namespace ContactSystem
    void SleepCycleStart();                                  // once per physics cycle, before the magnets and the balls' velocities: the wakes known at the cycle's start
    void SleepWake(const HitBall *ball, const char *cause);  // wake the group this ball sleeps in (no-op for a ball awake)
 
-   // The state of everything an overlap replay would have to put back (docs/unified-physics/archive/UnifiedContactDesign.txt section 11, point 2), taken at the start of a cycle, before Step: every ball's position,
+   // The snapshot self-test's state of a cycle's start (taken only when SnapshotTestOn; docs/unified-physics/archive/UnifiedContactDesign.txt section 11, point 2), before Step: every ball's position,
    // velocity and spin, the engaged balls' contacts (shear springs, touching flags, counters), the ball pairs, the saved state of every moving part, the size of the event queue. No allocation after the
    // first few calls. RestoreStart puts it all back and discards the events queued since. LastSaveUs: what SaveStart cost, for the cost log.
    void SaveStart();
@@ -75,12 +75,10 @@ namespace ContactSystem
    bool SnapshotTestOn();
    void SnapshotTest(double hS);   // hS: the cycle in seconds, as Step
 
-   // The overlap check and the replay of the cycle (UnifiedContactDesign.txt section 11, point 2): after UpdateDisplacements, before Dispatch. A free ball found inside a moving part is engaged at
-   // the time its gap was zero, with the part where it really was, and the cycle is stepped again from there. VPX_OVERLAP_REPLAY=0 switches it off (test). TakeReplayStats: the replays and their cost
-   // since the last call, for the cost log. hittime: the cycle in the engine's time units, only for the free balls' straight flight (velocity x stock time); hS: the same cycle
-   // in seconds, for the replay's steps and the parts' advance.
-   void CheckOverlaps(float hittime, double hS);
-   void TakeReplayStats(unsigned &count, unsigned &us);
+   // The overlap check (UnifiedContactDesign.txt section 11, point 2): after UpdateDisplacements, before Dispatch. A free ball found inside a moving part is a fault: a warning, nothing changed
+   // (to-do 38). TakeOverlapCount: the overlaps found since the last call, for the cost log. hittime: the cycle in the engine's time units, only to skip an empty one.
+   void CheckOverlaps(float hittime);
+   unsigned TakeOverlapCount();
 
    // Fires the events queued by Step and by the parts, in the order they happened. Called by the engine after the free balls have moved (UpdateDisplacements), the order of stock VPX: displacements,
    // then collisions and script events (docs/unified-physics/archive/UnifiedContactDesign.txt section 11, point 2). Nothing has reached a script when a late engagement has to rewind the interval.

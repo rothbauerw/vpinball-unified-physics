@@ -109,10 +109,9 @@ The wipe stays, narrowed: BeginUse's wipe of every buffer (GS:1645) is the guard
 cycle's first step by the PartRecords lifetimes that already exist (state / step / attempt / use, PR:168). What is no longer wiped is anything the group is built from.
 Its cost share is not known (the 34 us is not split, cycle.md 4: K-C1).
 
-2.6 Snapshot (trap 114: state kept between cycles outside the ball is outside its snapshot). SaveStart (CS:5318) copies every ball's contact list each cycle. Under P1
-the live state is in the kept groups: SaveStart copies each kept group's item states (a small record per item) instead of the balls' lists; RestoreStart (overlap replay,
-CS:5739 path) restores them and marks every group "rebuild from the restored state" (the replay is rare: 0 in today's runs, cycle.md 6). The snapshot self-test
-(VPX_SNAPSHOT_TEST, ModelStandards 5b) must cover kept groups, regions and the per-cycle far marks of 4.2 (K-C6). If to-do 38 deletes the replay, SaveStart goes with it.
+2.6 Snapshot. AGREED with the user 2026-12-06: the overlap replay is deleted (to-do 38: 0 replays in ~2.6M logged cycles; runs/2026-12-06-noreplay), so no
+snapshot is taken in play. SaveStart stays only for the snapshot self-test (VPX_SNAPSHOT_TEST, ModelStandards 5b), which must cover kept groups (2.5), contact state
+(2.4) and regions (2.2) when they exist (trap 114: state kept outside what the snapshot copies).
 
 2.7 Nets that stay (a miss is a fault; none of them is the guarantee, the bound is): the per-read inside check and re-look (2.2), the part-left-out warning (CS:1478-1486)
 and the PartsInSolve miss count (CS:1488-1499), FarStillFar for items far by the step bound (GS:5456), the energy check per cycle (EnergyCheckStart / End). Each reports

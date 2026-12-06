@@ -26,12 +26,12 @@ N12. Physical kicker hole sizes (user 2026-11-17, 'extend at some point'): today
 N10. Performance tests: not built; review TestMatrixDesign with the user when building them. Includes the stress table driver clock after start-up and the 144 Hz frame budget. Any safety-net trip (e.g. the cord's hold and let-go) fails the run.
 
 ## 1. Contact system (tasks)
-38. Overlap replay (CheckOverlaps, PhysicsEngine.cpp:1099): count how often it trips on stress v2 and Gorgar; never: delete it; else judge a replayed hit against the same hit without.
+59. Snapshot self-test on Gorgar MB: 6 of 467 steps differ when retaken (contacts 6, balls 1, memory 1), same before to-do 38 (runs/2026-12-06-noreplay). Find the state the snapshot misses.
 39. Stress v2 cost over rule 5: worst 7-cycle window 6.95-7.69 ms focused (limit 3 ms), worst cycle 2.4-2.6 ms (runs/2026-11-22-ringcap/cost). Cause not traced.
 10. Sleep (default off): a ball on a flipper never sleeps (bats have no rest check). Whether sleep becomes default: user.
 13. Moving script/animated primitives: details from the user.
 27. Shared stop piece (runs/2026-11-22-stops/design.md): (a) done d408b70ac; (b) on branch stops-wip (ad9578d64), not merged: fix the released-row search first (s4_results 5-6). Then the skirt (1.40), then (c) = 1.52 (user 11-22).
-32. Env switches that change behaviour (rule: diagnostics only): VPX_PREVENT, VPX_VISCOELASTIC, VPX_OVERLAP_REPLAY. Remove each or make it an ini key.
+32. Env switches that change behaviour (rule: diagnostics only): VPX_PREVENT, VPX_VISCOELASTIC. Remove each or make it an ini key.
 31. After G1: check every converted part (flipper, gates, spinners, bumper, disc, rubbers, cord) against the ModelStandards definition of done (top of the file).
 30. part_guess_accel (default off): design evaluation for all moving parts, then a test plan if kept. After the shared-engine items, unless one of them needs it.
 40. Jet bumpers PARKED (user 11-23). Skirt seat round 4 on branch stops-wip (0ee3cd69d). Struck cycles: ring kick ~45 % of steps, seat ~20 % (runs/2026-11-23-struck-skirt). Halving at the lip seat's cone point, skirt rocking at rest (stress gb4, Bumper2, t 20120).

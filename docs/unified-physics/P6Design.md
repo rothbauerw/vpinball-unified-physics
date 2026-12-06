@@ -203,8 +203,8 @@ the step rule can close, today's StepPieces CSH:1886; end and mid reads: depth a
    the playfield included, so it cannot push into one to leave another; one zero per object (BigRamp1: found 0.45 mm in the floor, sank 0.40 mm into the wall with
    no force; p6check 9) - no zero exists, the wall pushes at once.
    Two balls found overlapping (both created by script, a trough): both balls move, split by mass, in the same solve (I; today a pair takes a zero, SetPairItem
-   GS:2740). The overlap replay (CheckOverlaps CS:5739: a free ball found inside a moving part replays the cycle with it engaged) is not touched; to-do 38 decides
-   whether it stays. Push-out acts only where no clean past exists. A ball that cannot be pushed out (squeezed between two things closer than its diameter, which only a non-physics move can cause): OPEN Q3.
+   GS:2740). The overlap replay is deleted (to-do 38, user 2026-12-06: never fired); CheckOverlaps only warns
+   (a free ball inside a moving part is a fault whose cause is fixed). Push-out acts only where no clean past exists. A ball that cannot be pushed out (squeezed between two things closer than its diameter, which only a non-physics move can cause): OPEN Q3.
 
 ## 4. How the energy-exact step uses it; friction, rolling, twist; what is unchanged
 

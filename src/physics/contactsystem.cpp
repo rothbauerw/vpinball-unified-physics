@@ -258,11 +258,11 @@ using namespace RubberContact;
 // bookkeeping for the log and the release. HitBall::m_contact points at the ball's entry.
 static std::list<BallContact> g_engaged;
 // one entry per ball counters (diagnostics only, deterministic; running totals logged every 10 s of table time and at the table's end, ReleaseHost): the nets that should never fire (stock: a stock collider found a ball
-// on a converted surface; noPast: a ball seated by minimum translation; overlap: the overlap replay's scan found a ball; snap: a snapshot restore with a changed entry list),
+// on a converted surface; snap: a snapshot restore with a changed entry list),
 // items joined / left between cycles, and the tightness: per kind, the ball-surface pairs kept in a ball's solve at a cycle's end and those that touched in that cycle
 struct QueryEngageCounts
 {
-   uint64_t made = 0, cleared = 0, noPast = 0, overlap = 0, snap = 0, joined = 0, left = 0, cycles = 0, firstSightZero = 0;   // firstSightZero: items new in the query found inside (zero = start depth)
+   uint64_t made = 0, cleared = 0, snap = 0, joined = 0, left = 0, cycles = 0, firstSightZero = 0;   // firstSightZero: items new in the query found inside (zero = start depth)
    std::map<std::string, std::pair<uint64_t, uint64_t>> kept;   // kind -> (kept, touched)
 };
 static QueryEngageCounts g_qe;
@@ -270,8 +270,7 @@ static std::map<std::string, std::pair<double, int>> g_partWorkMax;   // the ene
 static void QueryEngageLog(const char *const when)   // the one entry per ball counters' line (running totals; diagnostics only)
 {
    std::ostringstream o;
-   o << "Query engage (" << when << "): cycles " << g_qe.cycles << ", entries made " << g_qe.made << ", items cleared " << g_qe.cleared << "; nets: no past " << g_qe.noPast << ", overlap " << g_qe.overlap
-     << ", snapshot " << g_qe.snap << "; items joined " << g_qe.joined << ", left " << g_qe.left << ", found inside at first sight (zero = depth) " << g_qe.firstSightZero << "; tightness (kept in solve at cycle end / touched in the cycle):";
+   o << "Query engage (" << when << "): cycles " << g_qe.cycles << ", entries made " << g_qe.made << ", items cleared " << g_qe.cleared << "; nets: snapshot " << g_qe.snap << "; items joined " << g_qe.joined << ", left " << g_qe.left << ", found inside at first sight (zero = depth) " << g_qe.firstSightZero << "; tightness (kept in solve at cycle end / touched in the cycle):";
    for (const auto &k : g_qe.kept)
       o << " [" << k.first << " " << k.second.first << " / " << k.second.second << "]";
    PLOGI << o.str();
@@ -304,7 +303,7 @@ struct ContactSystemImpl
    static void Regather(BallContact &e, const Vertex3Ds &pos, float radiusU, int part = 0, double cullTravel = -1.0);   // the static mesh hosts come from the ball's query (shared finder), the others from a Verlet list
    // (the energy reach, part: 1 = the others only (before the grouping), 2 = the static mesh hosts only (from the query at the ball's energy travel, after it); 0 = both)
    // (cullTravel, part 1: the ball's travel bound this cycle, m (the part cull, CullPrepare): only the moving parts whose region it reaches are candidates; < 0 = every one)
-   static bool EngageImpl(ContactHost *host, HitBall *pb, const char *how);
+   static bool EngageImpl(HitBall *pb);   // a ball a band takes with no entry yet (EngageBand)
    static void EngageNear(double dt);   // dt: the cycle in seconds
    // one entry per ball: the ball's one entry, made when it has none (its first cycle, or the first collider to find it before that); no seat, no items: its query fills them
    static BallContact &EnsureOne(HitBall *const pb)
@@ -2046,7 +2045,7 @@ struct ContactSystemImpl
                   zeroAtHandIn = pr.overlap && pr.delta > 0.0;
                }
                double d = 0.0;
-               const double v = w.e->seatPending || zeroAtHandIn ? 0.0 : ContactHolds(it, w.bs, w.c, w.e->groupLoop, d);   // (found inside and not seated: it counts from zero)
+               const double v = zeroAtHandIn ? 0.0 : ContactHolds(it, w.bs, w.c, w.e->groupLoop, d);   // (found inside: it counts from zero)
                held += v;
                heldEnd += std::max(it.endHeld, 0.0);
                const double was = it.endHeld >= 0.0 ? it.endDepth : 0.0;
@@ -3703,8 +3702,6 @@ struct ContactSystemImpl
          if (ib >= g.nb)
             break;
          Body &w = cy.bodies[i];
-         if (ring && w.e != nullptr)
-            w.e->seatPending = false;   // (a surface it was found inside counted from zero)
          w.c = g.ball[ib].c;
          ContactSurfaceHost::FinderAddsBind(w.pb, nullptr);   // (the count kept for the cycle's rest; the group's slot is the next island's)
          w.v = g.ball[ib].v;
@@ -4264,8 +4261,7 @@ struct ContactSystemImpl
    static void SleepInStep(Cycle &cy)
    {
       SleepTable();
-      if (!s_append)
-         g_sleepCycleDt += cy.dt;
+      g_sleepCycleDt += cy.dt;
       for (size_t gi = 0; gi < g_sleep.size();)
          if (const char *const cause = SleepMoved(g_sleep[gi]))
             SleepWakeGroup(gi, cause);
@@ -4322,7 +4318,7 @@ struct ContactSystemImpl
    static void SleepConsider(Cycle &cy, const ContactSystem::Islands::Island &isl)
    {
       const ContactSettings &cs = *cy.cs;
-      if (!cs.sleep || s_append || g_sleepCycleDt < PHYSICS_STEPTIME_S * (1.0 - 1e-6))   // (the pieces of a replayed cycle: a ball still carries the rest of the cycle's gravity)
+      if (!cs.sleep || g_sleepCycleDt < PHYSICS_STEPTIME_S * (1.0 - 1e-6))   // (a step shorter than a whole cycle: a ball still carries the rest of the cycle's gravity)
          return;
       const double vs = cs.sleepSpeedMmS * 1e-3, hold = cs.sleepHoldMs * 1e-3;
       bool ok = true, bandKick = false, partBlock = false;
@@ -4457,18 +4453,15 @@ struct ContactSystemImpl
       g_sleep.push_back(std::move(g));
    }
 
-   static bool s_append;   // StepBalls: do not flush or clear the queued events: the steps of one replayed cycle chain
    static bool PreventOn()   // point 1 of the overlap standard; VPX_PREVENT=0 switches it off (test only)
    {
       static const bool on = []() { const char *const e = getenv("VPX_PREVENT"); return !(e != nullptr && atoi(e) == 0); }();
       return on;
    }
-   static void CheckOverlaps(float hittime, double hS);   // hittime: engine time units; hS: the same in seconds
-   static void SeatAtTouch(const std::vector<SurfaceContact> &items, const BallSI &bs, V3 &c, const V3 &v, double &delta0, double &rewound);
+   static void CheckOverlaps(float hittime);   // hittime: engine time units
    static void SeatKeepsOthers(const std::vector<SurfaceContact> &items, const ContactSurface *self, const BallSI &bs, const V3 &c0, V3 &c);
-   // The surfaces a ball at its position may touch, as an engagement takes them: host, the surface whose collider found the ball (taken without the checks below; null = none, the
-   // start-up pass), how: as EngageImpl. c: the ball's centre (m), for the finder's query.
-   static void GatherItems(ContactHost *host, const HitBall *pb, const BallSI &bs, const V3 &c, const char *how, std::vector<SurfaceContact> &items);
+   // The surfaces a ball at its position may touch, as an engagement (EngageImpl) or the start-up pass takes them; none of them touching yet. c: the ball's centre (m), for the finder's query.
+   static void GatherItems(const HitBall *pb, const BallSI &bs, const V3 &c, std::vector<SurfaceContact> &items);
    // A ball found inside with no earlier clean state: minimum translation along the normal of each overlapped surface to touching distance, up to 8 passes (UnifiedContactDesign 11, point 6).
    // Velocities unchanged, nothing stored. delta0: the deepest overlap at the first pass (m, kept if larger); passes: passes taken; left: the deepest overlap left (m); inside (may be null):
    // the surfaces it moved the ball out of. Returns the distance moved (m).
@@ -4487,15 +4480,13 @@ struct ContactSystemImpl
    }
 };
 ContactSystemImpl::Cycle *ContactSystemImpl::s_pendingCy = nullptr;
-bool ContactSystemImpl::s_append = false;
 
 void ContactProfCensus(const ContactSurface *s, bool empty, size_t cand);
 
 // dt: the time to step, seconds
 void ContactSystemImpl::StepBalls(const double dt)
 {
-   if (!s_append)
-      DispatchPending();   // (the engine dispatches after every step; this keeps a step that was not followed by one from losing its events)
+   DispatchPending();   // (the engine dispatches after every step; this keeps a step that was not followed by one from losing its events)
    g_last = ContactSystem::CycleStats();
    if (g_engaged.empty() && g_pplayer->m_vball.empty())   // (every ball is stepped here, held or free)
       return;
@@ -4505,12 +4496,9 @@ void ContactSystemImpl::StepBalls(const double dt)
    cy.dt = dt;
    cy.cs = &ContactSettings::Get();
    cy.bodies.clear();
-   if (!s_append)   // (the steps of a replayed cycle add to the queue)
-   {
-      cy.releases.clear();
-      cy.hitEvents.clear();
-      cy.partHits.clear();
-   }
+   cy.releases.clear();
+   cy.hitEvents.clear();
+   cy.partHits.clear();
    cy.hitFloor = std::min(0.5f, g_pplayer->m_physics->HitSpeedMin());
    for (BallPairState &p : g_ballPairs)
       p.used = false;
@@ -4612,37 +4600,6 @@ void ContactSystemImpl::EngageNear(const double dt)
 }
 
 // ---- Engagement: which balls the contact system holds ----------------------------------------------------------------------------------------------------------------
-// Go back to the instant the ball first touched: along its own velocity, by depth / closing speed, at most one physics step; if it is not closing, to touching distance along the normal.
-void ContactSystemImpl::SeatAtTouch(const std::vector<SurfaceContact> &items, const BallSI &bs, V3 &c, const V3 &v, double &delta0, double &rewound)
-{
-   const ContactProf::Stage profStage(ContactProf::StSeatAtTouch);   // P3a profile: the calling stage of the checks here (diagnostics only)
-   constexpr double kMaxRewindS = PHYSICS_STEPTIME_S;
-   const V3 c0 = c;
-   for (int pass = 0; pass < 3; pass++)
-      for (const SurfaceContact &it : items)
-      {
-         const TubeProbe p0 = it.r->Probe(bs, it, c);
-         if (!p0.overlap || p0.delta <= 1e-6)
-            continue;
-         delta0 = std::max(delta0, p0.delta);
-         if (ContactTraceOn())
-            PLOGI << "ContactSeat " << it.r->Name() << " pass " << pass << " overlap_um " << p0.delta * 1e6 << " normal " << p0.normal.x << ' ' << p0.normal.y << ' ' << p0.normal.z << " ball " << c.x / U << ' ' << c.y / U << ' ' << c.z / U;
-         const double closing = -v.Dot(p0.normal);
-         if (closing > 0.01)
-         {
-            const double t = std::min(p0.delta / closing, kMaxRewindS);
-            c = c - v * t;
-            rewound = std::max(rewound, t);
-            const TubeProbe p1 = it.r->Probe(bs, it, c);
-            if (p1.overlap && p1.delta > 1e-6)
-               c = c + p1.normal * p1.delta;
-         }
-         else
-            c = c + p0.normal * p0.delta;
-         SeatKeepsOthers(items, it.r, bs, c0, c);
-      }
-}
-
 // A seat is a position move: it does no work, so it may store nothing (no stored energy without the work that stored it). It may not press the ball deeper into any other surface of its contact than
 // it was at c0: that depth is taken back along that surface's normal, and the next pass of the seat goes on along the surface.
 void ContactSystemImpl::SeatKeepsOthers(const std::vector<SurfaceContact> &items, const ContactSurface *const self, const BallSI &bs, const V3 &c0, V3 &c)
@@ -4681,43 +4638,39 @@ void ContactSystem::SeatKeepsOthers(const HitBall *const pb, const ContactSurfac
       ContactSystemImpl::SeatKeepsOthers(pb->m_contact->items, self, bs, c0, c);
 }
 
-void ContactSystemImpl::GatherItems(ContactHost *const host, const HitBall *const pb, const BallSI &bs, const V3 &c, const char *const how, std::vector<SurfaceContact> &items)
+void ContactSystemImpl::GatherItems(const HitBall *const pb, const BallSI &bs, const V3 &c, std::vector<SurfaceContact> &items)
 {
    using namespace RubberContact;
    const Vertex3Ds posStart = pb->m_d.m_pos;
    const float reach = pb->m_d.m_radius + 20.0f;   // VPX units: the ball radius plus what it can travel during a hit
-   // shared finder: the static mesh hosts other than the one that found the ball come from a query at the engagement, radius R + 20 U (the reach above, to a face
-   // instead of the host's box); kept in the registry's order
+   // shared finder: the static mesh hosts come from a query at the engagement, radius R + 20 U (the reach above, to a face instead of the host's box); kept in the registry's order
    thread_local std::vector<ContactHost *> hosts;
    hosts.clear();
    // the path test: the query's size is the one reach rule (ContactReachM; the acceleration unknown at engagement: 0, the inside check re-queries past it); 0 = 20 U as before
    ContactSurfaceHost::FinderQueryAt(pb, c, bs.R, ContactReachM(V3((double)pb->m_d.m_vel.x * VS, (double)pb->m_d.m_vel.y * VS, (double)pb->m_d.m_vel.z * VS).Length(), 0.0, PHYSICS_STEPTIME_S));
    ContactSurfaceHost::FinderHosts(pb, hosts);
    for (ContactHost *const o : ContactHost::Registry())
-      if (o->FinderObjIndex() < 0 || o == host)
+      if (o->FinderObjIndex() < 0)
          hosts.push_back(o);
    std::stable_sort(hosts.begin(), hosts.end(), [](const ContactHost *a, const ContactHost *b) { return a->m_regOrder < b->m_regOrder; });
-   hosts.erase(std::unique(hosts.begin(), hosts.end()), hosts.end());   // (the host found by both)
+   hosts.erase(std::unique(hosts.begin(), hosts.end()), hosts.end());
    for (ContactHost *const o : hosts)
    {
       const bool mesh = o->FinderObjIndex() >= 0;
-      if (o != host)
-      {
-         if (!o->m_enabled || !o->m_set.contact)
-            continue;
-         if (o->m_set.band)
-            continue;   // the band rubbers are the band model's: as a rigid surface contact they would stop the ball before the band could deflect (as Regather)
-         const FRect3D &bb = o->m_hitBBox;
-         if (!mesh && (posStart.x < bb.left - reach || posStart.x > bb.right + reach || posStart.y < bb.top - reach || posStart.y > bb.bottom + reach
-             || posStart.z < bb.zlow - reach || posStart.z > bb.zhigh + reach))
-            continue;
-      }
+      if (!o->m_enabled || !o->m_set.contact)
+         continue;
+      if (o->m_set.band)
+         continue;   // the band rubbers are the band model's: as a rigid surface contact they would stop the ball before the band could deflect (as Regather)
+      const FRect3D &bb = o->m_hitBBox;
+      if (!mesh && (posStart.x < bb.left - reach || posStart.x > bb.right + reach || posStart.y < bb.top - reach || posStart.y > bb.bottom + reach
+          || posStart.z < bb.zlow - reach || posStart.z > bb.zhigh + reach))
+         continue;
       SurfaceContact it;
       it.r = o;
       it.rp = o->m_set.ToParams();
       it.hLayer = o->LayerM();
       it.st.Reset();
-      it.touching = o == host && std::strcmp(how, "near") != 0;   // the stock collider that found the ball fires its own hit event; a surface found by proximity gets its event from the first touch
+      it.touching = false;   // a surface found by proximity gets its hit event from the first touch
       items.push_back(it);
    }
    ContactSurfaceHost::FinderBind(pb, items, false);   // the mesh items read the engagement query's faces (their Refresh below does nothing; the inside check re-queries as the seat moves the ball)
@@ -4757,13 +4710,13 @@ double ContactSystemImpl::SeatNoPast(std::vector<SurfaceContact> &items, const B
    return (c - c0).Length();
 }
 
-// A ball enters when a surface's stock collider finds it (the stock impulse is skipped) and leaves when it is clear of every surface and receding.
-bool ContactSystemImpl::EngageImpl(ContactHost *const host, HitBall *const pb, const char *how)
+// A ball a band takes with no entry of its own yet (EngageBand, the one caller): an entry with the surfaces near it, no seat. It leaves when it is clear of every surface and receding.
+bool ContactSystemImpl::EngageImpl(HitBall *const pb)
 {
    CPROF(EngageImpl);
    const ContactProf::Stage profStage(ContactProf::StEngageImpl);   // P3a profile: the calling stage of the checks here (diagnostics only)
    using namespace RubberContact;
-   if ((host != nullptr && !host->m_set.contact) || pb->m_bandOwner != nullptr || pb->m_contact != nullptr || KickerHold::Held(pb))
+   if (pb->m_bandOwner != nullptr || pb->m_contact != nullptr || KickerHold::Held(pb))
       return false;   // (a ball held in a kicker, parked or carried, belongs to the kicker: KickerDesign 1h)
    BallContact rb;
    rb.ball = pb;
@@ -4773,82 +4726,14 @@ bool ContactSystemImpl::EngageImpl(ContactHost *const host, HitBall *const pb, c
    OwnLoad(pb);   // (the owned state: its floats only for a ball with no state yet)
    V3 c = OwnC(pb);
    const V3 v = OwnV(pb);
-   GatherItems(host, pb, bs, c, how, rb.items);
-   // The ball starts the engagement touching or a little inside the rubber (the hit was found within a step). Go back to the instant it first touched: along its
-   // own velocity, by depth / closing speed, at most one physics step; if it is not closing (pushed in by something else), seat it at touching distance along the normal.
-   // Nothing is stored as compression.
-   // Found inside a part with no earlier clean state (docs/unified-physics/archive/UnifiedContactDesign.txt 11, point 6): CheckOverlaps found no clean start of the cycle, or the engagement by proximity finds the ball already inside a
-   // moving part (point 1 engages a ball that has a past before it touches, so a ball inside at that point was created or moved there)
-   bool noPast = std::strcmp(how, "no past") == 0 && !(host != nullptr && host->MovingPart() != nullptr && host->MovingPart()->GroupPart() != nullptr);   // (a part on the group step: its zero, below)
-   if (ContactSystem::s_unified)   // one entry per ball nets (0 expected): a ball the overlap replay found, a ball with no past
-      (std::strcmp(how, "no past") == 0 ? g_qe.noPast : g_qe.overlap)++;
-   if (!noPast && host != nullptr && std::strcmp(how, "near") == 0)
-      for (SurfaceContact &it : rb.items)
-         if (it.r->MovingPart() != nullptr && it.r->MovingPart()->GroupPart() == nullptr)
-         {
-            it.r->Refresh(it, bs.R, 0.03, c);
-            const TubeProbe p0 = it.r->Probe(bs, it, c);
-            if (p0.overlap && p0.delta > 1e-6)
-               noPast = true;
-         }
-   double noPastMoved = 0.0, noPastLeft = 0.0;
-   int noPastPasses = 0;
-   if (noPast && host != nullptr)
-   {
-      // Minimum translation (SeatNoPast). A ball that is squeezed and does not fit keeps the overlap that is left, and the force law carries it.
-      noPastMoved = SeatNoPast(rb.items, bs, c, rb.delta0, noPastPasses, noPastLeft, nullptr);
-   }
-   else if (host != nullptr)
-   {
-   for (SurfaceContact &it : rb.items)
-      it.r->Refresh(it, bs.R, 0.03, c);   // a surface: the faces within 30 mm of the ball
-   // Found inside a surface going to the group: zero replaces the seat, no position snap (GroupStepDesign 14.4, 14.5); not with a moving part in the set, which stays on the old loop
-   bool zeroNotSeat = false;
-   for (const SurfaceContact &it : rb.items)
-      if (it.r->GroupModel() || (it.r->MovingPart() != nullptr && it.r->MovingPart()->GroupPart() != nullptr))
-      {
-         const TubeProbe p0 = it.r->Probe(bs, it, c);
-         zeroNotSeat = zeroNotSeat || (p0.overlap && p0.delta > 1e-6);
-      }
-   if (std::any_of(rb.items.begin(), rb.items.end(), [](const SurfaceContact &it) { return it.r->MovingPart() != nullptr && it.r->MovingPart()->GroupPart() == nullptr; }))
-      zeroNotSeat = false;
-   if (ContactSystem::s_unified)   // one entry per ball: no rewind to the touch; a ball found inside counts from zero (the group step's zero rule)
-   {
-      zeroNotSeat = false;
-      for (const SurfaceContact &it : rb.items)
-      {
-         const TubeProbe p0 = it.r->Probe(bs, it, c);
-         zeroNotSeat = zeroNotSeat || (p0.overlap && p0.delta > 1e-6);
-      }
-   }
-   rb.seatPending = zeroNotSeat;
-   if (!zeroNotSeat && !ContactSystem::s_unified)
-      SeatAtTouch(rb.items, bs, c, v, rb.delta0, rb.rewound);
-   }
-   WriteBall(pb, c, v, OwnW(pb));   // (the seat: the engine's write)
+   GatherItems(pb, bs, c, rb.items);   // (no seat: the band holds the ball where it is)
+   WriteBall(pb, c, v, OwnW(pb));   // (the engine's write)
    rb.vin = v;
    rb.win = OwnW(pb);
    rb.posStart = posStart;
    if (ContactTraceOn())
-      PLOGI << "ContactEngage " << (host != nullptr ? host->m_name : std::string("band")) << " t=" << g_pplayer->m_time_msec << " how " << how << " speed " << v.Length() << " vn_in " << rb.vin.Length() << " pos " << posStart.x << ' ' << posStart.y << ' ' << posStart.z << " delta0_um " << rb.delta0 * 1e6
+      PLOGI << "ContactEngage band t=" << g_pplayer->m_time_msec << " how band speed " << v.Length() << " vn_in " << rb.vin.Length() << " pos " << posStart.x << ' ' << posStart.y << ' ' << posStart.z << " delta0_um " << rb.delta0 * 1e6
             << " rewind_us " << rb.rewound * 1e6 << [&]() { std::string s; for (const SurfaceContact &it : rb.items) if (ContactMovingPart *const mp = it.r->MovingPart()) s += " [" + it.r->Name() + " " + mp->StateNote() + "]"; return s; }() << " flip_clear " << g_pplayer->m_physics->FlipperClearance(pb->m_d, kFlipperHorizonVpt) << g_pplayer->m_physics->FlipperDebug(pb->m_d, kFlipperHorizonVpt) << " rubbers " << rb.items.size() << " pos " << pb->m_d.m_pos.x << ' ' << pb->m_d.m_pos.y << ' ' << pb->m_d.m_pos.z;
-   if (noPast)
-   {
-      static uint32_t lastMs = 0;
-      if (g_pplayer->m_time_msec - lastMs > 500)
-      {
-         lastMs = g_pplayer->m_time_msec;
-         PLOGW << "Ball with no past found inside " << (host != nullptr ? host->m_name : std::string("?")) << " (" << rb.delta0 * 1e6 << " um deep at first sight): seated by minimum translation, moved " << noPastMoved * 1e6 << " um in " << noPastPasses << " passes, " << noPastLeft * 1e6 << " um overlap left; ball at " << posStart.x << ' ' << posStart.y << ' ' << posStart.z;
-      }
-      static std::vector<std::string> shown;   // one notification per part per table start
-      const std::string nm = host != nullptr ? host->m_name : std::string();
-      if (g_pplayer->m_liveUI != nullptr && std::find(shown.begin(), shown.end(), nm) == shown.end())
-      {
-         shown.push_back(nm);
-         g_pplayer->m_liveUI->PushNotification("A ball was found inside " + nm + " with no earlier position (created or moved there by a script, or Collidable turned on): moved out by the shortest way (see vpinball.log)", 8000);
-      }
-   }
-   rb.host = host;
    g_engaged.push_back(rb);
    pb->m_contact = &g_engaged.back();
    return true;
@@ -4918,7 +4803,7 @@ bool ContactSystem::EngageBand(ContactSurfaceHost *const band, HitBall *const pb
       e = &ContactSystemImpl::EnsureOne(pb);   // one entry per ball: the ball's own entry (not yet made this cycle), the band joins it
    if (e == nullptr)
    {
-      if (!ContactSystemImpl::EngageImpl(nullptr, pb, "band"))
+      if (!ContactSystemImpl::EngageImpl(pb))
          return false;
       e = pb->m_contact;
    }
@@ -5290,7 +5175,7 @@ void ContactSystem::PushOutAtStart(HitBall *const ball, const std::string &name)
    const V3 c0((double)p.x * U, (double)p.y * U, (double)p.z * U);
    V3 c = c0;
    std::vector<SurfaceContact> items;
-   ContactSystemImpl::GatherItems(nullptr, ball, bs, c, "start", items);
+   ContactSystemImpl::GatherItems(ball, bs, c, items);
    double delta0 = 0.0, left = 0.0;
    int passes = 0;
    std::vector<const ContactSurface *> inside;
@@ -5315,20 +5200,14 @@ void ContactSystem::SleepWake(const HitBall *const ball, const char *const cause
    ContactSystemImpl::SleepWakeBall(ball, cause);
 }
 
-// A step of dt seconds: the engine's whole cycle (Step), or a piece of it in an overlap replay (CheckOverlaps)
-static void StepSeconds(const double dt)
-{
-   ContactSystemImpl::StepBalls(dt);
-   if (dt > 0.0)
-      g_placed.clear();
-}
-
 void ContactSystem::Step(const double cycleS)
 {
    g_cycleS = cycleS;
    GroupStep::Group::LhCycle()++;   // (local_hit build 4: a carried hit holds into the next cycle only)
    GroupStep::touchStats.lhPurged += GroupStep::Group::LhPurge();   // (build 5: carries never resumable dropped: a ball removed mid-hit)
-   StepSeconds(cycleS);
+   ContactSystemImpl::StepBalls(cycleS);
+   if (cycleS > 0.0)
+      g_placed.clear();
 }
 
 double ContactSystem::CycleS()
@@ -5343,9 +5222,9 @@ const ContactSystem::CycleStats &ContactSystem::LastCycle()
 
 
 // ---- The snapshot of the start of a cycle (docs/unified-physics/archive/UnifiedContactDesign.txt section 11, point 2) ---------------------------------------------------------------------------------
-// Everything a replay of the step would have to put back: every ball's position, velocity and spin, the engaged balls' contacts (the whole entry, copy-assigned in place so the list and the
+// Taken only for the snapshot self-test (VPX_SNAPSHOT_TEST, ModelStandards 5b; the overlap replay that also used it was deleted, to-do 38). Everything a step taken again has to put back: every ball's position, velocity and spin, the engaged balls' contacts (the whole entry, copy-assigned in place so the list and the
 // pointers to its entries stay as they are; the vectors inside keep their capacity), the ball pairs, the saved state of every moving part, the size of the event queue. The engaged list and the pair
-// list only change in ApplyReleases, after the overlap check, so a snapshot of their contents is enough. Bats and bands are not saved yet: islands with them are not replayed.
+// list only change in ApplyReleases, after the step, so a snapshot of their contents is enough. Bats and bands are not saved yet: the self-test skips steps with them.
 namespace
 {
    struct PartSnap
@@ -5373,7 +5252,7 @@ namespace
       std::vector<ContactSystemImpl::SleepGroup> sleep;   // pile sleep
       int sleepNextId = 1;                                 // (the next pile's number: a pile formed in the step taken again gets the same one)
       std::vector<const HitBall *> placed;                 // g_placed: the balls a script or the driver put since the last cycle (the step reads it; Step clears it after)
-      std::vector<GroupStep::LhCarry> lh;                  // local_hit build 4: the hits carried into this cycle (a replay resumes them again)
+      std::vector<GroupStep::LhCarry> lh;                  // local_hit build 4: the hits carried into this cycle (a step taken again resumes them again)
       std::vector<GroupStep::LhPairCarry> lhp;             // local_hit build 5: and the ball-ball hits
       double sleepCycleDt = 0.0;
       size_t deferred = 0;
@@ -5439,7 +5318,7 @@ static void RestoreSnap()
    StartSnap &s = g_snap;
    if (!s.valid)
       return;
-   ContactSystemImpl::g_sleep = s.sleep;   // pile sleep: every ball's, whatever the replay restores of the rest
+   ContactSystemImpl::g_sleep = s.sleep;   // pile sleep: every ball's, whatever the restore puts back of the rest
    ContactSystemImpl::g_sleepNextId = s.sleepNextId;
    g_placed = s.placed;
    GroupStep::Group::LhStore() = s.lh;
@@ -5485,6 +5364,13 @@ static void RestoreSnap()
    }
 }
 
+// The overlap check's counters (CheckOverlaps, below)
+namespace
+{
+   unsigned g_overlapCount = 0;   // overlaps found since the cost log last asked
+   uint64_t g_overlapTotal = 0;   // overlaps found in the play (the summary line at its end)
+}
+
 // The play ends: one entry per ball keeps a ball's entry for its life and the player frees its balls without Remove, so without this a later play in the same process steps freed balls
 // (runs/2026-11-16-crash: NaN, energy steps, a crash). Called once per play, at the end of PhysicsEngine's destructor: its hosts have gone (ReleaseHost has run for each), the player's balls are
 // still alive. Only bookkeeping goes; no ball's place, velocity or spin is touched.
@@ -5496,6 +5382,9 @@ void ContactSystem::EndTable()
          notInPlay++;
    PLOGI << "Contact system: play end: " << g_engaged.size() << " ball entries (" << notInPlay << " of balls not in play), " << g_ballPairs.size() << " ball pairs, "
          << ContactSystemImpl::g_sleep.size() << " sleep groups: cleared";
+   PLOGI << "Overlap check: play end: " << g_overlapTotal << " free balls found inside a moving part (0 expected; the first 200 are the 'Overlap t=' warnings)";
+   g_overlapTotal = 0;
+   g_overlapCount = 0;
    if (g_pplayer != nullptr)
       for (Ball *const b : g_pplayer->m_vball)   // a ball that outlives the play (an editor ball): no pointer into the stores, no sleep group
       {
@@ -5793,279 +5682,70 @@ void ContactSystem::SnapshotTest(const double hS)
 }
 
 
-// ---- The overlap check and the replay of the cycle (docs/unified-physics/archive/UnifiedContactDesign.txt section 11, point 2) ------------------------------------------------------------------------
-// Run after UpdateDisplacements, before the events are dispatched. A free ball found overlapping a moving part was born inside this cycle: it moved as a body with no contacts
-// while the part moved by its own motion. Find the time t* in the cycle at which the gap was zero with BOTH of them where they really were, put the snapshot of the start back, step the
-// system to t* (the engaged balls and the parts), engage the ball there with its true position and velocity, and step on to the end. The contact starts at zero depth with the real velocities.
-// Several balls: the earliest first contact first, the others are found again on the new end state (chained, at most the free balls and parts near + 1 times).
-namespace
+// ---- The overlap check (docs/unified-physics/archive/UnifiedContactDesign.txt section 11, point 2) ----------------------------------------------------------------------------------------------------
+// Run after UpdateDisplacements, before the events are dispatched. A free ball found inside a moving part at the end of the cycle was born inside this cycle: a fault (to-do 38: the replay that
+// rewound such a cycle never fired in ~2.6 million logged cycles and was deleted). Nothing is changed here: each overlap is a warning (engine time, ball, part, depth; the first 200 printed, all
+// counted) so its cause can be found and fixed; the count goes to the cost log and a summary line to the log at the table's end (EndTable; the counters are declared above it).
+unsigned ContactSystem::TakeOverlapCount()
 {
-   unsigned g_replayCount = 0, g_replayUs = 0;   // since the cost log last asked
+   const unsigned n = g_overlapCount;
+   g_overlapCount = 0;
+   return n;
 }
 
-void ContactSystem::TakeReplayStats(unsigned &count, unsigned &us)
+void ContactSystem::CheckOverlaps(const float hittime)
 {
-   count = g_replayCount;
-   us = g_replayUs;
-   g_replayCount = g_replayUs = 0;
+   ContactSystemImpl::CheckOverlaps(hittime);
 }
 
-void ContactSystem::CheckOverlaps(const float hittime, const double hS)
-{
-   ContactSystemImpl::CheckOverlaps(hittime, hS);
-}
-
-// hittime: the cycle in the engine's time units (only to skip an empty one); hS: the same cycle in seconds
-void ContactSystemImpl::CheckOverlaps(const float hittime, const double hS)
+// hittime: the cycle in the engine's time units (only to skip an empty one)
+void ContactSystemImpl::CheckOverlaps(const float hittime)
 {
    using namespace RubberContact;
-   static const bool on = []() { const char *const e = getenv("VPX_OVERLAP_REPLAY"); return !(e != nullptr && atoi(e) == 0); }();
-   if (!on || !g_snap.valid || hittime <= 0.f)
-      return;
-   std::vector<ContactHost *> parts;   // the part hosts that can be overlapped (collidable); `allParts` below for the advance
-   for (ContactHost *const o : Hosts())
-      if (o->m_enabled && o->MovingPart() != nullptr)
-         parts.push_back(o);
-   if (parts.empty())
+   if (hittime <= 0.f)
       return;
    const double tol = ContactSettings::Get().arrivalDepthUm * 1e-6;
-   auto isFree = [](const HitBall *pb) { return pb->m_contact == nullptr && pb->m_bandOwner == nullptr && !KickerHold::Held(pb); };
-   struct Cand
+   for (Ball *const b : g_pplayer->m_vball)
    {
-      HitBall *pb;
-      ContactHost *host;
-      double delta;   // the overlap at the end of the cycle, m
-   };
-   std::vector<HitBall *> noPast;   // balls found overlapping with no earlier clean state (point 6): seated by minimum translation and engaged once the parts have advanced
-   std::vector<std::pair<HitBall *, ContactHost *>> noPastHost;
-   auto scan = [&](std::vector<Cand> &out) {
-      out.clear();
-      for (Ball *const b : g_pplayer->m_vball)
-      {
-         HitBall *const pb = &b->m_hitBall;
-         if (!isFree(pb) || std::find(noPast.begin(), noPast.end(), pb) != noPast.end())
-            continue;
-         BallSI bs;
-         bs.R = (double)pb->m_d.m_radius * U;
-         const V3 c = ContactSystemImpl::OwnC(pb);
-         for (ContactHost *const o : parts)
-         {
-            ContactMovingPart *const mp = o->MovingPart();
-            // the part finder: only a part whose region where it is now is within the ball's radius (plus the tolerance) can overlap it
-            const bool skip = mp->RegionDist(c) > bs.R + tol;
-            GroupStep::PartFinderCount *const pc = GroupStep::partFinderProf ? &GroupStep::partFinderCount[typeid(*mp).name()] : nullptr;
-            if (pc != nullptr)
-            {
-               pc->ovCalls++;
-               pc->ovProbes += skip ? 0 : 1;
-               pc->ovSkips += skip ? 1 : 0;
-            }
-            if (skip && !GroupStep::FinderCheckEnv())
-               continue;
-            mp->SetBall(bs);
-            const TubeProbe pr = mp->Probe(c);
-            if (skip)   // check mode: a skipped part must not overlap
-            {
-               if (pr.overlap && pr.delta > tol && pc != nullptr)
-                  pc->ovMismatch++;
-               continue;
-            }
-            if (pr.overlap && pr.delta > tol)
-               out.push_back({ pb, o, pr.delta });
-         }
-      }
-   };
-   std::vector<Cand> cands;
-   scan(cands);
-   if (cands.empty())
-      return;
-   for (const BallContact &e : g_engaged)
-      if (e.band != nullptr)
-      {
-         static uint32_t lastMs = 0;
-         if (g_pplayer->m_time_msec - lastMs > 2000)
-         {
-            lastMs = g_pplayer->m_time_msec;
-            PLOGW << "Overlap with a moving part found, but an island holds a band, whose state is not saved yet: no replay (the engagement of the next cycle seats the ball)";
-         }
-         return;
-      }
-
-   const uint64_t tStart = usec();
-   struct Rp
-   {
-      HitBall *pb;
-      ContactHost *host;
-      double t;   // the share of the cycle at which the ball is engaged
-   };
-   std::vector<Rp> list;
-   // The system at share tEnd of the cycle: the snapshot put back, the engaged balls and the parts stepped to each engagement, the balls of `list` engaged there, then on to tEnd
-   auto simulate = [&](const double tEnd) {
-      for (const Rp &e : list)
-         if (e.pb->m_contact != nullptr)
-            Release(e.pb, "replay");   // engaged by an earlier simulation: the snapshot has no entry for it
-      RestoreSnap();   // every free ball is stepped again by StepSeconds below, so each starts from the snapshot
-      double t = 0.0;
-      bool first = true;
-      for (Rp &e : list)
-      {
-         if (e.t > tEnd)
-            break;
-         if (e.t > t)
-         {
-            s_append = !first;
-            StepSeconds((e.t - t) * hS);
-            s_append = false;
-            first = false;
-            t = e.t;
-         }
-         for (ContactHost *const o : Hosts())   // a part no engaged ball held has not moved yet: it is at the start of the cycle. It moves on to the engagement, as it would have alone (gapAt measures it so)
-            if (ContactMovingPart *const mp = o->MovingPart())
-            {
-               const double idle = hS * e.t - mp->steppedS;
-               if (idle > 1e-9)
-               {
-                  mp->AdvanceAlone(idle);
-                  mp->steppedS += idle;   // (PartAdvance advances it for the rest of the cycle only)
-               }
-            }
-         // (the step above has already flown the ball to the engagement)
-         EngageImpl(e.host, e.pb, "overlap");
-      }
-      if (tEnd > t)
-      {
-         s_append = !first;
-         StepSeconds((tEnd - t) * hS);
-         s_append = false;
-      }
-   };
-   // The gap between a free ball (where simulate(t) stepped it) and the nearest part, at share t, in the system simulate(t) left. A part that was stepped for less than t is advanced alone
-   // for the rest on a scratch copy of its state.
-   auto gapAt = [&](HitBall *pb, const double t) {
+      HitBall *const pb = &b->m_hitBall;
+      if (pb->m_contact != nullptr || pb->m_bandOwner != nullptr || KickerHold::Held(pb))
+         continue;   // only a free ball: an engaged one is the contact system's, a held one the kicker's
       BallSI bs;
       bs.R = (double)pb->m_d.m_radius * U;
       const V3 c = ContactSystemImpl::OwnC(pb);
-      double gmin = 1e9;
-      for (ContactHost *const o : parts)
+      for (ContactHost *const o : Hosts())
       {
          ContactMovingPart *const mp = o->MovingPart();
-         const double idle = hS * t - mp->steppedS;
-         ContactMovingPart::State tmp;
-         const bool adv = idle > 1e-9;
-         if (adv)
+         if (!o->m_enabled || mp == nullptr)
+            continue;   // only the part hosts that can be overlapped (collidable)
+         // the part finder: only a part whose region where it is now is within the ball's radius (plus the tolerance) can overlap it
+         const bool skip = mp->RegionDist(c) > bs.R + tol;
+         GroupStep::PartFinderCount *const pc = GroupStep::partFinderProf ? &GroupStep::partFinderCount[typeid(*mp).name()] : nullptr;
+         if (pc != nullptr)
          {
-            mp->SaveState(tmp);
-            mp->AdvanceAlone(idle);
+            pc->ovCalls++;
+            pc->ovProbes += skip ? 0 : 1;
+            pc->ovSkips += skip ? 1 : 0;
          }
+         if (skip && !GroupStep::FinderCheckEnv())
+            continue;
          mp->SetBall(bs);
          const TubeProbe pr = mp->Probe(c);
-         if (adv)
-            mp->RestoreState(tmp);
-         gmin = std::min(gmin, pr.overlap ? -pr.delta : pr.dist - bs.R);
-      }
-      return gmin;
-   };
-   int evaluations = 0;
-   // The share of the cycle at which the ball first touched: regula falsi on the gap with the system simulated at each trial time (the contact never starts deeper than the arrival depth)
-   auto findT = [&](const Cand &cd, double &tOut) {
-      simulate(0.0);
-      evaluations++;
-      const double g0 = gapAt(cd.pb, 0.0);
-      if (g0 < -tol)
-         return false;   // overlapping at the start of the cycle: no past
-      double lo = 0.0, glo = g0, hi = 1.0, ghi = -cd.delta;
-      for (int it = 0; it < 8; it++)
-      {
-         double t = (glo - ghi) > 1e-12 ? lo + (hi - lo) * glo / (glo - ghi) : 0.5 * (lo + hi);
-         t = std::min(hi - 0.02 * (hi - lo), std::max(lo + 0.02 * (hi - lo), t));   // (keeps the bracket shrinking)
-         simulate(t);
-         evaluations++;
-         const double g = gapAt(cd.pb, t);
-         if (std::abs(g) <= tol)
+         if (skip)   // check mode: a skipped part must not overlap
          {
-            tOut = t;
-            return true;
-         }
-         if (g > 0.0)
-         {
-            lo = t;
-            glo = g;
-         }
-         else
-         {
-            hi = t;
-            ghi = g;
-         }
-      }
-      tOut = lo;   // the side that does not overlap
-      return true;
-   };
-
-   const int maxChain = (int)(g_pplayer->m_vball.size() + parts.size()) + 1;
-   std::string what;
-   for (int chain = 0; chain < maxChain && !cands.empty(); chain++)
-   {
-      Rp best = { nullptr, nullptr, 2.0 };
-      double bestDelta = 0.0;
-      for (const Cand &cd : cands)
-      {
-         double t = 0.0;
-         if (!findT(cd, t))
-         {
-            noPast.push_back(cd.pb);
-            noPastHost.emplace_back(cd.pb, cd.host);
-            static uint32_t lastMs = 0;
-            if (g_pplayer->m_time_msec - lastMs > 500)
-            {
-               lastMs = g_pplayer->m_time_msec;
-               PLOGW << "Overlap with " << cd.host->m_name << " at the START of the cycle (" << cd.delta * 1e6 << " um at its end): no past to rewind to; the ball is seated by minimum translation (point 6)";
-            }
+            if (pr.overlap && pr.delta > tol && pc != nullptr)
+               pc->ovMismatch++;
             continue;
          }
-         if (t < best.t)
+         if (pr.overlap && pr.delta > tol)
          {
-            best = { cd.pb, cd.host, t };
-            bestDelta = cd.delta;
-         }
-      }
-      if (best.pb == nullptr)
-         break;
-      list.push_back(best);
-      std::sort(list.begin(), list.end(), [](const Rp &a, const Rp &b) { return a.t < b.t; });
-      g_replayCount++;
-      what += (what.empty() ? "" : "; ") + best.host->m_name + " at " + std::to_string((int)(best.t * 100.0)) + " % (" + std::to_string((int)(bestDelta * 1e6)) + " um deep at the end)";
-      simulate(1.0);   // the end state with the new ball in: the other free balls are checked against it
-      scan(cands);
-   }
-   if (list.empty())
-   {
-      simulate(1.0);   // the system as it was before (the same step again; nothing was engaged)
-   }
-   // the parts: advanced alone for what the contact system did not step them, as the movers do after a step
-   for (ContactHost *const o : Hosts())
-      if (o->MovingPart() != nullptr)
-         o->PartAdvance();
-   for (Ball *const b : g_pplayer->m_vball)
-      b->m_hitBall.m_rubberAdvanced = false;   // every ball has been moved for this cycle
-   for (const auto &nh : noPastHost)
-      if (nh.first->m_contact == nullptr)
-         EngageImpl(nh.second, nh.first, "no past");
-   g_replayUs += (unsigned)(usec() - tStart);
-   if (!list.empty())
-   {
-      static uint32_t lastMs = 0;
-      if (g_pplayer->m_time_msec - lastMs > 500)
-      {
-         lastMs = g_pplayer->m_time_msec;
-         PLOGW << "Overlap replay t=" << g_pplayer->m_time_msec << " ms: " << what << "; " << evaluations << " evaluations, " << (usec() - tStart) << " us";
-      }
-      if (list.size() > 2 && g_pplayer->m_liveUI != nullptr)
-      {
-         static bool shown = false;
-         if (!shown)
-         {
-            shown = true;
-            g_pplayer->m_liveUI->PushNotification("Several balls overlapped moving parts in one cycle and were replayed (see vpinball.log, 'Overlap replay')", 8000);
+            g_overlapCount++;
+            if (++g_overlapTotal <= 200)   // (the count goes on)
+            {
+               const char *const name = TestDriver::BallName(pb);
+               PLOGW << "Overlap t=" << g_pplayer->m_time_msec << " ms: free ball " << (name != nullptr ? name : "?") << " inside moving part " << o->m_name << ", " << pr.delta * 1e6
+                     << " um deep at the cycle's end (a fault: find its cause)";
+            }
          }
       }
    }

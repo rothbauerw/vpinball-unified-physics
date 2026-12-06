@@ -30,7 +30,7 @@ us per 1 ms cycle, multiball 12 balls (MB) / moving parts 1 ball (FG): the conta
 flowchart TD
   P0["Player physics loop, per 1 ms cycle<br/>PE:917-944<br/>LoadBalls, SleepCycleStart, Magnets::Step, UpdateVelocities<br/>cost: not measured"] --> U0
   U0["UnifiedCycle PE:1043"] --> EN["EngageNear CS:4384<br/>new balls: entry + first query<br/>per cycle, per new ball; not measured"]
-  EN --> SV["SaveStart CS:5179<br/>snapshot of the cycle start<br/>per cycle; not measured"]
+  EN --> SV["SaveStart CS:5179<br/>snapshot of the cycle start<br/>self-test only since to-do 38"]
   SV --> SB["StepBalls CS:4290"]
   SB --> GB["GatherBalls CS:869<br/>bodies, CullPrepare, Regather + Refresh per ball<br/>per cycle; not measured"]
   GB --> FI["FindIslands CS:1695<br/>seed pairs, bands, ReachLinks/ReachEnergy fixed point, islands<br/>per cycle; not measured"]
@@ -61,7 +61,7 @@ flowchart TD
   IE --> ISL
   CI --> ISL
   ISL -->|all islands done| PU["PreUpdateDisplacements / UpdateDisplacements PE:1072,1094<br/>not measured"]
-  PU --> CO["CheckOverlaps CS:5606: replay a cycle if a free ball is inside a part;<br/>PartAdvance CS:5834 -> AdvanceAlone GS:9497 for parts alone; not measured"]
+  PU --> CO["CheckOverlaps CS:5606: warns if a free ball is inside a part (to-do 38);<br/>PartAdvance CS:5834 -> AdvanceAlone GS:9497 for parts alone; not measured"]
   CO --> DI["Dispatch CS:5041: hit, switch and script events<br/>KickerHold::CycleEnd, NoneZones::CycleEnd; not measured"]
 ```
 
@@ -81,9 +81,11 @@ flowchart TD
 - Rule: one contact path for every ball from its first instant. Frequency: per cycle, loop over all balls; work only for new balls. Cost: not measured.
 - Why: a ball entering play gets its entry and first query by the same energy reach before anything else can catch it (ea4d2f702 "Shared finder piece 6b-3: delete the engaged / free split of a ball"); overlap at first sight is a contact with no history, its force one the real contact never had (UCD 11 "Why", archive UnifiedContactDesign.txt:111-115); an overlap from no drive stores nothing (zero rule, GSD 17.4; DR 10b).
 - Value: stock nets on stress v2 to 0 (all new balls resting on turntable T1); misses, stuck balls, failed steps 0; embedded balls leave with no gain (M41).
-- Alternatives considered: the engaged / free split with release and a host loop (deleted, ea4d2f702); a seat that moves the ball back along its velocity (grew the overlap, M82) replaced by the zero (GSD 14.5) and the 'no past' minimum move (UCD 11 point 6; editor balls a3c03ca9e). SeatAtTouch (CS:4411) still exists; R/2026-11-13-finder-P6/design_reach.md:104-105 lists its rewind as deleted: not reconciled here.
+- Alternatives considered: the engaged / free split with release and a host loop (deleted, ea4d2f702); a seat that moves the ball back along its velocity (grew the overlap, M82) replaced by the zero (GSD 14.5) and the 'no past' minimum move (UCD 11 point 6; editor balls a3c03ca9e). SeatAtTouch and the 'no past' move were deleted with the overlap replay (to-do 38, 2026-12-06).
 
 ### 2.3 SaveStart (CS:5179)
+- CHANGED (to-do 38, user 2026-12-06, runs/2026-12-06-noreplay): the overlap replay is deleted (0 replays in ~2.6M logged cycles); SaveStart runs only under
+  VPX_SNAPSHOT_TEST (10.1 us per cycle on the stress drive -> 0); CheckOverlaps only warns (a fault: fix its cause). The text below is the history.
 - Does: snapshot of the cycle's start state (for the overlap replay, 2.23, and the snapshot self-test). Frequency: every cycle. Cost: not measured (LastSaveUs exists, CS:5220).
 - Recomputes: the whole start state every cycle, whether or not a replay follows.
 - Why: the overlap standard (UCD 11, agreed with the user 2026-10-26): an overlap found late is rewound, never seated or pushed, so the cycle start must be restorable; "save every sub-interval if the measured cost is low ... otherwise only when a free ball is within reach of a part" (UCD 11 point 2, archive UnifiedContactDesign.txt:131); built in f2114ea17 "Jet bumper model, moving-part interface, overlap standard (replay, no-past seat)". The snapshot self-test's own reason: no record found (it catches traps MS 6 lines 98, 114).

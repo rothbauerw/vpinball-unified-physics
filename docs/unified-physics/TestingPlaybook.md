@@ -127,5 +127,5 @@ VPX_GROUP_JAC_MODE=2       solves with the difference Jacobian instead of the an
 VPX_SNAPSHOT_TEST=2        snapshot test control: parts not put back (=3: the per-patch memory the step left kept); a difference must show where it changed.
 VPX_STEP_SCALE=<k>         every accuracy step limit times k (epsRest k^2); bench convergence k 0.5 / 0.25. k >= 0.25; HFIX wins.
 VPX_VISCOELASTIC=0         hard-surface damping by the old alpha law.
-VPX_OVERLAP_REPLAY=0       no overlap replay.        VPX_PREVENT=0   no overlap prevention (overlap standard point 1).
+VPX_PREVENT=0              no overlap prevention (overlap standard point 1).
 ```

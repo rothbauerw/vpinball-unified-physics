@@ -36,7 +36,7 @@ void ContactTraceBall(const char *stage, const HitBall *pb, bool items, int isla
 #include "parts/primitive.h"
 #include "physics/meshholes.h"
 #include <fstream>
-static unsigned s_ctReplays = 0, s_ctReplayUs = 0;   // VPX_CONTACT_TIMING: overlap replays and their time since the last cost-log row
+static unsigned s_ctOverlaps = 0;   // VPX_CONTACT_TIMING: overlap warnings (free balls found inside a moving part) since the last cost-log row
 static uint64_t s_ctMagUs = 0;   // VPX_CONTACT_TIMING: time of Magnets::Step since the last cost-log row, us
 PhysicsEngine::PhysicsEngine(PinTable *const table)
    : m_plumbHandler(table->GetSettings())
@@ -1038,7 +1038,7 @@ void PhysicsEngine::UpdatePhysics(uint64_t targetTimeUs)
 
 // The unified engine's cycle ([Features] unified = 1, runs/2026-11-21-stock-search/design.md 3): stock is bypassed entirely (no stock tree, hit search, Collide, Contact or
 // spin hack). Each stage runs once per 1 ms cycle: the contact system steps every ball through the whole cycle in one Step (to-do goal G4), the parts and bands then
-// advance the rest of the cycle they were not stepped with balls, the overlap check replays the cycle if a free ball ended inside a moving part, and the cycle's events
+// advance the rest of the cycle they were not stepped with balls, the overlap check warns if a free ball ended inside a moving part, and the cycle's events
 // come out at its end. dtime: the cycle in stock time units, for the movers (the ball's orientation).
 void PhysicsEngine::UnifiedCycle(const float dtime)
 {
@@ -1048,7 +1048,7 @@ void PhysicsEngine::UnifiedCycle(const float dtime)
    // The contact system works in seconds, made here only: the cycle is the engine's integer microseconds
    const double cycleS = (double)(m_nextPhysicsFrameTime - m_curPhysicsFrameTime) / 1000000.0;
 
-   static FILE *const ctLog = []() -> FILE * { const char *const p = getenv("VPX_CONTACT_TIMING"); FILE *const f = (p != nullptr && *p) ? fopen(p, "w") : nullptr; if (f != nullptr) fputs("t_ms,step_us,pre_us,near_us,bodies,islands,substeps,bats,max_steps,gather_us,substep_us,write_us,mag_us,snap_us,replays,replay_us,fchecks,ffills,freads,bars_n,bars_ticks\n", f); return f; }();   // cost log: one row per cycle that did work
+   static FILE *const ctLog = []() -> FILE * { const char *const p = getenv("VPX_CONTACT_TIMING"); FILE *const f = (p != nullptr && *p) ? fopen(p, "w") : nullptr; if (f != nullptr) fputs("t_ms,step_us,pre_us,near_us,bodies,islands,substeps,bats,max_steps,gather_us,substep_us,write_us,mag_us,snap_us,overlaps,fchecks,ffills,freads,bars_n,bars_ticks\n", f); return f; }();   // cost log: one row per cycle that did work
    uint64_t ctNear = 0;
    {
       const TestDriver::Timed tdContact(TestDriver::kContact);
@@ -1058,11 +1058,13 @@ void PhysicsEngine::UnifiedCycle(const float dtime)
    }
 
    std::optional<TestDriver::Timed> tdContact(std::in_place, TestDriver::kContact);   // the contact system's step, to the snapshot test below
-   ContactSystem::SaveStart();   // the state of the cycle's start, for a replay (docs/unified-physics/archive/UnifiedContactDesign.txt 11, point 2)
+   const bool snapTest = ContactSystem::SnapshotTestOn();
+   if (snapTest)
+      ContactSystem::SaveStart();   // the state of the cycle's start, for the snapshot self-test only (VPX_SNAPSHOT_TEST)
    m_noneZones.SubStart(0.0);   // None triggers: every ball's centre at the start of the cycle
    const uint64_t ctT0 = ctLog != nullptr ? usec() : 0;
    ContactSystem::Step(cycleS); // every ball: surface contacts, parts and, for touching balls, ball-to-ball contact, stepped together through the whole cycle
-   if (ContactSystem::SnapshotTestOn())
+   if (snapTest)
       ContactSystem::SnapshotTest(cycleS);   // test mode: the same step again from the snapshot must give the same result
    tdContact.reset();
    const uint64_t ctT1 = ctLog != nullptr ? usec() : 0;
@@ -1080,9 +1082,9 @@ void PhysicsEngine::UnifiedCycle(const float dtime)
          static int rows = 0;
          uint64_t fChecks = 0, fFills = 0, fReads = 0;   // shared_finder P3a: contact checks with a measurement table, faces measured, table reads since the last row
          ContactSurfaceHost::FinderTabTake(fChecks, fFills, fReads);
-         fprintf(ctLog, "%u,%llu,%llu,%llu,%d,%d,%d,%d,%d,%d,%d,%d,%llu,%u,%u,%u,%llu,%llu,%llu,%llu,%llu\n", g_pplayer->m_time_msec, (unsigned long long)(ctT1 - ctT0), (unsigned long long)(ctT2 - ctT1), (unsigned long long)ctNear, cs.bodies, cs.islands, cs.substeps, cs.bats, cs.maxSteps, cs.gatherUs, cs.substepUs, cs.writeUs, (unsigned long long)s_ctMagUs, ContactSystem::LastSaveUs(), s_ctReplays, s_ctReplayUs, (unsigned long long)fChecks, (unsigned long long)fFills, (unsigned long long)fReads, (unsigned long long)ContactProf::CD().rowBarsN, (unsigned long long)ContactProf::CD().rowBars);   // bars_n, bars_ticks: mc-cost profile (VPX_CHECK_PROFILE only, else 0)
+         fprintf(ctLog, "%u,%llu,%llu,%llu,%d,%d,%d,%d,%d,%d,%d,%d,%llu,%u,%u,%llu,%llu,%llu,%llu,%llu\n", g_pplayer->m_time_msec, (unsigned long long)(ctT1 - ctT0), (unsigned long long)(ctT2 - ctT1), (unsigned long long)ctNear, cs.bodies, cs.islands, cs.substeps, cs.bats, cs.maxSteps, cs.gatherUs, cs.substepUs, cs.writeUs, (unsigned long long)s_ctMagUs, ContactSystem::LastSaveUs(), s_ctOverlaps, (unsigned long long)fChecks, (unsigned long long)fFills, (unsigned long long)fReads, (unsigned long long)ContactProf::CD().rowBarsN, (unsigned long long)ContactProf::CD().rowBars);   // bars_n, bars_ticks: mc-cost profile (VPX_CHECK_PROFILE only, else 0)
             ContactProf::CD().rowBarsN = ContactProf::CD().rowBars = 0;
-         s_ctReplays = s_ctReplayUs = 0;
+         s_ctOverlaps = 0;
          s_ctMagUs = 0;
          if ((++rows & 255) == 0)
             fflush(ctLog);
@@ -1096,12 +1098,9 @@ void PhysicsEngine::UnifiedCycle(const float dtime)
 
    {
       const TestDriver::Timed tdContactOverlaps(TestDriver::kContact);
-      ContactSystem::CheckOverlaps(dtime, cycleS);   // a free ball found inside a moving part: the cycle is replayed with the ball engaged at its first contact (docs/unified-physics/archive/UnifiedContactDesign.txt 11, point 2)
-      unsigned nRep = 0, usRep = 0;
-      ContactSystem::TakeReplayStats(nRep, usRep);
-      s_ctReplays += nRep;
-      s_ctReplayUs += usRep;
-      m_noneZones.SubTest(0.0, cycleS);   // None triggers: each ball's chord of this cycle, final after any replay (design.md 3)
+      ContactSystem::CheckOverlaps(dtime);   // a free ball found inside a moving part: a warning, a fault to fix (to-do 38; docs/unified-physics/archive/UnifiedContactDesign.txt 11, point 2)
+      s_ctOverlaps += ContactSystem::TakeOverlapCount();
+      m_noneZones.SubTest(0.0, cycleS);   // None triggers: each ball's chord of this cycle (design.md 3)
    }
 
    // the events the contact step and the parts queued in this cycle: after every ball has moved
