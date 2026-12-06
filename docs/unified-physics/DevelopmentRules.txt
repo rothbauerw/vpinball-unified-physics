@@ -77,7 +77,8 @@ Set by the project owner. They apply to every change, by a person or an assistan
    a. When: once per model or law change, when it already works on typical hits and before it is promoted; and when a specific failure is suspected. Never for routine changes.
    b. What: a small fixed stress set for that part, about 10 - 20 shots with a time cap: 6 m/s (twice the extreme), grazing hits, deep overlap starts, repeated hits, stacked contacts, a few step sizes.
       An overlap start is declared in the driver file and judged only on recovery: no crash, no hang, and the ball leaves with no more energy than it had before the
-      overlap (kinetic plus height, gravity counted). The overlap's stored energy came from no drive and must never reach the ball.
+      overlap (kinetic plus height, gravity counted) plus the elastic energy stored in the overlap at placement: a ball pressed into a rubber is pushed out by it,
+      as on a real table. More than that stored energy is a launch (10c). (Changed by the user 2026-12-06, after the band's overlap shot: 1.64 mm in, out at 0.2 m/s.)
    c. Always a fault, at any input: a crash, a launch, an energy gain, a solver that hangs. Anything else outside typical is recorded, not fixed, unless it points to a fault that also affects typical play.
    d. Every failure is saved as a repeatable case. Only cases that found something join the set.
 
