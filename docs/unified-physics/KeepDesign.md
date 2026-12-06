@@ -62,6 +62,11 @@ pass part 1 or 2: CS:917, 1026, 4540; I from a search of CS). Delete regardless 
 - 3.1-3.5 as written, Level 1 only (Level 2 deleted): relies on HitDesign's local hits so a hit's small steps stay off the rest of a group. 3.6: nothing
   material given up (a joint solve of groups that do not touch costs about the same as solving them apart).
 - 4: agreed as goals (never compute the same thing twice inside a cycle); method in the code briefs. 5: built into today's engine (5.2 revised).
+- K5 decisions (user 2026-12-06, after the K5 coder stopped on three open choices, runs/2026-12-06-keep-k5/report.md; they replace 2.4's "state lives in
+  the group"): (1) contact state stays with the contact (the ball's contact list; a ball pair's record), because a contact outlives the groups it passes
+  through; (2) a group is a VIEW: it holds stable handles (slot + reuse counter) into those lists, checked on use; a mismatch is a fault: warn and rebuild
+  that group for the cycle; (3) the group copies nothing: every copy in the build and carry in / out becomes a reference to the data where it lives; a copy
+  that cannot go is listed with its reason for the lead. First-sight overlap handling belongs to adding a contact (an edit).
 
 ## 2. What is kept instead, for each: lifetime, what changes it, how the difference is found
 
@@ -129,6 +134,45 @@ snapshot is taken in play. SaveStart stays only for the snapshot self-test (VPX_
 2.7 Nets that stay (a miss is a fault; none of them is the guarantee, the bound is): the per-read inside check and re-look (2.2), the part-left-out warning (CS:1478-1486)
 and the PartsInSolve miss count (CS:1488-1499), FarStillFar for items far by the step bound (GS:5456), the energy check per cycle (EnergyCheckStart / End). Each reports
 by count; the judging runs keep check modes off (trap 136).
+
+2.8 THE CONTACT TABLE (ACCEPTED by the user 2026-12-06, designed with the user sections 1-6; code facts read at 61150e83e, lead log runs/2026-12-05-lead21).
+Replaces the per-cycle rebuild of each ball's contact list. Goal: the same rows as today every cycle, found without scanning and without sorting. Row order
+is creation order (user 2026-12-06: order changes only rounding; no ordered list kept to replay today's sort).
+Today (read): every cycle, per ball, Regather part 1 loops over every moving part (g_cullParts) by the table bound (CS:4941-4965, before grouping); GatherStatic
+queries the finder for meshes (CS:1020) and Regather part 2 adds/drops mesh rows and sorts (CS:5019); GatherNonMesh loops over EVERY non-mesh host in the
+registry (fixed hosts added/dropped by box distance <= reachS, CS:972-974; moving parts dropped when partOut, CS:956-961) and sorts again (CS:996-1000).
+BandQuery loops over all bands for every ball, up to 16 passes (CS:1565-1667). Each list is rebuilt into a new vector with a linear search per host.
+Cost (K0b, clean, C1 12 balls): Regathers + GatherNonMesh ~18.8 us per cycle; BandQuery's share of FindIslands' 19.5 us not measured.
+a. Rows: per ball, one row per object, in fixed slots with a reuse counter (K5a's handles then never shift), plus a lookup from object to row. Readers walk
+   the occupied slots in slot order. Rows keep their state while kept (st/gs, gsMore, endHeld, partOut, reachGap).
+b. Finding: every object goes in the finder's box tree (moving parts by their sweep box, contactparthost.h:31; bands by their box). The tree is built at load and
+   rebuilt whole when the registry changes (today's FinderClose/FinderBuild path; editor Update; table close). Switched-off objects (m_enabled, contact) are
+   filtered at the query, as FinderRun does today (CSH:3290); nothing moves a host's box during play (read; script-moved primitives are to-do 13, not supported).
+c. ONE tree query per ball per cycle (user 2026-12-06), at the cycle start before grouping, with the table bound g_cullTravel (no bound known: every enabled
+   object, as today CS:4967-4986); it returns every candidate object. Today's exact tests then pick the rows from those candidates only, so the row set equals
+   today's: before grouping, moving parts by CullDist - R <= cullTravel (replaces Regather part 1's loop) and bands for BandQuery by its CullBandDist test
+   (CS:1574-1619, replaces its loop over all bands); after grouping, a filter: fixed non-mesh hosts by box distance from posStart <= reachS, meshes within
+   reachS with their faces collected only for those (replaces GatherNonMesh's registry loop, Regather part 2's rebuild and the second sort). The mesh face
+   lists and the query extent the inside check uses (FinderInsideQ's ext) stay at reachS, as today: at the table bound they would grow the face lists and change
+   when a mid-step join fires. Moving parts with partOut set stay as rows, flagged out of the solve, and their state is reset, as today's drop and re-add does
+   (a re-added row starts fresh, st.Reset, endHeld first sight): otherwise kept state would change how the part is met when it comes back in.
+d. Today's special rules, unchanged: a pile-sleeping ball is not queried, its rows kept (CS:878); a kicker-held ball's rows are deleted (CS:887-892; KickerDesign
+   1h: no surface contacts while held) and come back from the query after the kick; its ball-ball pair records are untouched; release in unified mode empties
+   its rows (CS:4855-4863); a band gets no surface row (bands keep their own take/release list and per-span state; BandQuery uses the tree for candidates only);
+   host removal deletes its rows (CS:5071-5080).
+e. The mid-step join (a re-query inside a step that adds mesh rows, CS:3417-3514) stays as today in this piece, appending to the index; deleting it is KeepDesign
+   2.7's piece (K4).
+f. Every reader of a ball's rows walks the occupied slots: ReachLinks edges (CS:1465), group part order (CS:2576), held sum (CS:2118), shape build (CS:2782),
+   MemSave/MemRestore (CS:5753-5802); linear searches (Owns CS:5098, trigger.cpp:233) become lookups.
+g. Setting [Contact] contact_table, default 1 while tested; 0 = today's path, bit-identical. Check mode (VPX_FINDER_CHECK): each cycle, the rows compared with
+   today's scan; any difference is a fault (WARN + notice, DevelopmentRules 8).
+h. Tests: check-mode mismatches 0 (the same rows as today's scan every cycle, any order) on C1 drive_multi, Gorgar MB, stress MB; ball paths judged as a rounding
+   change: the 750-hit accuracy bench against the 1 us reference, and on Gorgar and the stress table no failed steps, depth warnings or stuck balls; with
+   contact_table 0, balls.csv identical to the baseline; then the Sonnet test: cost with 1, 2, 6 balls and C1
+   (focused, worst cycles, ModelStandards 4b-4c), snapshot self-test unchanged (the 6 known, to-do 59).
+i. What could break (DevelopmentRules 7): table restart / close (finder Reset, rows cleared), second table (same), editor Update (tree rebuilt), settings reload
+   (contact filter at the query), an object switched on/off mid-game (query filter), a host removed (rows deleted), balls made or removed by the script (empty
+   entry, first query; entry erased), pile sleep, kicker hold and release (d). Each covered by today's path being kept; checked by the check mode.
 
 ## 3. Groups under P5 on kept state: joining, splitting
 
