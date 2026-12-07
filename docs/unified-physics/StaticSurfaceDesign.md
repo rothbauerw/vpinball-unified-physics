@@ -118,6 +118,9 @@ Facts: runs/2026-12-07-surface-lead/log.md (code map, file:line). Baseline for e
   1e-13 m (the fitted plane's rounding); today's extra pieces of one patch are all shallower than its root (MergeBars), so one feature each.
 - 3. Per-cycle feature lists: the ball's query returns features (kept while the ball stays inside its margin, S7). Gate: no feature missed against the face
   query (check mode), lane near-pass list from 83.7 faces toward the flat playfield's 2.2.
+  BUILT (runs/2026-12-07-surface-p3/piece3.md): lists filled in the ball's query beside its faces; 0 misses in 6.3 M reads; one build per ball query,
+  no re-queries, so no margin kept across cycles. Lane 33.8 features per list; faceted cups longer than their face lists until piece 5 (sw15 290
+  against 123). Load: T-junction edges dropped, collinear runs held to their end-to-end chord.
 - 4. The switch ([Contact] static_features, default 1 while tested; 0 = today unchanged): ProbePatches and the other readers take features; the id users
   adapted; curves still read as their crease chain. Gate: 750-hit bench, stress, Gorgar C1 / MB (no failed steps, stuck balls, energy steps), snapshot 0,
   lane cost (full-law share, StepPieces entries, patch-group time per call against the flat playfield).

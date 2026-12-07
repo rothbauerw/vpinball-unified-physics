@@ -253,6 +253,7 @@ namespace CoreSurf
       std::vector<RubberContact::FinderNode> nodes;   // the box tree over the features (region: its faces' box; edge: its segment's; corner: its point)
       std::vector<int> order;
       int fromFlats = 0, twoRegion = 0, open = 0, pair3 = 0, merges = 0, maxOutline = 0, unclosed = 0, inner3 = 0, degPartner = 0, noRegion = 0;
+      int tjDropped = 0, tjMixed = 0, runSplits = 0;   // piece 3: open runs dropped as T-junction remnants / with only some pieces so; chains cut where a vertex left the run's chord
       double meanOutline = 0.0, buildMs = 0.0;
       size_t bytes = 0;
       int Count() const { return (int)(regions.size() + edges.size() + corners.size()); }
@@ -805,7 +806,7 @@ namespace CoreSurf
       std::vector<std::array<int, 3>> nb;
       std::vector<std::array<int8_t, 3>> fold;
       RubberContact::LinkFaces(tris, vid, nb, fold);
-      struct Piece { int a, b, ra, rb; bool from3; };
+      struct Piece { int a, b, ra, rb; bool from3; int f; };   // (f: the face it was made from)
       std::vector<Piece> pc;
       for (int f = 0; f < F; f++)
          if (o.ok[f])
@@ -824,7 +825,7 @@ namespace CoreSurf
                   const int rb = ft.regionOf[g];
                   if (rb == ra || g < f)
                      continue;   // inside the region, or made from the lower face g
-                  pc.push_back({ a, b, ra, rb, list.size() > 2 });
+                  pc.push_back({ a, b, ra, rb, list.size() > 2, f });
                   continue;
                }
                bool inner = false;   // another face of this region on the edge (an edge of 3+ faces): not on its outline
@@ -835,7 +836,7 @@ namespace CoreSurf
                   ft.inner3++;
                   continue;
                }
-               pc.push_back({ a, b, ra, -1, list.size() > 2 });
+               pc.push_back({ a, b, ra, -1, list.size() > 2, f });
             }
       // each region's outline: its pieces chained into closed loops (at a vertex the lowest unused piece next)
       {
@@ -892,17 +893,12 @@ namespace CoreSurf
          }
          ft.meanOutline = ft.regions.empty() ? 0.0 : (double)total / (double)ft.regions.size();
       }
-      // edge features: consecutive pieces between the same regions joined where their shared vertex lies within FitBand of the line through its two neighbours, between them
-      // (gaps.md 4a: a point inside a side, not a corner); only where exactly two such pieces meet at the vertex
-      std::vector<int> uf(pc.size());
-      for (int i = 0; i < (int)pc.size(); i++)
-         uf[i] = i;
-      const auto root = [&uf](int i) {
-         while (uf[i] != i)
-            i = uf[i] = uf[uf[i]];
-         return i;
-      };
+      // edge features (static features piece 3, lead decision 3b): the pieces between the same regions chain through each vertex where exactly two pieces of that pair meet;
+      // a chain is cut into runs from its first end: a run grows while EVERY inner vertex lies within FitBand of the segment from the run's first to its last vertex (gaps.md
+      // 4a: a point inside a side, not a corner), not of its neighbours' line, so a long run cannot drift off its chord
       const auto pairKey = [&pc](const int i) { return std::make_pair(std::min(pc[i].ra, pc[i].rb), std::max(pc[i].ra, pc[i].rb)); };
+      const auto otherEnd = [&pc](const int i, const int v) { return pc[i].a == v ? pc[i].b : pc[i].a; };
+      std::vector<std::vector<int>> runs;   // each run's pieces
       {
          std::vector<std::vector<int>> inc(nv);
          for (int i = 0; i < (int)pc.size(); i++)
@@ -910,43 +906,106 @@ namespace CoreSurf
             inc[pc[i].a].push_back(i);
             inc[pc[i].b].push_back(i);
          }
-         for (int v = 0; v < nv; v++)
+         const auto nextPiece = [&](const int v, const int P) {   // the other piece of P's pair at v when exactly two meet there (and they are not the same mesh edge), else -1
+            int same = 0, Q = -1;
+            for (const int y : inc[v])
+               if (y != P && pairKey(y) == pairKey(P))
+               {
+                  same++;
+                  Q = y;
+               }
+            return same == 1 && otherEnd(P, v) != otherEnd(Q, v) ? Q : -1;
+         };
+         std::vector<char> seen(pc.size(), 0);
+         std::vector<int> cv, cp;   // a chain's vertices (cv.size() = cp.size() + 1) and pieces, in order
+         for (int i = 0; i < (int)pc.size(); i++)
          {
-            const auto &L = inc[v];
-            for (size_t x = 0; x < L.size(); x++)
+            if (seen[i])
+               continue;
+            // the chain's start: back from piece i through its end a (i is the chain's lowest piece: pieces are visited in index order, a chain all at once)
+            int P = i, v = pc[i].a;
+            for (;;)
             {
-               int same = 0, y0 = -1;
-               for (size_t y = 0; y < L.size(); y++)
-                  if (y != x && pairKey(L[y]) == pairKey(L[x]))
+               const int Q = nextPiece(v, P);
+               if (Q < 0 || Q == i)
+                  break;   // an end, or back at i (a closed chain: it starts at i's end a)
+               P = Q;
+               v = otherEnd(Q, v);
+            }
+            if (P != i && nextPiece(v, P) == i)
+            {
+               P = i;   // (closed: start at piece i, end a)
+               v = pc[i].a;
+            }
+            cv.assign(1, v);
+            cp.clear();
+            for (;;)
+            {
+               seen[P] = 1;
+               cp.push_back(P);
+               v = otherEnd(P, v);
+               cv.push_back(v);
+               const int Q = nextPiece(v, P);
+               if (Q < 0 || seen[Q])
+                  break;
+               P = Q;
+            }
+            // the runs: greedy from the chain's first vertex
+            size_t s = 0;
+            while (s + 1 < cv.size())
+            {
+               size_t e = s + 1;   // the run cv[s .. e] (pieces cp[s .. e - 1])
+               while (e + 1 < cv.size())
+               {
+                  const V3 &A = o.vtx[cv[s]], &B = o.vtx[cv[e + 1]], d = B - A;
+                  bool fits = d.Dot(d) > 0.0;
+                  for (size_t k = s + 1; k <= e && fits; k++)
                   {
-                     same++;
-                     y0 = (int)y;
+                     const V3 &V = o.vtx[cv[k]];
+                     fits = SegDist(V, A, B) <= FitBand(std::max({ MaxAbs(A), MaxAbs(V), MaxAbs(B) }));
                   }
-               if (same != 1 || y0 < (int)x)
-                  continue;   // not exactly two pieces of this region pair here (each pair once)
-               const int P = L[x], Q = L[y0];
-               const int u = pc[P].a == v ? pc[P].b : pc[P].a, w = pc[Q].a == v ? pc[Q].b : pc[Q].a;
-               if (u == w)
-                  continue;
-               const V3 &U = o.vtx[u], &V = o.vtx[v], &W = o.vtx[w], d = W - U;
-               const double dd = d.Dot(d);
-               if (!(dd > 0.0))
-                  continue;
-               const double t = (V - U).Dot(d) / dd;
-               if (t <= 0.0 || t >= 1.0 || (V - (U + d * t)).Length() > FitBand(std::max({ MaxAbs(U), MaxAbs(V), MaxAbs(W) })))
-                  continue;
-               uf[root(P)] = root(Q);
+                  if (!fits)
+                     break;
+                  e++;
+               }
+               runs.emplace_back(cp.begin() + (std::ptrdiff_t)s, cp.begin() + (std::ptrdiff_t)e);
+               ft.runSplits += e + 1 < cv.size();   // (a chain cut here: the next vertex left the run's chord)
+               s = e;
             }
          }
       }
       {
-         std::map<int, std::vector<int>> grp;   // root -> its pieces; ordered below by each group's first piece
-         for (int i = 0; i < (int)pc.size(); i++)
-            grp[root(i)].push_back(i);
-         std::vector<std::vector<int>> groups;
-         for (auto &[k, g] : grp)
-            groups.push_back(std::move(g));
-         std::sort(groups.begin(), groups.end(), [](const std::vector<int> &x, const std::vector<int> &y) { return x[0] < y[0]; });
+         for (std::vector<int> &g : runs)
+            std::sort(g.begin(), g.end());
+         std::sort(runs.begin(), runs.end(), [](const std::vector<int> &x, const std::vector<int> &y) { return x[0] < y[0]; });   // by each run's first piece (as before)
+         std::vector<std::vector<int>> &groups = runs;
+         // static features piece 3 (lead decision 3a): an open run whose every piece has its own region again just across it, in its plane (a point beyond its midpoint, 2 FitBand
+         // from the piece on the side away from its face, lies within FitBand of another face of that region: a T-junction remnant, the mesh edge paired inside the region) is not
+         // a feature: dropped, counted (a run with only some such pieces kept, counted apart)
+         const auto acrossInRegion = [&](const int i) {
+            const Piece &p = pc[i];
+            const V3 &A = o.vtx[p.a], &B = o.vtx[p.b];
+            const double band = FitBand(std::max(MaxAbs(A), MaxAbs(B)));
+            V3 t = ft.regions[p.ra].n.Cross(B - A);
+            const double tl = t.Length();
+            if (!(tl > 0.0))
+               return false;
+            t = t / tl;
+            const int third = vid[p.f][0] != p.a && vid[p.f][0] != p.b ? vid[p.f][0] : vid[p.f][1] != p.a && vid[p.f][1] != p.b ? vid[p.f][1] : vid[p.f][2];
+            if (t.Dot(o.vtx[third] - A) > 0.0)
+               t = t * -1.0;   // (away from its face)
+            const V3 q = (A + B) * 0.5 + t * (2.0 * band);
+            for (const int g : ft.regions[p.ra].faces)
+            {
+               if (g == p.f || q.x < tris[g].lo.x - band || q.x > tris[g].hi.x + band || q.y < tris[g].lo.y - band || q.y > tris[g].hi.y + band || q.z < tris[g].lo.z - band
+                   || q.z > tris[g].hi.z + band)
+                  continue;
+               int kind;
+               if ((q - RubberContact::ClosestOnTriangle(tris[g], q, kind)).Length() <= band)
+                  return true;
+            }
+            return false;
+         };
          const auto addEdge = [&](const int v0, const int v1, const int first, const int parts, const bool from3) {
             EdgeFeat ef;
             ef.v0 = v0;
@@ -966,6 +1025,18 @@ namespace CoreSurf
          std::map<int, int> deg;
          for (const std::vector<int> &g : groups)
          {
+            if (pc[g[0]].rb < 0)
+            {
+               int across = 0;
+               for (const int i : g)
+                  across += acrossInRegion(i);
+               if (across == (int)g.size())
+               {
+                  ft.tjDropped++;
+                  continue;
+               }
+               ft.tjMixed += across > 0;
+            }
             bool from3 = false;
             deg.clear();
             for (const int i : g)
@@ -985,7 +1056,7 @@ namespace CoreSurf
                ft.merges += (int)g.size() - 1;
             }
             else
-               for (const int i : g)   // (one piece, or a join that is not one open chain: kept as its pieces)
+               for (const int i : g)   // (one piece)
                   addEdge(pc[i].a, pc[i].b, i, 1, pc[i].from3);
          }
       }
@@ -1648,6 +1719,7 @@ namespace CoreSurf
       double delta = 0.0, grad = 1.0, reff = 0.0, reffFar = 0.0;
       V3 normal;
       int deep = -1;
+      int within = 0;   // piece 3: the features within R of c this read took (from the ball's list or the tree)
       std::vector<FeatPatch> patches;
       std::vector<int> ids;
    };
@@ -1655,8 +1727,10 @@ namespace CoreSurf
    // nearest-point (normal cone) rule: an edge where its foot p lies on its segment (ends included) and (c - p) . t <= 0 for each of its regions (t in that region's plane, normal to
    // the edge, into it), a corner v where (c - v) . d <= 0 for every incident edge (d from v along it) and no incident region holds c's foot (one contact per pressing direction);
    // a concave crease between two pressing regions is their hump at the crease segment's depth when pressed (today's MergeBars and level form, FoldSum). The caller keeps today's
-   // thread-local merge outputs (MergeBars writes PeakTerms, OnePeak, NodePatch). Scratch thread-local, no allocation once grown.
-   inline void FeatureRead(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out)
+   // thread-local merge outputs (MergeBars writes PeakTerms, OnePeak, NodePatch). Scratch thread-local, no allocation once grown. Piece 3: list (the ball's query list of this
+   // object's features, every feature whose box lies within R + ext of the query's centre, c within ext of it) read in place of the tree: the features whose box lies within R of
+   // c, by one linear pass with the tree's own box test (the same set: a box within R of c lies within R + ext of the centre)
+   inline void FeatureRead(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, const std::vector<int> *const list = nullptr)
    {
       using RubberContact::BarNode;
       const Features &ft = o.feat;
@@ -1679,7 +1753,19 @@ namespace CoreSurf
       nodes.clear();
       adj.clear();
       nodeFeat.clear();
-      RubberContact::QueryTree(ft.nodes, ft.order, [&o](const int i, V3 &lo, V3 &hi) { FeatureBox(o, i, lo, hi); }, c, R * R, found);
+      if (list != nullptr)
+      {
+         for (const int i : *list)
+         {
+            V3 lo, hi;
+            FeatureBox(o, i, lo, hi);
+            if (RubberContact::BoxD2(lo, hi, c) <= R * R)
+               found.push_back(i);
+         }
+      }
+      else
+         RubberContact::QueryTree(ft.nodes, ft.order, [&o](const int i, V3 &lo, V3 &hi) { FeatureBox(o, i, lo, hi); }, c, R * R, found);
+      out.within = (int)found.size();
       if (regNode.size() < (size_t)NR)
          regNode.resize(NR, -1);
       const auto add = [&](const int id, const double dist, const V3 &n, const int order, const double r, const V3 &t) {

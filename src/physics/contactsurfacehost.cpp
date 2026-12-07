@@ -149,6 +149,8 @@ namespace
       std::vector<int> first;    // per found object k: its faces are faces[first[k] .. first[k + 1])
       std::vector<int> faces;    // the faces found, per object in load order
       std::vector<std::vector<int>> per;   // P2b: per finder object (index into the finder's objs), its faces found (empty: not found); items read it in place (SurfaceContact::qFaces)
+      std::vector<std::vector<int>> featPer;   // static features piece 3: beside per, per finder object its features within the same volume (sorted ids; filled for an object with a
+                                               // feature build, compare mode); the feature read takes it in place of the object's feature tree
       const std::vector<SurfaceContact> *items = nullptr;   // P2b: the ball's surfaces this cycle (FinderBind): a re-query counts the objects it finds that are not among them
       RubberContact::V3 vPrev;   // the ball's velocity at the last query (m/s): the acceleration is its change over one cycle
       uint64_t vPrevCycle = 0;
@@ -444,11 +446,13 @@ namespace
    // patch list read again (no table, its own outputs; every thread-local it writes is put back) and the feature read (coresurfaces.h FeatureRead) at the same centre; today's
    // answer is returned unchanged. Each read classed by what today pressed; counted same / different by decision (reff only: a corner's sphere, the edge blend against the nearer
    // region) / different otherwise; totals once a second of table time and at the table's close
-   bool FeatureCompareOn()
+   // piece 3: VPX_FEATURE_COMPARE=2 also reads by the feature tree at every read and counts each feature the tree's read presses that the ball's list lacks (must be 0)
+   int FeatureCompareMode()
    {
-      static const bool on = [] { const char *e = std::getenv("VPX_FEATURE_COMPARE"); return e != nullptr && e[0] == '1'; }();
-      return on;
+      static const int m = [] { const char *e = std::getenv("VPX_FEATURE_COMPARE"); return e != nullptr && (e[0] == '1' || e[0] == '2') ? e[0] - '0' : 0; }();
+      return m;
    }
+   bool FeatureCompareOn() { return FeatureCompareMode() > 0; }
    constexpr int kFcClasses = 7;
    const char *const kFcName[kFcClasses] = { "region inside", "convex edge", "corner", "concave crease merged", "crease two patches", "other", "not pressed" };
    // piece 2b (lead decision, finding A): a read is the same where the patch counts are equal, every depth lies within the float band of the features involved (FeatLinks::fBand)
@@ -467,12 +471,28 @@ namespace
       std::map<std::string, uint64_t> membRimByObj, membOtherByObj;   // piece 2c: reads with a membership difference, rim only / with a 'membership otherwise' piece, per object
       uint64_t reread = 0, timed = 0;
       double ns = 0.0;
+      // piece 3, per finder object (index into the finder's objs): feature lists built (queries and re-queries that found it), their lengths; reads, features within R per read;
+      // today's near passes and their query list lengths (faces); the list read against the tree (mode 2): reads, pressed features the list lacks, answers not bit-equal
+      struct ObjL
+      {
+         uint64_t lists = 0, listSum = 0, listMax = 0, reads = 0, withinSum = 0, withinMax = 0, nearPasses = 0, nearFaces = 0;
+      };
+      std::vector<ObjL> objL;
+      uint64_t builds = 0, noList = 0, treeReads = 0, listMiss = 0, missReads = 0, answerDiff = 0;
+      int loggedMiss = 0, loggedDiff = 0;
+      ObjL &Obj(const int k, const size_t n)   // (sized once at the first count: no allocation per cycle once grown)
+      {
+         if (objL.size() != n)
+            objL.assign(n, ObjL());
+         return objL[k];
+      }
    };
    FeatCmpStats g_featCmp;
    std::mutex g_featCmpMu;
 
+   // piece 3: list (the ball's query list of this object's features, nullptr: none, read by the tree and counted), k the object's finder index (-1 none)
    void FeatureCompare(const std::string &name, const CoreSurf::Object &o, const RubberSurface &surf, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const std::vector<int> &cand,
-                       const double rho, const RubberContact::TubeProbe &today)
+                       const double rho, const RubberContact::TubeProbe &today, const std::vector<int> *const list, const int k)
    {
       using RubberContact::V3;
       using RubberContact::TubeProbe;
@@ -501,8 +521,32 @@ namespace
       // the feature read
       thread_local CoreSurf::FeatAnswer fa;
       const auto f0 = std::chrono::steady_clock::now();
-      CoreSurf::FeatureRead(o, c, bs.R, rho, fa);
+      CoreSurf::FeatureRead(o, c, bs.R, rho, fa, list);
       const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - f0).count();
+      // piece 3, mode 2: the same read by the tree; each feature it presses that the ball's list lacks is a miss; the two answers compared bit for bit
+      thread_local CoreSurf::FeatAnswer ftree;
+      int miss = 0, firstMiss = -1;
+      bool ansDiff = false;
+      if (FeatureCompareMode() == 2 && list != nullptr)
+      {
+         CoreSurf::FeatureRead(o, c, bs.R, rho, ftree, nullptr);
+         for (const int id : ftree.ids)
+            if (!std::binary_search(list->begin(), list->end(), id))
+            {
+               miss++;
+               if (firstMiss < 0)
+                  firstMiss = id;
+            }
+         const auto eqV = [](const RubberContact::V3 &a, const RubberContact::V3 &b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+         ansDiff = fa.overlap != ftree.overlap || fa.peaks != ftree.peaks || fa.delta != ftree.delta || !eqV(fa.normal, ftree.normal) || fa.grad != ftree.grad || fa.reff != ftree.reff
+            || fa.deep != ftree.deep || fa.patches.size() != ftree.patches.size() || fa.within != ftree.within;
+         thread_local std::vector<int> idL, idT;   // (the pressed features as sets: the list is read in id order, the tree in its own)
+         idL.assign(fa.ids.begin(), fa.ids.end());
+         idT.assign(ftree.ids.begin(), ftree.ids.end());
+         std::sort(idL.begin(), idL.end());
+         std::sort(idT.begin(), idT.end());
+         ansDiff = ansDiff || idL != idT;
+      }
       RubberContact::PatchPieces() = keepPP;
       RubberContact::PeakTerms() = keepTerms;
       RubberContact::OnePeak() = keepOne;
@@ -738,6 +782,34 @@ namespace
       };
       const std::lock_guard<std::mutex> lock(g_featCmpMu);
       FeatCmpStats &st = g_featCmp;
+      if (list == nullptr)
+         st.noList++;
+      if (k >= 0)
+      {
+         FeatCmpStats::ObjL &ol = st.Obj(k, g_finder.objs.size());
+         ol.reads++;
+         ol.withinSum += fa.within;
+         ol.withinMax = std::max<uint64_t>(ol.withinMax, fa.within);
+      }
+      if (FeatureCompareMode() == 2 && list != nullptr)
+      {
+         st.treeReads++;
+         st.listMiss += miss;
+         st.missReads += miss > 0;
+         st.answerDiff += ansDiff;
+         if (miss > 0 && st.loggedMiss < 3)
+         {
+            st.loggedMiss++;
+            PLOGW << "Feature list miss: c (" << c.x << ", " << c.y << ", " << c.z << ") m, object " << name << ": the tree's read presses " << miss << " feature(s) not in the ball's list (first "
+                  << CoreSurf::FeatKind(o, firstMiss) << firstMiss << "); list " << list->size() << " features, within R by the list " << fa.within << ", by the tree " << ftree.within;
+         }
+         if (ansDiff && st.loggedDiff < 3)
+         {
+            st.loggedDiff++;
+            PLOGW << "Feature list read differs from the tree's: c (" << c.x << ", " << c.y << ", " << c.z << ") m, object " << name << "; list: within " << fa.within << " patches " << fa.patches.size()
+                  << " delta " << fa.delta << " deep " << fa.deep << "; tree: within " << ftree.within << " patches " << ftree.patches.size() << " delta " << ftree.delta << " deep " << ftree.deep;
+         }
+      }
       st.reads[cls]++;
       st.reread += reread;
       st.ns += ns;
@@ -842,6 +914,28 @@ namespace
             PLOGI << "Feature compare totals: largest normal difference (" << kFcName[k] << "): " << st.worstNormal[k];
          if (!st.worstReff[k].empty())
             PLOGI << "Feature compare totals: largest unexplained reff difference (" << kFcName[k] << "): " << st.worstReff[k];
+      }
+      {
+         // piece 3: list builds per cycle; the 5 objects with the longest feature lists (mean per build), each with its reads and today's near-pass list
+         const FinderIndex &g = g_finder;
+         std::ostringstream b;
+         b << "Feature lists (piece 3): builds " << st.builds << " over " << g.cycle << " cycles (" << (g.cycle ? (double)st.builds / (double)g.cycle : 0.0) << " per cycle; ball queries " << g.queries
+           << ", queries without cycle bookkeeping " << g.queriesAt << ", the rest re-queries " << (st.builds >= g.queries + g.queriesAt ? st.builds - g.queries - g.queriesAt : 0) << "); reads with no list " << st.noList
+           << "; mode 2: tree reads " << st.treeReads << ", features pressed by the tree missing from the list " << st.listMiss << " (in " << st.missReads << " reads), answers not bit-equal " << st.answerDiff;
+         std::vector<std::pair<double, int>> v;
+         for (int k = 0; k < (int)st.objL.size(); k++)
+            if (st.objL[k].lists > 0)
+               v.emplace_back(-(double)st.objL[k].listSum / (double)st.objL[k].lists, k);
+         std::sort(v.begin(), v.end());
+         for (size_t i = 0; i < v.size() && i < 5; i++)
+         {
+            const FeatCmpStats::ObjL &ol = st.objL[v[i].second];
+            const auto per = [](const uint64_t a, const uint64_t n) { return n ? (double)a / (double)n : 0.0; };
+            b << "; " << (v[i].second < (int)g.objs.size() ? g.objs[v[i].second].host->Name() : std::string("?")) << ": features per list " << per(ol.listSum, ol.lists) << " (largest " << ol.listMax << ", "
+              << ol.lists << " lists), within R per read " << per(ol.withinSum, ol.reads) << " (largest " << ol.withinMax << ", " << ol.reads << " reads), today's faces per near pass "
+              << per(ol.nearFaces, ol.nearPasses) << " (" << ol.nearPasses << " passes)";
+         }
+         PLOGI << b.str();
       }
       if (close)
          g_featCmp = FeatCmpStats();
@@ -2221,7 +2315,13 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::Ball
    {
       const RubberContact::TubeProbe r = RubberContact::BarsTriangles(bs, m_surface->tris, m_surface->vid, m_surface->nb, *prL, m_set.edgeRadiusMm * 1e-3, c, pPr, &m_surface->fold, out);   // P3b: the near pass's faces (bars only use faces within R)
       if (FeatureCompareOn() && m_coreObj >= 0 && m_coreObj < (int)CoreSurf::TheWorld().objs.size())   // static features piece 2: the compare mode (diagnostics only; r returned unchanged)
-         FeatureCompare(Name(), CoreSurf::TheWorld().objs[m_coreObj], *m_surface, bs, c, *prL, m_set.edgeRadiusMm * 1e-3, r);
+      {
+         // piece 3: the ball's feature list of this object (the item reads the query's faces of it: the same query), else none (read by the tree, counted)
+         const FinderBallQ *const q = static_cast<const FinderBallQ *>(it.finderQ);
+         const int k = FinderObjIndex();
+         const std::vector<int> *const fl = q != nullptr && g_finder.on && k >= 0 && k < (int)q->featPer.size() && it.qFaces == &q->per[k] ? &q->featPer[k] : nullptr;
+         FeatureCompare(Name(), CoreSurf::TheWorld().objs[m_coreObj], *m_surface, bs, c, *prL, m_set.edgeRadiusMm * 1e-3, r, fl, k);
+      }
       return r;
    }
    RubberContact::EpProbeLap(RubberContact::kEpTube);   // (VPX_EVAL_PROF: a tube's probe)
@@ -3349,7 +3449,7 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
          PLOGI << line;
       if (FeatureCompareOn())   // static features piece 2 (compare mode): each mesh host's object (BuildAll keeps every mesh input and every tube that is not a cord band, in order) and its links
       {
-         int k = 0, unoriented = 0;
+         int k = 0, unoriented = 0, tjDropped = 0, tjMixed = 0, runSplits = 0, merges = 0;
          for (size_t i = 0; i < in.size(); i++)
          {
             if (in[i].tris == nullptr && (in[i].pts == nullptr || in[i].band))
@@ -3359,6 +3459,16 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
                inHost[i]->m_coreObj = k;
                CoreSurf::BuildFeatLinks(CoreSurf::TheWorld().objs[k]);
                unoriented += CoreSurf::TheWorld().objs[k].feat.links.unoriented;
+               {
+                  // piece 3 (lead decisions 3a, 3b): open runs dropped as T-junction remnants, runs with only some pieces so, chains cut at the chord test, per object
+                  const CoreSurf::Features &f3 = CoreSurf::TheWorld().objs[k].feat;
+                  tjDropped += f3.tjDropped;
+                  tjMixed += f3.tjMixed;
+                  runSplits += f3.runSplits;
+                  merges += f3.merges;
+                  if (f3.tjDropped > 0 || f3.tjMixed > 0)
+                     PLOGI << "Feature build: object " << in[i].name << ": T-junction edges dropped " << f3.tjDropped << ", runs with only some pieces across in the region (kept) " << f3.tjMixed;
+               }
                // piece 2c: each side the link build could not orient: the object, the edge feature, its regions, and the faces with a mesh edge on its segment (within FitBand,
                // as BuildFeatLinks) and their regions
                const CoreSurf::Object &ob = CoreSurf::TheWorld().objs[k];
@@ -3387,7 +3497,8 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
             }
             k++;
          }
-         PLOGI << "Feature compare: edge feature sides without an in-plane direction (piece 2b's pressing test passes them): " << unoriented;
+         PLOGI << "Feature compare: edge feature sides without an in-plane direction (piece 2b's pressing test passes them): " << unoriented << "; piece 3: T-junction edges dropped " << tjDropped
+               << ", runs only partly across in the region (kept) " << tjMixed << ", collinear merges " << merges << ", chains cut at the chord test " << runSplits;
       }
    }
    if (atLoad && g.built)
@@ -3686,8 +3797,13 @@ void ContactSurfaceHost::FinderRun(void *const qv, const double r, const bool ca
    const double r2 = r * r;
    if (q.per.size() != g.objs.size())
       q.per.assign(g.objs.size(), std::vector<int>());
+   if (q.featPer.size() != g.objs.size())
+      q.featPer.assign(g.objs.size(), std::vector<int>());
    for (const int k : q.objs)
+   {
       q.per[k].clear();   // the last result's
+      q.featPer[k].clear();
+   }
    q.ver++;   // P3a: the lists change: every table of the ball starts anew
    q.runs++;   // (reads piece 4)
    q.objs.clear();
@@ -3720,8 +3836,28 @@ void ContactSurfaceHost::FinderRun(void *const qv, const double r, const bool ca
       q.objs.push_back(k);
       q.first.push_back((int)b);
       q.per[k].assign(q.faces.begin() + b, q.faces.end());
+      if (h->m_coreObj >= 0 && h->m_coreObj < (int)CoreSurf::TheWorld().objs.size())   // static features piece 3 (lead decision 1): beside its faces, its features within the same volume
+      {
+         const CoreSurf::Object &o = CoreSurf::TheWorld().objs[h->m_coreObj];
+         std::vector<int> &fl = q.featPer[k];
+         QueryTree(o.feat.nodes, o.feat.order, [&o](const int i, RubberContact::V3 &lo, RubberContact::V3 &hi) { CoreSurf::FeatureBox(o, i, lo, hi); }, q.c0, r2, fl);
+         std::sort(fl.begin(), fl.end());   // (id order: the read's order, R9)
+      }
    }
    q.first.push_back((int)q.faces.size());
+   if (FeatureCompareOn())   // piece 3's counts: each build, each object's list length
+   {
+      const std::lock_guard<std::mutex> lock(g_featCmpMu);
+      g_featCmp.builds++;
+      for (const int k : q.objs)
+         if (g.objs[k].host->m_coreObj >= 0)
+         {
+            FeatCmpStats::ObjL &ol = g_featCmp.Obj(k, g.objs.size());
+            ol.lists++;
+            ol.listSum += q.featPer[k].size();
+            ol.listMax = std::max<uint64_t>(ol.listMax, q.featPer[k].size());
+         }
+   }
 }
 
 // P5 counters (VPX_CHECK_PROFILE=1 or VPX_FINDER_CHECK=1; diagnostics only): once a second of table time
@@ -4047,6 +4183,13 @@ RubberContact::FaceTable *ContactSurfaceHost::FinderTable(const SurfaceContact &
       const uint32_t w0 = t.nearGen;
       const uint64_t tw0 = t.count ? __rdtsc() : 0;
       t.NearPass(m_surface->tris, m_surface->nb, q->per[k], c, q->R * q->R);
+      if (FeatureCompareOn() && t.nearGen != w0)   // static features piece 3: today's query list per near pass, beside the feature lists
+      {
+         const std::lock_guard<std::mutex> lock(g_featCmpMu);
+         FeatCmpStats::ObjL &ol = g_featCmp.Obj(k, g_finder.objs.size());
+         ol.nearPasses++;
+         ol.nearFaces += q->per[k].size();
+      }
       if (t.count && t.nearGen != w0)   // the near pass's counters: check or profile mode only
       {
          const uint64_t tw1 = __rdtsc();
