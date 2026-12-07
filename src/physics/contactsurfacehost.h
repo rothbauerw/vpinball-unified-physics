@@ -367,6 +367,7 @@ private:
    static void FinderRun(void *q, double r, bool cand = false);   // cand (contact table): walk only the ball's candidate mesh objects of this cycle's TableQuery, not the tree   // the query itself (q: a FinderBallQ), radius r around its centre
    std::shared_ptr<RubberSurface> m_surface;   // a wall / primitive host: its faces (m_pts is then empty)
    int m_linkOver = 0;                         // edges on more than two faces, counted when the faces' shared edges are built at load (Link)
+   int m_coreObj = -1;                         // static features piece 2: this mesh's object in CoreSurf::TheWorld().objs, set at FinderBuild (the compare mode's read; -1 none)
    mutable bool m_linkNoticed = false;        // that count reported (log and screen) at the first ball near the surface, once
    HitObject *m_eventCarrier = nullptr;        // see SetEventCarrier
    std::vector<Vertex3Ds> m_pts; // closed loop, last = first

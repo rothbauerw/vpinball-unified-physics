@@ -113,6 +113,9 @@ Facts: runs/2026-12-07-surface-lead/log.md (code map, file:line). Baseline for e
 - 2. The feature read (pure SI, ModelStandards 2e), in the engine as a compare mode only (diagnostic switch): each mesh read also read by features,
   differences counted by kind. Gate: same on flat interiors, edges, corners and wide folds (paper 1); every
   difference at an internal edge, a crease or a curve, none elsewhere.
+  BUILT (runs/2026-12-07-surface-p2, piece2 / 2b / 2c): the nearest-point (normal cone) test; a corner's radius 1/reff = 1/R + w / rho (w the
+  edge blend against the nearest region). Ball paths byte-identical; depths within the float band; patch counts equal except 8 touches at
+  1e-13 m (the fitted plane's rounding); today's extra pieces of one patch are all shallower than its root (MergeBars), so one feature each.
 - 3. Per-cycle feature lists: the ball's query returns features (kept while the ball stays inside its margin, S7). Gate: no feature missed against the face
   query (check mode), lane near-pass list from 83.7 faces toward the flat playfield's 2.2.
 - 4. The switch ([Contact] static_features, default 1 while tested; 0 = today unchanged): ProbePatches and the other readers take features; the id users

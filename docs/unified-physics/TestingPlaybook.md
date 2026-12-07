@@ -118,6 +118,7 @@ VPX_TOUCH_LOG=<csv>        one row per accepted step per closed contact: ball, i
 VPX_COMPACT_CHECK=1        compact_contact: each compact read against the full read at the same place, differences logged.
 VPX_HIT_TRACE=<csv>        hit_event: one row per event.     VPX_HIT_FROZEN_CHECK=1   hit_event: frozen-frame reads against live reads, worst difference logged.
 VPX_LOCALHIT_LOG=<csv>     local_hit: one row per local hit part and contact struck: time, how it ended (1 separation, 2 hold, 3 carried or cut, 4 failed, 0 handed back), surface.
+VPX_FEATURE_COMPARE=1      static features (StaticSurfaceDesign 7.3 piece 2): each static mesh read also read by features (core_surfaces >= 1), differences by class and membership on the log at table end.
 ```
 
 **Change the result** (test only; each is removed or made an ini key: to-do 1.32)
