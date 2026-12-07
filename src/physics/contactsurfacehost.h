@@ -138,7 +138,6 @@ struct BallContact
    double reachS = -1.0;                 // one entry per ball: the ball's energy reach (m) its query used, and the table time it was set (the stock net's log: why a surface was not kept); -1 = never set
    uint32_t reachMs = 0;
    double endStored = -1.0;              // the energy check: what its contacts held at the end of the last cycle, J (< 0 = no cycle yet)
-   bool groupLoop = false;               // ring_model: the last cycle went through the group step, so the touches' state is in SurfaceContact::gs (GroupStepDesign 14.4)
    std::vector<const void *> lastHosts;  // one entry per ball counters: the items' hosts before this cycle's gather (diagnostics only)
    // contact table (KeepDesign 2.8a): items are fixed slots (r == nullptr: free). slotUse[i]: slot i's reuse counter (+1 each time it is freed). A new row takes the lowest free slot,
    // else appends; rows are never moved or sorted. slotOf: per host (ContactHost::m_tableIdx) its slot, -1 none; rebuilt from the rows when the hosts are numbered again

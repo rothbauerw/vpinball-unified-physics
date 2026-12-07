@@ -706,7 +706,6 @@ struct ContactSystemImpl
       it.r = o;
       it.rp = o->m_set.ToParams();
       it.hLayer = o->LayerM();
-      it.st.Reset();
       return it;
    }
    // reads piece 4 (ReadsDesign 6, lead 2026-12-07): a parked moving part's row reset as a new row (the park, the take-back) keeps its gap bound, where it was taken and its cycle
@@ -2512,26 +2511,6 @@ struct ContactSystemImpl
       return false;
    }
 
-   // A ball coming from the old loop: the same touch, the same stretch, so the same energy. Goes with the old loop.
-   static void RingHandIn(BallContact &e)
-   {
-      const ContactProf::Stage profStage(ContactProf::StRingHandIn);   // P3a profile: the calling stage of the checks here (diagnostics only)
-      if (e.groupLoop)
-         return;
-      for (SurfaceContact &it : e.Rows())
-      {
-         it.gs.touching = it.touching && e.dwellS > 0.0;
-         it.gs.xi = it.st.xi;
-         it.gs.ra = it.st.ra;
-         it.gs.pm.clear();   // (patch_friction: no piece memory across a hand-over)
-         it.gs.pmMulti = false;
-         it.gs.pmLev = false;
-         it.gs.kStored = false;
-         it.gs.reff = 0.0;
-      }
-      e.groupLoop = true;
-   }
-
    // ---- The push-out (reads piece 5; ReadsDesign 1, P6Design 3.5; paper: runs/2026-12-05-p6/C_c7_pushout.py, runs/2026-12-07-pushout-gaps) ----
    // A ball found inside something (after a placement, a new ball, the driver's respawn, editor balls at play start; or, with no placement, a new contact row or pair found inside,
    // or a mid-step join found inside: an engine fault) is moved by the shortest move that brings every contact of every ball of its set back to its allowed depth at once: a
@@ -2573,7 +2552,6 @@ struct ContactSystemImpl
          it.r = o;
          it.rp = o->m_set.ToParams();
          it.hLayer = o->LayerM();
-         it.st.Reset();
          it.touching = false;
          items.push_back(it);
       }
@@ -3266,8 +3244,6 @@ struct ContactSystemImpl
             for (ContactSurfaceHost *const b : w.e->bandsMore)   // (each other band that holds it steps with this island)
                if (std::find(cords.begin(), cords.end(), b) == cords.end())
                   cords.push_back(b);
-         if (ring && w.e != nullptr)
-            RingHandIn(*w.e);
          if (w.e != nullptr)
             for (SurfaceContact &it : w.e->Rows())
             {
@@ -3997,7 +3973,6 @@ struct ContactSystemImpl
                   nit.r = o;
                   nit.rp = o->m_set.ToParams();
                   nit.hLayer = o->LayerM();
-                  nit.st.Reset();
                   const uintptr_t old0 = (uintptr_t)items.data(), old1 = (uintptr_t)(items.data() + items.size());
                   const size_t slot = (size_t)TableTake(*w.e, std::move(nit));   // the contact table (2.8e): a free slot, else appended
                   if ((uintptr_t)items.data() != old0)   // the shapes point at the ball's items: moved with them
@@ -5316,7 +5291,6 @@ void ContactSystemImpl::GatherItems(const HitBall *const pb, const BallSI &bs, c
       it.r = o;
       it.rp = o->m_set.ToParams();
       it.hLayer = o->LayerM();
-      it.st.Reset();
       it.touching = false;   // a surface found by proximity gets its hit event from the first touch
       items.push_back(it);
    }
@@ -6052,15 +6026,12 @@ namespace
          f.contacts = FnvV(f.contacts, e.steps);
          for (const SurfaceContact &it : e.Rows())
          {
-            f.contacts = FnvV(f.contacts, it.st.xi);
             f.contacts = FnvV(f.contacts, it.gs.touching);
             f.contacts = FnvV(f.contacts, it.gs.xi);
-            if (it.gs.ra.th.Dot(it.gs.ra.th) + it.gs.ra.tw * it.gs.ra.tw > 0.0 || it.st.ra.th.Dot(it.st.ra.th) + it.st.ra.tw * it.st.ra.tw > 0.0)
+            if (it.gs.ra.th.Dot(it.gs.ra.th) + it.gs.ra.tw * it.gs.ra.tw > 0.0)
             {
                f.contacts = FnvV(f.contacts, it.gs.ra.th);
                f.contacts = FnvV(f.contacts, it.gs.ra.tw);
-               f.contacts = FnvV(f.contacts, it.st.ra.th);
-               f.contacts = FnvV(f.contacts, it.st.ra.tw);
             }
             f.contacts = FnvV(f.contacts, it.gs.reff);
             f.contacts = FnvV(f.contacts, it.gs.kb);

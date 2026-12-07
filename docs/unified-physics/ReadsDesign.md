@@ -111,7 +111,10 @@ section 1.
 - BUILT as section 5 piece 1 (2026-12-07, runs/2026-12-07-reads-s5): the check inside CordIsland (ItemStartJ / ItemHeldJ, one ItemJ), ContactHolds,
   PairHolds, EnergyCheckStart / End deleted; the bound reads ps.endHeld. Ball paths byte-identical on stress, C1, Gorgar MB and the 750-hit bench;
   snapshot 0 of 15001; C1 start-check probes 1.58 -> 0.22 per cycle, end books from written results (ContactHolds' every-row end probes gone).
-  A moving part with no group part now counts as a fixed shape in endStored (it is in no part's squashJ). Next: piece 2.
+  A moving part with no group part now counts as a fixed shape in endStored (it is in no part's squashJ).
+- BUILT as section 5 piece 2 (2026-12-07): groupLoop, RingHandIn and the row's RubberState st deleted. Stress, C1, Gorgar MB, stress bench
+  byte-identical; snapshot 0. Gorgar bench: two balls starting beside a band keep their carried grip (first sample ~2 um apart, 3-7 mm at the end);
+  15 others differ in spin last digits only (RingHandIn wrote defaults for them: /fp:fast codegen, trap 112, INFERRED). Section 5 done.
 
 ## 6. Small repeats (AGREED by the user 2026-12-06)
 - Once per cycle, reused: a part's distance bound (CullDist at posStart, CS:964 and TablePart1 812/829), ball-pair gaps (CS:1415, 1553, 2204), the energy
