@@ -185,7 +185,7 @@ namespace DropSimple
          phaseMoved = phase != ph0;
       }
       // reads piece 1: a phase change in the step sets z to the travel's end (and may make it not solid): a probe now is not the trial's
-      bool ReadKept(bool) const override { return !phaseMoved; }
+      bool ReadKept() const override { return !phaseMoved; }
       bool phaseMoved = false;   // (not state: the last Accept's, read right after it)
       void ScaleSpeeds(const double s) override { rate *= s; }
       std::string StartNote() const override

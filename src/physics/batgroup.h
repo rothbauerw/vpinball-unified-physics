@@ -173,11 +173,16 @@ namespace BatGroup
          pulse.Eval(pulse.t, d, v);
          geo.pivot = V3(geo.pivotRest.x + d, geo.pivotRest.y, geo.pivotRest.z);
          geo.vPivotX = v;
+         pivotEndX = geo.pivot.x;   // (no step begun from here: a trial moves the pivot from where it is)
+         pivotMoveX = 0.0;
       }
+      // reads piece 2: a trial's pivot x is measured back from the step's end place, pivotEndX - (pivotMoveX - s), s the trial's pivot move. At the end trial (s = the given
+      // move, pivotMoveX) it is pivotRest.x + d(t + h), the place Accept's MovePivot forms, bitwise; with no step begun (pivotMoveX 0) it is pivot.x + s, as before
+      double pivotEndX = 0.0, pivotMoveX = 0.0;   // (not state: made from the pulse by MovePivot and BeginStep)
       // The rubber for a ball centre and radius, the coordinates moved by trial (null = where they are): depth, normal, radius, and how its point moves with each coordinate
       void ProbeRubber(const V3 &c, const double R, const double *const trial, Hit &h) const
       {
-         const V3 cRel = c - V3(geo.pivot.x + (trial != nullptr ? trial[kPivot] : 0.0), geo.pivot.y, geo.pivot.z);
+         const V3 cRel = c - V3(trial != nullptr ? pivotEndX - (pivotMoveX - trial[kPivot]) : geo.pivot.x, geo.pivot.y, geo.pivot.z);
          RubberContact::BallSI b;
          b.R = R;
          const RubberContact::Probe pr = RubberContact::ProbeSurface(rp, b, geo.ol, geo.angleStart + geo.dirSign * (phi + (trial != nullptr ? trial[kPhi] : 0.0)) - FM::PI / 2.0, cRel);
@@ -302,6 +307,12 @@ namespace BatGroup
          nDof = NumDof();
          gPreEos = phi < p.eosDeg * FM::DEG;
          gGivenX = pulse.Move(h);
+         {   // (reads piece 2: the end place Accept forms, pulse.Advance(h) then MovePivot: pivotRest.x + d at t + h)
+            double d1, v1;
+            pulse.Eval(pulse.t + h, d1, v1);
+            pivotEndX = geo.pivotRest.x + d1;
+            pivotMoveX = gGivenX;
+         }
          gLoad = 0.0;
          k0 = Kin(phi);
          BeginCoil();
@@ -553,12 +564,8 @@ namespace BatGroup
          plungerPinned = true;
          return true;
       }
-      // reads piece 1: during a coil pulse Accept moves the pivot by the pulse (MovePivot), where the trial added its move to the pivot now: a probe now is not the trial's
-      bool ReadKept(bool) const override { return !pulseInStep; }
-      bool pulseInStep = false;   // (not state: the last Accept's, read right after it)
       void Accept(const double *x, const int off, const double h, const bool onStop, double &driveJ, double &lossJ, bool &through) override
       {
-         pulseInStep = pulse.active;
          double stopJ = pendingStopJ, capJ = 0.0;
          pendingStopJ = 0.0;
          hitStop = false;

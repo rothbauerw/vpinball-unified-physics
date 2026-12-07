@@ -57,6 +57,10 @@ BUILT with section 4 as reads piece 1 (2026-12-07, runs/2026-12-07-reads-p1): by
 self-test 0 of 15001. Kept fresh in piece 1 (counted, for the next piece): the two solve exits, the button cap / bat pulse / drop target phase, hinge
 cycle-list items, items with a zero (ball-pair zeros from the test driver's respawn placing a ball on another, testdriver.cpp:42). C1 step-start reads:
 14.4 probed + 6.2 taken from the written result per cycle.
+Piece 2 (2026-12-07, runs/2026-12-07-reads-p2): the two solve exits end with an Eval at the accepted x (counted 0 on C1, Gorgar MB, stress v2: checked
+by code review only); button cap and bat pivot trial poses formed as Accept forms them (bat: pivotEndX - (pivotMoveX - s), exact at the end trial);
+hinge cycle-list reads written. Ball paths byte-identical to piece 1 on all three drives; snapshot 0 of 15001. Section 3 done; zero refusals stay until
+section 1.
 
 ## 4. Cycle end: no reads (AGREED by the user 2026-12-06)
 - Every end value comes from the results written at the last Accept: the energy books (ShapesContactJ / PartContactJ -> ItemHeldJ, g.Energy() of part

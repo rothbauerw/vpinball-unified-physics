@@ -264,12 +264,14 @@ namespace GroupStep
    };
    inline PieceStats pieceStats;
    // reads piece 1 counters (ReadsDesign 3, 4; always on, cheap; logged every 1000 contact cycles and at the table's end, ContactSystem): each caller's reads probed or taken
-   // from the written result of the last Accept, and why a read had none to take (one count per read)
+   // from the written result of the last Accept, and why a read had none to take (one count per read); reads piece 2: the solve exits that end with an Eval at the
+   // accepted x because their last read was at another point
    struct ReadStats
    {
       enum Caller { kStepStart, kAttempt, kEndBooks, kRing, kCallers };
-      enum Why { kOk, kNoAccept, kEnergy, kJoinStamp, kNotRead, kEvent, kCompact, kLocalHit, kNearList, kPose, kLineSearch, kNoiseStop, kOtherExit, kJoined, kZero, kWhys };
-      long long cycles = 0, probed[kCallers] = {}, taken[kCallers] = {}, why[kWhys] = {};
+      enum Why { kOk, kNoAccept, kEnergy, kJoinStamp, kNotRead, kEvent, kCompact, kLocalHit, kPose, kOtherExit, kJoined, kZero, kWhys };
+      enum Exit { kLineSearch, kNoiseStop, kExits };
+      long long cycles = 0, probed[kCallers] = {}, taken[kCallers] = {}, why[kWhys] = {}, exits[kExits] = {};
       static const char *CallerName(const int c)
       {
          static const char *const n[kCallers] = { "step start", "attempt", "end books", "ringStep" };
@@ -278,9 +280,14 @@ namespace GroupStep
       static const char *WhyName(const int w)
       {
          static const char *const n[kWhys] = { "ok", "no Accept at this stamp (cycle's first step, a rebuild)", "energy step", "stamp of a mid-step join", "far or not read in the accepted Eval",
-                                               "event freeze", "compact read", "local_hit", "cycle near list (part)", "part pose (button cap moved, bat pulse, drop target phase)",
-                                               "line search, nothing in range", "noise stop", "other exit (x not the last Eval's)", "contact joined mid-step", "item zero set" };
+                                               "event freeze", "compact read", "local_hit", "part pose (drop target phase)", "other exit (x not the last Eval's)", "contact joined mid-step",
+                                               "item zero set" };
          return n[w];
+      }
+      static const char *ExitName(const int e)
+      {
+         static const char *const n[kExits] = { "line search, nothing in range", "noise stop (tol_end_res > 0)" };
+         return n[e];
       }
    };
    inline ReadStats readStats;
@@ -1189,9 +1196,9 @@ namespace GroupStep
       // step, and whether a ball went through it
       virtual void Accept(const double *x, int off, double h, bool onStop, double &driveJ, double &lossJ, bool &through) = 0;
       virtual void AfterStep(const Group &) {}   // the step taken and the balls moved: what the part keeps of its own shapes' contacts
-      // reads piece 1, after Accept: whether a probe of its surfaces now equals the accepted Eval's trial probe (its pose taken the same way); moved: a coordinate of it
-      // moved in the step. False keeps its contacts' written results unused (probed as before)
-      virtual bool ReadKept(const bool /*moved*/) const { return true; }
+      // reads piece 1, after Accept: whether its contacts' written results stand (a part's trial pose is formed as its Accept forms the pose, reads piece 2); false: an input
+      // of the read changed in Accept (a drop target's phase: its solidity), so its contacts are probed as before
+      virtual bool ReadKept() const { return true; }
       // an energy step (Group::EnergyStep): the state kept and put back (its state records, the same the engine's snapshot copies); its bodies' kinetic energy and all their speeds times s; what a step's forces left for the next one is put back
       void SaveState()
       {
@@ -7697,13 +7704,12 @@ namespace GroupStep
       Buf<long> wSt;               // the stamp Accept made it valid for (0 none; every stamp in use is >= 1)
       Buf<char> wOk;               // Accept's verdict: ReadStats::kOk, else why it is not taken
       Buf<long long> wEv;          // the Eval that read it (evalSerial)
-      Buf<char> rdWhy;             // that read's own kind: kOk a probe, kEvent / kCompact not a probe, kNearList a part's read on the cycle list
+      Buf<char> rdWhy;             // that read's own kind: kOk a probe, kEvent / kCompact not a probe, kZero an item with a zero
       mutable Buf<char> rdKind;    // item k's last end read by ProbeMove: kOk a probe, kEvent a frozen shift, kCompact a compact read
       Buf<double> evX;             // the last Eval's move xv (its first evN unknowns): Accept takes its written results only on the same x
       long long evalSerial = 0;
       int evN = -1;
       double evH = 0.0;
-      int exitWhy = 0;             // the solve's way out that put x back off its last Eval (kLineSearch, kNoiseStop), for the counters
       long energyStamp = -1, joinStamp = -1;   // the stamp an energy step / a mid-step join left (for the counters)
       mutable int niStep = 0;      // the items at the step's start (ChooseStep): one added after it joined mid-step
       std::vector<char> pKept;     // each part's ReadKept at the last Accept (grown with the parts)
@@ -10430,9 +10436,9 @@ namespace GroupStep
             }
             else
                ProbeMove(it, b1, bm, h1, hm);
-            {   // reads piece 1: the written result, this Eval's own end read (Accept takes it if this Eval is the accepted one)
-               const bool listed = nearOn && it.b < 0 && it.nearK >= 0 && shape[it.s]->part >= 0;
-               const char why = rdKind[k] != ReadStats::kOk ? rdKind[k] : listed ? (char)ReadStats::kNearList
+            {   // reads piece 1: the written result, this Eval's own end read (Accept takes it if this Eval is the accepted one). A part contact on its cycle list: the
+                // list's read (reads piece 2: its unlisted pieces are outside the cycle's reach, KeepDesign 4.2)
+               const char why = rdKind[k] != ReadStats::kOk ? rdKind[k]
                                 : it.dZero != 0.0 || !it.tZero.empty() ? (char)ReadStats::kZero : (char)ReadStats::kOk;   // (a zero: Accept's follow-out may change it after this read)
                wEv[k] = evalSerial;
                rdWhy[k] = why;
@@ -12560,7 +12566,6 @@ namespace GroupStep
             skipTripAttempts++;
             skipTripItems += ni;
          }
-         exitWhy = 0;   // (reads piece 1)
          for (int k = 0; k < ni; k++)
          {
             // the start read: the step start's (no copy); a listed part contact's on its cycle list, once per step (reads piece 1); else probed
@@ -12964,6 +12969,7 @@ namespace GroupStep
          bool fullTried = true;
          int back = 0;
          bool gripMoved = false, endValuesHere = false;
+         bool readFresh = false;   // (reads piece 2: the solve ends on a point its last Eval did not read: the end Eval reads it, no trial cache)
          double lastCh = INFINITY;
          int stallCount = 0, sinceBest = 0;
          double stallMin = 0.0, bestMove = INFINITY;
@@ -13071,6 +13077,7 @@ namespace GroupStep
                clampRounds++;
                clampRetake = false;
             }
+            bool backHere = false;   // (reads piece 2: x put back to the move's start below, off this round's Eval: a solve ending this round reads it again)
             // (a part's grip changed since the last round: the residual moved for that too, so no comparison this round)
             if (round > 1 && !gripMoved && rn > rnPrev * (1.0 - 1e-4) && rn > set.tolV && back < 30)
             {
@@ -13106,7 +13113,7 @@ namespace GroupStep
                for (int a = 0; a < nU; a++)   // nothing shorter is in range: go on from where the move started
                   x[a] = xPrev[a];
                InRange(x);
-               exitWhy = ReadStats::kLineSearch;   // (reads piece 1: the counters' reason if Accept takes this x unread)
+               backHere = true;
             }
             back = 0;
             rnPrev = rn;
@@ -13323,7 +13330,12 @@ namespace GroupStep
             if (!moved && !gripMoved)
             {
                converged = true;
-               endValuesHere = true;
+               endValuesHere = !backHere;   // (reads piece 2: x put back by the line search: this round's Eval was at the rejected point; the end values are read at x below)
+               if (backHere)
+               {
+                  readFresh = true;
+                  readStats.exits[ReadStats::kLineSearch]++;
+               }
                break;
             }
             // Solved to the forces' own noise: the moves (and grip changes) have stayed below tolNoise for stallRounds rounds without halving in that time. A
@@ -13357,7 +13369,8 @@ namespace GroupStep
                      {
                         for (int a = 0; a < nU; a++)
                            x[a] = xPrev[a];
-                        exitWhy = ReadStats::kNoiseStop;   // (reads piece 1: the counters' reason)
+                        readFresh = true;   // (reads piece 2: the trial cache is the untaken move's; the end values are read at x below)
+                        readStats.exits[ReadStats::kNoiseStop]++;
                      }
                      converged = true;
                      books.noiseStops++;
@@ -13387,7 +13400,8 @@ namespace GroupStep
          }
          if (endValuesHere)
             return true;
-         return Eval(h, x, Res, nullptr, trialCached);   // the end values at the solution
+         // the end values at the solution; an exit whose x is not the last move's (readFresh, reads piece 2) reads every contact at x, none from the trial cache
+         return Eval(h, x, Res, nullptr, trialCached && !readFresh);
       }
 
       // newton_energy_tol (Settings::newtonEnergyTol): the energy Newton's move d x scale could still change at the point x evaluated, J (INFINITY: a massless
@@ -13506,13 +13520,10 @@ namespace GroupStep
          PinHeld(h);   // (a held ball's move: given)
          for (int p = 0; p < np; p++)   // before the balls move: a part reads their state at the step's start
          {
-            bool moved = false;   // (reads piece 1: a coordinate of the part moved in the step)
-            for (int c = coordOff[p]; c < coordOff[p] + part[p]->NumCoords(); c++)
-               moved = moved || (cUnk[c] >= 0 ? x[cUnk[c]] : ci[c].given) != 0.0;
             double dJ = 0.0, lJ = 0.0;
             bool thr = false;
             part[p]->Accept(x, partOff[p], h, onStop, dJ, lJ, thr);
-            pKept[(size_t)p] = part[p]->ReadKept(moved) ? 1 : 0;
+            pKept[(size_t)p] = part[p]->ReadKept() ? 1 : 0;
             books.driveJ += dJ;
             books.partLossJ += lJ;
             books.through = books.through || thr;
@@ -13654,7 +13665,7 @@ namespace GroupStep
          stamp++;
          {   // reads piece 1 (ReadsDesign 3): the accepted Eval's own reads become the written results for this stamp, where a probe now gives the same answer
             const bool xSame = evN == nUnk && evH == h && std::memcmp((const double *)evX, (const double *)x, sizeof(double) * (size_t)nUnk) == 0;
-            const char gWhy = set.localHit ? (char)ReadStats::kLocalHit : xSame ? (char)ReadStats::kOk : exitWhy != 0 ? (char)exitWhy : (char)ReadStats::kOtherExit;
+            const char gWhy = set.localHit ? (char)ReadStats::kLocalHit : xSame ? (char)ReadStats::kOk : (char)ReadStats::kOtherExit;
             for (int k = 0; k < ni; k++)
             {
                const Item &it = item[k];
@@ -13670,7 +13681,6 @@ namespace GroupStep
                wOk[k] = w;
                wSt[k] = stamp;
             }
-            exitWhy = 0;
          }
          books.driveJ += driveW;
          books.steps++;

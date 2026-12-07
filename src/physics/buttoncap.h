@@ -141,8 +141,6 @@ namespace ButtonCap
    class Part : public GroupStep::BodyPart, public CapState
    {
    public:
-      // reads piece 1: a probe after Accept rounds the cap's place as (q + dq) where the trial took q + dq term by term (ProbeSurface): equal only when it did not move
-      bool ReadKept(const bool moved) const override { return !moved; }
       Part()
       {
          KeepState<CapState>(this);
@@ -247,7 +245,7 @@ namespace ButtonCap
       {
          const double x = c.x - centre.x, y = c.y - centre.y, rho = std::sqrt(x * x + y * y);
          const double cphi = rho > 1e-9 ? x / rho : 1.0, sphi = rho > 1e-9 ? y / rho : 0.0;
-         const JetBumper::Revolve::Near nr = prof.Closest(rho, c.z - centre.z + q + dq, kEdgeMinM);
+         const JetBumper::Revolve::Near nr = prof.Closest(rho, c.z - centre.z + (q + dq), kEdgeMinM);   // (the sink q + dq formed as Accept forms it: the trial pose is the accepted one, bitwise; reads piece 2)
          h.delta = Rb - nr.g;
          h.n = V3(nr.nr * cphi, nr.nr * sphi, nr.nz);
          h.reff = BumperGroup::KappaEff(Rb, nr);

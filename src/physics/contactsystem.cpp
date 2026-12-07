@@ -5455,6 +5455,9 @@ static void LogReadStats(const char *const when)
    o << " no written result (counts):";
    for (int w = 1; w < GroupStep::ReadStats::kWhys; w++)
       o << " " << GroupStep::ReadStats::WhyName(w) << " " << r.why[w] << ";";
+   o << " solve exits read again at x (counts):";   // (reads piece 2)
+   for (int e = 0; e < GroupStep::ReadStats::kExits; e++)
+      o << " " << GroupStep::ReadStats::ExitName(e) << " " << r.exits[e] << ";";
    PLOGI << o.str();
 }
 
