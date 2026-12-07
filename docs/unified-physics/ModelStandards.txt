@@ -184,6 +184,9 @@ e. Every test run writes its pass/fail report to disk the day it runs.
   slopes this way. Catches it: rule 3e; each exact slope against finite differences on both sides of every kink.
 - A stop test on step size alone accepts a stalled line search as solved (F: a step 1300x off; the core's pile paper took 6-415 such steps per case, all under
   7e-8 N, F2). Catches it: accept a step only when the residual itself is under its tolerance (1e-5 N in F2); a stalled search is a failed step, counted.
+- A merged probe depth used as a distance: ProbePatches' depth is the Hertz energy sum of every pressed peak (FoldSum), so a read at a larger radius
+  added hole rims, floor and walls into 2-7 mm of overlap that was not there; the push-out lifted a ball 4.5 mm and froze four (runs/2026-12-07-reads-p5
+  build 5). Catches it: the push-out lines against the build before at the same moment; a distance is read by the nearest-point probe only.
 Each trap names the test that now catches it ("none yet" until one exists); the older entries above get theirs as they are reviewed.
 
 

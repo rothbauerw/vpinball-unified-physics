@@ -38,7 +38,7 @@ struct KeptRead
    void Clear();
 };
 
-// What the group step keeps of a touch between cycles, per surface: touching at the cycle's end, the shear spring's stretch then, the depth its squash counts from (GroupStep Item dZero), and the effective radius it
+// What the group step keeps of a touch between cycles, per surface: touching at the cycle's end, the shear spring's stretch then, and the effective radius it
 // took when it started: held for the life of the touch (ring_model; the law's energy is one function throughout).
 struct SurfaceState
 {
@@ -46,12 +46,9 @@ struct SurfaceState
    RubberContact::V3 xi;
    RubberContact::RollAngle ra;   // the rolling and twist springs' angles then (roll_model 1)
    bool lasting = false;          // lasting_rule: the contact was lasting at the last step (GroupStep::Item::lasting); read only while touching
-   double zero = 0.0, reff = 0.0;
+   double reff = 0.0;
    double kb = 0.0;         // the bend in series this touch started with (a part's surface)
    double ktb = 0.0;        // and its bend across the normal, in series with the shear spring (a wire switch's bent wire)
-   double endDepth = 0.0;   // a part's surface: its depth at the cycle's end, from its zero (a fixed surface's is SurfaceContact::endDepth, the energy check's)
-   std::vector<std::pair<int, double>> tZero;   // a part's union of terms found inside: each term's own zero (GroupStep::Item::tZero), kept with zero
-   std::vector<std::pair<int, double>> tEnd;    // a part's union of terms: each term's depth at the cycle's end, from its own zero (piece id, as endDepth is the union's)
    // patch_friction (plan 2.1): the memory kept on pieces at the cycle's end (GroupStep::Item::pm), whether its last step had 2 or more friction groups, and the ball's centre then
    // (a ball found elsewhere at the next cycle's start was moved outside a step: the list is cleared)
    std::vector<RubberContact::PieceMem> pm;
@@ -131,6 +128,9 @@ public:
    virtual int FinderObjIndex() const { return -1; }
    // The nearest point of the surface to a ball at c
    virtual RubberContact::TubeProbe Probe(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const = 0;
+   // The nearest point over the contact's whole query list, whatever the BallSI's radius (no near pass, which keeps only faces within the query's true R): the push-out's slack
+   // read of a static host at R + reach (contactsystem PushOut). A static mesh: ProbeTriangles over every query face; a tube: Probe (its segment read is exact at any radius)
+   virtual RubberContact::TubeProbe ProbeNearest(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const { return Probe(bs, it, c); }
    // The same, as the group step's law reads it: the ball's contact patch has a size, so a fold under it pushes along the patch's average (a static host: rubbercontact.h BarsTube, BarsTriangles)
    virtual RubberContact::TubeProbe ProbePatch(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const { return Probe(bs, it, c); }
    // The patch list (runs/2026-11-22-per-peak plan 3.1): one entry per pressed patch, each its own depth, normal and gradient over that patch only; one patch: exactly ProbePatch's

@@ -389,7 +389,7 @@ namespace
    }
 
    // patch check mode (VPX_PATCH_CHECK=1, diagnostics only; runs/2026-11-22-per-peak P1): at every ProbePatch of a static host, the patch list's summed (s25, g) against
-   // today's merged answer, both read back from the probes (s25 = (delta - zero)^2.5, g = normal grad (delta - zero)^1.5); relative difference (s25 by s25, g by d^1.5) > 1e-12 is a mismatch
+   // today's merged answer, both read back from the probes (s25 = delta^2.5, g = normal grad delta^1.5); relative difference (s25 by s25, g by d^1.5) > 1e-12 is a mismatch
    bool PatchCheckOn()
    {
       static const bool on = [] { const char *e = std::getenv("VPX_PATCH_CHECK"); return e != nullptr && e[0] == '1'; }();
@@ -403,10 +403,10 @@ namespace
    PatchCheckStats g_patchCheck;
    std::mutex g_patchCheckMu;
 
-   void PatchCompare(const std::string &name, const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &list, const double zero)
+   void PatchCompare(const std::string &name, const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &list)
    {
-      const auto terms = [zero](const RubberContact::TubeProbe &p, double &s25, RubberContact::V3 &g) {
-         const double d = p.delta - zero;
+      const auto terms = [](const RubberContact::TubeProbe &p, double &s25, RubberContact::V3 &g) {
+         const double d = p.delta;
          if (d <= 0.0)
             return;
          const double d15 = d * std::sqrt(d);
@@ -432,9 +432,9 @@ namespace
       if (rel > 1e-12 && st.mism++ < 20)
       {
          std::ostringstream o;
-         o << "Patch check mismatch: object " << name << ", merged depth " << pr.delta - zero << " m, patches " << list.size() << ", depths";
+         o << "Patch check mismatch: object " << name << ", merged depth " << pr.delta << " m, patches " << list.size() << ", depths";
          for (const RubberContact::TubeProbe &p : list)
-            o << " " << p.delta - zero;
+            o << " " << p.delta;
          o << ", rel diff " << rel;
          PLOGW << o.str();
       }
@@ -1819,13 +1819,20 @@ RubberContact::TubeProbe ContactSurfaceHost::Probe(const RubberContact::BallSI &
    return pr;
 }
 
+RubberContact::TubeProbe ContactSurfaceHost::ProbeNearest(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const
+{
+   if (m_surface != nullptr)   // every face of the query list measured (no table, no near pass: the near pass keeps faces within the true R only)
+      return RubberContact::ProbeTriangles(bs, m_surface->tris, it.Faces(c), m_set.edgeRadiusMm * 1e-3, c);
+   return Probe(bs, it, c);
+}
+
 RubberContact::TubeProbe ContactSurfaceHost::ProbePatch(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const
 {
    if (!PatchCheckOn())
       return ProbeList(bs, it, c, nullptr);
    thread_local std::vector<RubberContact::TubeProbe> list;   // check mode (VPX_PATCH_CHECK=1): the patch list beside today's answer, which is returned unchanged
    const RubberContact::TubeProbe pr = ProbeList(bs, it, c, &list);
-   PatchCompare(Name(), pr, list, it.gs.zero);
+   PatchCompare(Name(), pr, list);
    return pr;
 }
 
@@ -1864,15 +1871,14 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::Ball
    RubberContact::FaceTable *const ft = FinderTable(it, c);   // P3a: the ball's measurement table of this object at c (after the inside check, which may re-query)
    checkProf.Tab(ft);
    const TabCheck tabCheck(ft, this, it, c);
-   const std::vector<int> *inL = nullptr, *prL = nullptr;   // P3b: the near pass's faces (as Probe); the bars read only faces within R (kind 0 and plane distance below R - zero)
+   const std::vector<int> *inL = nullptr, *prL = nullptr;   // P3b: the near pass's faces (as Probe); the bars read only faces within R (kind 0 and plane distance below R)
    RubberContact::FaceRead frIn, frPr;
    if (m_surface != nullptr)
       NearLists(ft, it.Faces(c), true, inL, frIn, prL, frPr);
    const RubberContact::FaceRead *const pPr = ft != nullptr ? &frPr : nullptr;
    // every pressed part its own Hertz bar (rubbercontact.h BarsTube / BarsTriangles); the playfield too (its holes are in its faces: meshholes.h)
-   const double z0 = RubberContact::PatchZeros() != nullptr ? 0.0 : it.gs.zero;   // patch_zero (Z2): the group step's per-patch zeros set: raw patches, each shifted in the bars
    if (m_surface != nullptr)
-      return RubberContact::BarsTriangles(bs, m_surface->tris, m_surface->vid, m_surface->nb, *prL, m_set.edgeRadiusMm * 1e-3, c, z0, pPr, &m_surface->fold, out);   // P3b: the near pass's faces (bars only use faces within R)
+      return RubberContact::BarsTriangles(bs, m_surface->tris, m_surface->vid, m_surface->nb, *prL, m_set.edgeRadiusMm * 1e-3, c, pPr, &m_surface->fold, out);   // P3b: the near pass's faces (bars only use faces within R)
    RubberContact::EpProbeLap(RubberContact::kEpTube);   // (VPX_EVAL_PROF: a tube's probe)
    if (RubberContact::EpHook().in)
       RubberContact::EpHook().tube++;
@@ -1881,14 +1887,14 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::Ball
    const int n = (int)m_ptsSI.size();
    const std::vector<int> *segs = nullptr;
    RubberContact::TubeProbe pr;
-   if (SegsOn())   // P5: every bar and joint presses within S - zero of the ball's centre, so every segment holding one is in the list
+   if (SegsOn())   // P5: every bar and joint presses within S of the ball's centre, so every segment holding one is in the list
    {
-      const double need = bs.R + m_radiusSI - z0;
+      const double need = bs.R + m_radiusSI;
       const RubberContact::TubeProbe p0 = ProbeSegs(bs, it, c, need, segs);
-      pr = RubberContact::BarsTube(bs, m_ptsSI.data(), n, m_radiusSI, c, m_tubePre, z0, segs, &p0, out);
+      pr = RubberContact::BarsTube(bs, m_ptsSI.data(), n, m_radiusSI, c, m_tubePre, segs, &p0, out);
       if (FinderCheckOn())   // check mode: the whole tube's answer
       {
-         const RubberContact::TubeProbe w = RubberContact::BarsTube(bs, m_ptsSI.data(), n, m_radiusSI, c, m_tubePre, z0);
+         const RubberContact::TubeProbe w = RubberContact::BarsTube(bs, m_ptsSI.data(), n, m_radiusSI, c, m_tubePre);
          g_segStats.checks[1]++;
          if (!SameProbe(w, pr))
             g_segStats.mismatch[1]++;
@@ -1896,7 +1902,7 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::Ball
       }
    }
    else
-      pr = RubberContact::BarsTube(bs, m_ptsSI.data(), n, m_radiusSI, c, m_tubePre, z0, nullptr, nullptr, out);
+      pr = RubberContact::BarsTube(bs, m_ptsSI.data(), n, m_radiusSI, c, m_tubePre, nullptr, nullptr, out);
    if (prof)
    {
       g_segStats.calls[1]++;
@@ -2000,7 +2006,7 @@ int ContactSurfaceHost::PathReach(const SurfaceContact &it, const RubberContact:
 // bends toward ((c - joint) . dn > 0, TubePre; a bend with no horizontal direction, dnOk false, counts as inside; a straight joint joins, as a flat edge). Each piece's nearest point
 // by the probe's own measurement (the ball's table), a face skipped when its box cannot beat the piece's best so far. Not entries: the piece the probe's answer comes from (seg)
 // and a pressed piece (in the answer's patches). Then the ridges as entries (a static mesh: rs): a pass about to let go (its depth, its
-// normal turned: the depth falls at v . n) and an unpressed shared edge between two pressed patches (its gap from R - zero). A cord band moves with its cord: none.
+// normal turned: the depth falls at v . n) and an unpressed shared edge between two pressed patches (its gap from R). A cord band moves with its cord: none.
 // touchable_faces (a static mesh, runs/2026-11-23-touch-pieces/design_D.md, rule D2 runs/2026-11-23-touch-d2/brief.md): the list's faces in flat groups (joined through flat
 // shared edges only, fold 0: a chain never leaves the plane, so never goes round a corner); each group one entry at its nearest point as a piece above, except the group of a
 // pressed face (the probe's patches), of a face sharing an uncut edge with a pressed face (cut B's test as above) and of the probe's own
@@ -2043,7 +2049,6 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
          posOf[L[j]] = j;
       }
       const bool withFold = sf.fold.size() == sf.tris.size();
-      const std::vector<std::pair<int, double>> *const zl = RubberContact::PatchZeros();   // patch_zero (D3): each piece from its own patch's zero (its faces' entries; none: 0), final
       if (ContactSettings::Get().touchableFaces)   // touchable_faces (design_D.md, rule D2): one entry per flat group of the list
       {
          thread_local std::vector<char> skip;    // per list position: its group is no entry (pressed, sharing an uncut edge with a pressed face, or seg)
@@ -2079,11 +2084,9 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
          pressed.clear();
          RubberContact::FaceTable *const ft = FinderTable(it, c);   // (the probe's measurements, at the same c)
          const RubberContact::FaceRead frd { ft, nullptr };
-         for (const int q : rs.pieces.id)   // pressed: a face in the probe's patches (the per-patch zero: and pressed past its own patch's zero; one under it is still an entry)
+         for (const int q : rs.pieces.id)   // pressed: a face in the probe's patches
             if (q >= 0 && q != RubberContact::PatchPieceList::kNoPiece && q < (int)sf.tris.size())
             {
-               if (zl != nullptr && mark[q] == stamp && bs.R - std::sqrt(frd.At((size_t)posOf[q], sf.tris[q], c).d2) - RubberContact::PieceZero(*zl, q) <= 0.0)
-                  continue;
                pressed.push_back(q);
             }
          for (const int i : pressed)   // a pressed face and each face of the list sharing an uncut edge with it (the contact rolls onto it as one): no chaining
@@ -2136,25 +2139,20 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
                bestN[p] = t.n;
             }
          }
-         thread_local std::vector<double> pzG;   // patch_zero: per flat group, the largest of its faces' patch zeros (as the grouping below does per piece)
-         pzG.assign(ng, 0.0);
-         if (zl != nullptr)
-            for (int j = 0; j < nL; j++)
-               pzG[pid[j]] = std::max(pzG[pid[j]], RubberContact::PieceZero(*zl, L[j]));
          for (int p = 0; p < ng; p++)
          {
             if (skipG[p] || !(bestD2[p] < INFINITY))
                continue;
             const double d = std::sqrt(bestD2[p]);
-            const double raw = bs.R - d - pzG[p];   // (patch_zero: from its patch's zero; else before the item's zero, ZeroHit takes it off)
-            if (raw > (zl != nullptr ? 0.0 : it.gs.zero) || d <= 1e-12)
+            const double raw = bs.R - d;
+            if (raw > 0.0 || d <= 1e-12)
                continue;   // pressed (in the probe's answer), or the centre on the face (no normal)
             V3 n = bestN[p];
             if ((c - bestP[p]).Dot(n) < 0.0)
                n = n * -1.0;
             if (bestK[p] != 0)   // (nearest on an edge or a corner: toward it)
                n = (c - bestP[p]) / d;
-            out.push_back({ raw, n, zl != nullptr });
+            out.push_back({ raw, n });
          }
       }
       else
@@ -2226,31 +2224,26 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
                bestN[p] = t.n;
             }
          }
-         thread_local std::vector<double> pz;
-         pz.assign(npc, 0.0);
-         if (zl != nullptr)
-            for (int j = 0; j < nL; j++)
-               pz[pid[j]] = std::max(pz[pid[j]], RubberContact::PieceZero(*zl, L[j]));
          for (int p = 0; p < npc; p++)
          {
             if (hasSeg[p] || !(bestD2[p] < INFINITY))
                continue;
             const double d = std::sqrt(bestD2[p]);
-            const double raw = bs.R - d - pz[p];   // (patch_zero: from its patch's zero; else before the item's zero, ZeroHit takes it off)
-            if (raw > (zl != nullptr ? 0.0 : it.gs.zero) || d <= 1e-12)
+            const double raw = bs.R - d;
+            if (raw > 0.0 || d <= 1e-12)
                continue;   // pressed: in the probe's answer (its patches)
             V3 n = bestN[p];
             if ((c - bestP[p]).Dot(n) < 0.0)
                n = n * -1.0;
             if (bestK[p] != 0)
                n = (c - bestP[p]) / d;
-            out.push_back({ raw, n, zl != nullptr });
+            out.push_back({ raw, n });
          }
       }
       // the ridges (a ridge about to press, a pass about to let go)
       for (const RubberContact::PeakTerm &t : rs.passes)   // a pass about to let go: its depth falls at v . n
          if (t.s < 0.0 && t.d > 0.0)
-            out.push_back({ -t.d, t.n * -1.0, true });
+            out.push_back({ -t.d, t.n * -1.0 });
       thread_local std::vector<std::pair<int, int>> fp;   // (pressed face, its patch)
       const RubberContact::PatchPieceList &pp = rs.pieces;
       const int np = (int)pp.off.size() - 1;
@@ -2261,7 +2254,7 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
             for (int q = pp.off[p]; q < pp.off[p + 1]; q++)
                if (pp.id[q] >= 0 && pp.id[q] != RubberContact::PatchPieceList::kNoPiece)
                   fp.emplace_back(pp.id[q], p);
-         const double S = bs.R - (zl != nullptr ? 0.0 : it.gs.zero);   // (patch_zero: an edge between two patches is in neither: zero 0)
+         const double S = bs.R;
          for (const auto &f : fp)
             for (int e = 0; e < 3; e++)
             {
@@ -2283,7 +2276,7 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
                const double dist = dv.Length();
                if (dist <= 1e-12 || dist <= S)
                   continue;   // (pressed: the patches are linked by it)
-               out.push_back({ S - dist, dv / dist, true });
+               out.push_back({ S - dist, dv / dist });
             }
       }
       return;
@@ -2303,8 +2296,6 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
       segs = &allSegs;
    }
    const RubberContact::TubePre &pre = m_tubePre;
-   const std::vector<std::pair<int, double>> *const zl = RubberContact::PatchZeros();   // patch_zero (D3): each run from its own patch's zero (its segments' and joints' entries; none: 0), final
-   double zr = 0.0;
    bool open = false, holds = false;
    double b2 = INFINITY;
    V3 bp;
@@ -2313,14 +2304,13 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
       if (open && !holds && b2 < INFINITY)
       {
          const double d = std::sqrt(b2);
-         const double raw = bs.R + m_radiusSI - d - zr;
-         if (raw <= (zl != nullptr ? 0.0 : it.gs.zero) && d > 1e-12)   // (a pressed piece is in the probe's answer)
-            out.push_back({ raw, (c - bp) / d, zl != nullptr });
+         const double raw = bs.R + m_radiusSI - d;
+         if (raw <= 0.0 && d > 1e-12)   // (a pressed piece is in the probe's answer)
+            out.push_back({ raw, (c - bp) / d });
       }
       open = false;
       holds = false;
       b2 = INFINITY;
-      zr = 0.0;
    };
    for (const int i : *segs)   // (index order)
    {
@@ -2331,8 +2321,6 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
          flush();
       open = true;
       prev = i;
-      if (zl != nullptr)
-         zr = std::max(zr, std::max(RubberContact::PieceZero(*zl, i), std::max(RubberContact::PieceZero(*zl, -(i + 1)), RubberContact::PieceZero(*zl, -(i + 2)))));
       if (i == seg)
          holds = true;
       const double L2 = pre.L2[i];
@@ -2355,7 +2343,7 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
 // window. A mesh: each shared edge between two faces of the ball's list (it.Faces, the finder's list the probe uses), from its lower face, both faces with area: BarsTriangles' link
 // for MergeBars (an edge pressed joins its two faces). A tube (3 points or more, as BarsTube): each joint of the list's segments, linked to each segment that meets there (BarsTube
 // joins a pressed joint to a pressed foot of either segment; two pressed joints of one segment are joined through it: BarsTube's joint-joint link). The window: the t in [0, 1] where the
-// piece is within R - zero of the centre (a tube's R + its radius - zero; the probe's depth > 0), closed form (RubberContact::LinkWinSeg, LinkWinPt). A cord band: none.
+// piece is within R of the centre (a tube's R + its radius; the probe's depth > 0), closed form (RubberContact::LinkWinSeg, LinkWinPt). A cord band: none.
 // Scratch per thread, capacity reused
 void ContactSurfaceHost::LinkWindows(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c0, const RubberContact::V3 &c1,
                                      std::vector<RubberContact::LinkWindow> &out) const
@@ -2380,7 +2368,7 @@ void ContactSurfaceHost::LinkWindows(const RubberContact::BallSI &bs, const Surf
    if (m_surface != nullptr)
    {
       const RubberSurface &sf = *m_surface;
-      const double r = bs.R - (RubberContact::PatchZeros() != nullptr ? 0.0 : it.gs.zero);   // (patch_zero, D4: reach with no zero)
+      const double r = bs.R;
       if (r <= 0.0 || sf.nb.size() != sf.tris.size())
          return;
       const std::vector<int> &L0 = it.Faces(c0), &L1 = it.Faces(c1);
@@ -2391,8 +2379,7 @@ void ContactSurfaceHost::LinkWindows(const RubberContact::BallSI &bs, const Surf
    const int n = (int)m_ptsSI.size();
    if (n < 3)
       return;
-   const double zLw = RubberContact::PatchZeros() != nullptr ? 0.0 : it.gs.zero;   // (patch_zero, D4: reach with no zero)
-   const double r = bs.R + m_radiusSI - zLw;
+   const double r = bs.R + m_radiusSI;
    if (r <= 0.0)
       return;
    const V3 *const pts = m_ptsSI.data();
@@ -2401,7 +2388,7 @@ void ContactSurfaceHost::LinkWindows(const RubberContact::BallSI &bs, const Surf
    thread_local std::vector<int> allSegs;
    const std::vector<int> *segs;
    if (SegsOn())   // the ball's query: every segment within reach of the move (as PathReach)
-      segs = &SegsFor(it, c0 + m * 0.5, r + zLw + 0.5 * m.Length() + 1e-9);
+      segs = &SegsFor(it, c0 + m * 0.5, r + 0.5 * m.Length() + 1e-9);
    else
    {
       allSegs.resize((size_t)(n - 1));

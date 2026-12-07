@@ -340,12 +340,12 @@ namespace RubberContact
    {
       double s25 = 0.0;
       V3 g;
-      void Finish(TubeProbe &pr, const double zero) const
+      void Finish(TubeProbe &pr) const
       {
          const double d = std::pow(s25, 0.4);
          const V3 gr = g / (d * std::sqrt(d));
          const double gl = gr.Length();
-         pr.delta = d + zero;
+         pr.delta = d;
          if (gl > 1e-6)
          {
             pr.normal = gr / gl;
@@ -1210,15 +1210,15 @@ namespace RubberContact
    }
 
    // ---- Every part of one surface that presses the ball is its own Hertz bar (to-do 1.33, piece 2) ----
-   // The depth over the surface, d(x) = R + rho - dist(c, x) - zero, has a peak on each part pressing the ball. Two peaks joined over the surface by a path that stays pressed are one
+   // The depth over the surface, d(x) = R + rho - dist(c, x), has a peak on each part pressing the ball. Two peaks joined over the surface by a path that stays pressed are one
    // contact up to the lowest point of the best such path (the hump, a shared edge or a joint): the stored energy is the level form E = sum over peaks of V(d) - V(pass), pass the
    // hump where the peak joins a deeper one (0 if it never does), V the Hertz potential ~ d^2.5. For Hertz it is one depth with the same energy, the generalised fold sum
-   // s25 = sum (d^2.5 - pass^2.5), g = sum (d^1.5 n - pass^1.5 n'), delta = s25^0.4 + zero, n = g / |g|, grad = |g| / s25^0.6 (FoldSum::Finish), n' the hump's normal.
+   // s25 = sum (d^2.5 - pass^2.5), g = sum (d^1.5 n - pass^1.5 n'), delta = s25^0.4, n = g / |g|, grad = |g| / s25^0.6 (FoldSum::Finish), n' the hump's normal.
    // The peaks and humps come from a union-find over the pieces taken deepest first (a merge tree): a piece with no pressed neighbour starts a peak; a piece that touches two
    // groups joins them at its own depth, the shallower group's peak passing there. A piece that joins a deeper group passes at its own depth: d = pass, it adds exactly nothing.
    struct BarNode
    {
-      double d;      // depth above the found-inside zero, m
+      double d;      // depth, m
       V3 n;          // the depth's gradient direction at the piece (surface -> ball centre)
       int order;     // on equal depths: pieces (0) before the humps that join them (1)
       double r = 0.0;   // peak_slope: the distance from the ball's centre to the piece's nearest point, about which n turns as the ball moves (0: a face's inside, n fixed)
@@ -1229,7 +1229,7 @@ namespace RubberContact
    // peak. MergeBars writes it when it finds 2 or more peaks and empties it otherwise; thread-local, capacity reused (no allocation per step once grown).
    struct PeakTerm
    {
-      double s, d, r;   // sign, depth above the zero (m), turning distance (m, 0 none)
+      double s, d, r;   // sign, depth (m), turning distance (m, 0 none)
       V3 n;
       V3 t;             // a line piece's unit axis (BarNode::t), 0 none
    };
@@ -1256,7 +1256,7 @@ namespace RubberContact
       V3 a, b;
       V3 c;   // level_stiffness (fault B2): kind 3, a mesh face's own triangle a-b-c (PieceData only; its depth elsewhere from its closest point, ClosestOnTriangle)
    };
-   // level_stiffness (B-lin, plan 2.4b): one pressed piece beside its id: its depth (raw, as a probe's delta: the zero added back), its normal (the depth's gradient direction), its own
+   // level_stiffness (B-lin, plan 2.4b): one pressed piece beside its id: its depth (as a probe's delta), its normal (the depth's gradient direction), its own
    // signed geometry (PieceGeo, as above for the piece itself; a mesh face: kind 3, its triangle) and its two neighbours in the merge tree (static from the ids: a mesh edge -(1 + 3 t + e) joins faces t and
    // nb[t][e]; a tube segment i joins joints -(i + 1), -(i + 2); a joint -(j + 1) joins segments j - 1 and j (a ring's joint 0: n - 2 and 0); kNoPiece none, a face has none)
    struct PieceData
@@ -1308,9 +1308,8 @@ namespace RubberContact
    // step pieces (runs/2026-11-22-ringcap design 2.4, 2.7): one entry of a static surface's step-start lookup for the shared step rule: another convex piece in reach, or a ridge
    struct StepPiece
    {
-      double d;      // its depth (> 0 pressed, < 0 the gap): a piece's R (+ a tube's radius) - distance before the item's zero; a ridge's already from the zero (zeroed)
+      double d;      // its depth (> 0 pressed, < 0 the gap): a piece's R (+ a tube's radius) - distance; a ridge's the pass's depth or the edge's gap
       V3 n;          // its normal (surface -> ball centre): the closing speed is -v . n
-      bool zeroed;
    };
    // link_windows (rule T, to-do 1.33; runs/2026-11-23-link-rule brief_code.md, rule_t.py): one link of a static surface pressed during the step's straight move c(t) = c0 + t (c1 - c0):
    // the pieces it joins (ids as the probe's: face t, tube segment i, tube joint -(j + 1)) and the part of the move [t0, t1] (0 <= t0 <= t1 <= 1) where it is within reach of the centre
@@ -1535,114 +1534,6 @@ namespace RubberContact
       return peaks;
    }
 
-   // patch_zero (to-do 1.33 piece 2b-3; runs/2026-11-23-zero-patch brief_code.md Z1, Z2, D6): the live found-inside zeros of the static item being probed, (piece id, its patch's
-   // zero) (GroupStep::Item::tZero), set by the group step around its probe of that item; null: the probe takes the scalar zero it is given. Set (even empty): the caller passes
-   // zero 0, the patches are found on raw depth and each is shifted by its own zero (a patch with no entry: 0)
-   inline const std::vector<std::pair<int, double>> *&PatchZeros()
-   {
-      thread_local const std::vector<std::pair<int, double>> *p = nullptr;
-      return p;
-   }
-   // patch_zero (rule 5, brief_code.md Z5): true: each node takes its own piece's entry (none: 0) instead of its patch's largest: a joined patch's parts with the zeros they carried
-   inline bool &PatchZerosPerPiece()
-   {
-      thread_local bool on = false;
-      return on;
-   }
-   // patch_zero (F2): set by ShiftedBars when a raw patch's pieces carry different entries (its largest taken: a net); the group step clears and reads it around its probe
-   inline bool &PatchZeroNet()
-   {
-      thread_local bool on = false;
-      return on;
-   }
-   inline double PieceZero(const std::vector<std::pair<int, double>> &zl, const int id)
-   {
-      for (const std::pair<int, double> &z : zl)
-         if (z.first == id)
-            return z.second;
-      return 0.0;
-   }
-   // patch_zero (Z2): one raw patch's shifted answer: its fold sum over its shifted nodes, its deepest node (raw and shifted alike: one zero per patch) and that node's shifted depth
-   struct ZeroPatch
-   {
-      FoldSum sum;
-      int deep = -1;
-      double top = 0.0;
-      double z = 0.0;
-   };
-   // patch_zero (Z2): nodes, adj RAW (the probe's zero 0), piece each node's id. The raw patches (MergeBars), each one's zero = the largest entry of zl among its pieces, then the
-   // level form of every patch on its own nodes shifted by its zero (d - z_p; a node at or below 0 drops out), all in one MergeBars: no link joins two raw patches, so the sums add.
-   // Returns the shifted peaks; sum the shifted fold sum; zp one entry per raw patch (MergeBars' order); nodeZ each node's patch zero. NodePatch() is left the RAW one; PeakTerms()
-   // as MergeBars on the shifted nodes leaves it (2 or more shifted peaks: the list)
-   inline int ShiftedBars(const std::vector<BarNode> &nodes, const std::vector<std::pair<int, int>> &adj, const std::vector<int> &piece, const std::vector<std::pair<int, double>> &zl,
-                          FoldSum &sum, std::vector<ZeroPatch> &zp, std::vector<double> &nodeZ)
-   {
-      thread_local std::vector<PatchSum> rawP, shP;
-      thread_local std::vector<int> npRaw, shOf, orig;
-      thread_local std::vector<BarNode> sn;
-      thread_local std::vector<std::pair<int, int>> sa;
-      FoldSum rawSum;
-      MergeBars(nodes, adj, rawSum, &rawP);
-      npRaw = NodePatch();
-      const int m = (int)nodes.size(), np = (int)rawP.size();
-      zp.assign(np, ZeroPatch());
-      for (int x = 0; x < m; x++)
-         if (npRaw[x] >= 0)
-            zp[npRaw[x]].z = std::max(zp[npRaw[x]].z, PieceZero(zl, piece[x]));
-      if (!PatchZerosPerPiece())   // F2: an entry below its patch's largest (pieces with no entry are not counted)
-         for (int x = 0; x < m; x++)
-            if (npRaw[x] >= 0)
-            {
-               const double e = PieceZero(zl, piece[x]);
-               if (e > 0.0 && e < zp[npRaw[x]].z)
-                  PatchZeroNet() = true;
-            }
-      nodeZ.assign(m, 0.0);
-      sn.clear();
-      orig.clear();
-      shOf.assign(m, -1);
-      for (int x = 0; x < m; x++)
-      {
-         const double z = PatchZerosPerPiece() ? PieceZero(zl, piece[x]) : npRaw[x] >= 0 ? zp[npRaw[x]].z : 0.0;
-         nodeZ[x] = z;
-         if (nodes[x].d - z > 0.0)
-         {
-            shOf[x] = (int)sn.size();
-            BarNode b = nodes[x];
-            b.d -= z;
-            sn.push_back(b);
-            orig.push_back(x);
-         }
-      }
-      for (int p = 0; p < np; p++)
-      {
-         zp[p].deep = rawP[p].deep;
-         zp[p].top = nodes[rawP[p].deep].d - zp[p].z;
-      }
-      sa.clear();
-      for (const std::pair<int, int> &e : adj)
-         if (shOf[e.first] >= 0 && shOf[e.second] >= 0)
-            sa.emplace_back(shOf[e.first], shOf[e.second]);
-      int peaks = 0;
-      if (sn.empty())
-      {
-         PeakTerms().clear();
-         OnePeak().s = 0.0;
-      }
-      else
-      {
-         peaks = MergeBars(sn, sa, sum, &shP);
-         for (const PatchSum &q : shP)   // each shifted patch into the raw patch it lies in
-         {
-            const int p = npRaw[orig[q.deep]];
-            zp[p].sum.s25 += q.sum.s25;
-            zp[p].sum.g = zp[p].sum.g + q.sum.g;
-         }
-      }
-      NodePatch() = npRaw;
-      return peaks;
-   }
-
    // The nearest point of segment p0 -> p1 (the ends exactly at a clamp, so two pieces that meet at a corner report the same bits there)
    inline V3 SegNearest(const V3 &p0, const V3 &p1, const V3 &c)
    {
@@ -1734,7 +1625,7 @@ namespace RubberContact
    // A tube (centreline pts, n points; a closed ring repeats its first point at the end, the two are one joint): the pieces are the segments' inside nearest points and the joints.
    // One peak: ProbeTube's result unchanged. More: the level form above, reff and the nearest point kept from the deepest (held reff, piece 2).
    // segs, pr0 (shared_finder P5): the segments to read, in index order, and their probe (ProbeTube's result, given by the caller); null: all, probed here
-   inline TubeProbe BarsTube(const BallSI &ball, const V3 *pts, const int n, const double rho, const V3 &c, const TubePre &pre, const double zero, const std::vector<int> *segs = nullptr,
+   inline TubeProbe BarsTube(const BallSI &ball, const V3 *pts, const int n, const double rho, const V3 &c, const TubePre &pre, const std::vector<int> *segs = nullptr,
                              const TubeProbe *pr0 = nullptr, std::vector<TubeProbe> *patchesOut = nullptr)
    {
       TubeProbe pr = pr0 != nullptr ? *pr0 : ProbeTube(ball, pts, n, rho, c, &pre);
@@ -1749,13 +1640,8 @@ namespace RubberContact
          }
          return pr;
       };
-      const std::vector<std::pair<int, double>> *const zl = PatchZeros();   // patch_zero: set, the caller passed zero 0 (Z2)
-      if (!pr.overlap || pr.seg < 0 || pr.reff <= 0.0 || pr.delta <= zero || n < 3)
-      {
-         if (zl != nullptr && pr.overlap && pr.seg >= 0)   // patch_zero: the one piece, shifted by its patch's zero
-            pr.delta -= PieceZero(*zl, pr.seg);
+      if (!pr.overlap || pr.seg < 0 || pr.reff <= 0.0 || pr.delta <= 0.0 || n < 3)
          return one();
-      }
       const double S = ball.R + rho;
       const bool ring = pts[0].x == pts[n - 1].x && pts[0].y == pts[n - 1].y && pts[0].z == pts[n - 1].z;
       const int nv = ring ? n - 1 : n;   // joints: point n-1 of a ring is joint 0
@@ -1774,7 +1660,7 @@ namespace RubberContact
          {
             const V3 dv = c - pts[j];
             const double dist = dv.Length();
-            const double d = S - dist - zero;
+            const double d = S - dist;
             jointNode[j] = -1;
             if (d > 0.0 && dist > 1e-12)
             {
@@ -1790,7 +1676,7 @@ namespace RubberContact
       {
          const int i = segs != nullptr ? (*segs)[k] : k;
          const V3 dm = c - pre.mid[i];
-         const double lim = S - zero + pre.rad[i];
+         const double lim = S + pre.rad[i];
          if (dm.Dot(dm) > lim * lim)
             continue;
          const int j0 = joint(i), j1 = joint(i + 1);
@@ -1799,7 +1685,7 @@ namespace RubberContact
          {
             const V3 dv = c - (pts[i] + pre.t[i] * s);
             const double dist = dv.Length();
-            const double d = S - dist - zero;
+            const double d = S - dist;
             if (d > 0.0 && dist > 1e-12)
             {
                const int k = (int)nodes.size();
@@ -1841,7 +1727,7 @@ namespace RubberContact
          for (size_t x = 0; x < nodes.size(); x++)
          {
             PieceData &p = nodePd[x];
-            p.d = nodes[x].d + zero;
+            p.d = nodes[x].d;
             p.n = nodes[x].n;
             p.g = tubeGeo((int)x);
             const int s = nodeSeg[x];
@@ -1860,80 +1746,6 @@ namespace RubberContact
             }
          }
       };
-      if (zl != nullptr)   // patch_zero (Z2): the raw patches, each shifted by its own zero; the merged answer and the patch list from the shifted level form
-      {
-         if (nodes.empty())
-         {
-            pr.delta -= PieceZero(*zl, pr.seg);
-            return one();
-         }
-         thread_local std::vector<ZeroPatch> zp;
-         thread_local std::vector<double> nodeZ;
-         const int peaks = ShiftedBars(nodes, adj, nodeSeg, *zl, sum, zp, nodeZ);
-         const int rawTop = DeepestNode(nodes);
-         const TubeProbe base = pr;   // the raw deepest piece's probe
-         const auto alone = [&](const int x) {   // a node's piece probed alone: a segment, or a joint as the segments that meet there (index order)
-            if (x == rawTop)
-               return base;
-            thread_local std::vector<int> one2;
-            const int s = nodeSeg[x];
-            one2.clear();
-            if (s >= 0)
-               one2.push_back(s);
-            else
-            {
-               const int j = -s - 1;
-               if (j > 0)
-                  one2.push_back(j - 1);
-               if (j < n - 1)
-                  one2.push_back(j);
-               if (ring && j == 0)
-                  one2.push_back(n - 2);
-            }
-            const int hint = pre.hint;
-            const TubeProbe q = ProbeTube(ball, pts, n, rho, c, &pre, &one2);
-            pre.hint = hint;
-            return q;
-         };
-         int best = 0;   // the patch whose deepest node is deepest after the shift: the merged answer keeps its reff, point and seg
-         for (int p = 1; p < (int)zp.size(); p++)
-            if (zp[p].top > zp[best].top)
-               best = p;
-         pr = alone(zp[best].deep);
-         if (peaks > 0)
-            sum.Finish(pr, 0.0);
-         else   // no node above its zero: the gap is the deepest shifted node's
-         {
-            pr.delta = zp[best].top;
-            pr.normal = nodes[zp[best].deep].n;
-            pr.grad = 1.0;
-         }
-         if (patchesOut != nullptr)
-         {
-            patchesOut->clear();
-            for (const ZeroPatch &p : zp)
-            {
-               TubeProbe q = alone(p.deep);
-               if (p.sum.s25 > 0.0)
-                  p.sum.Finish(q, 0.0);
-               else
-               {
-                  q.delta = p.top;
-                  q.normal = nodes[p.deep].n;
-                  q.grad = 1.0;
-               }
-               patchesOut->push_back(q);
-            }
-            tubePd();
-            for (size_t x = 0; x < nodes.size(); x++)   // (B-lin: each piece's depth from its patch's zero)
-               nodePd[x].d -= nodeZ[x];
-            FillPatchPieces(nodeSeg, nodePd, (int)zp.size());
-            for (const ZeroPatch &p : zp)
-               PatchPieces().geo.push_back(tubeGeo(p.deep));
-            pcs = true;
-         }
-         return pr;
-      }
       if (MergeBars(nodes, adj, sum, patchesOut != nullptr ? &patches : nullptr) <= 1)
       {
          if (patchesOut != nullptr)
@@ -1946,7 +1758,7 @@ namespace RubberContact
          return one();
       }
       const TubeProbe base = pr;   // the deepest piece's probe (reff, point, seg)
-      sum.Finish(pr, zero);
+      sum.Finish(pr);
       if (patchesOut != nullptr)
       {
          if (patches.size() <= 1)
@@ -1986,7 +1798,7 @@ namespace RubberContact
                q = ProbeTube(ball, pts, n, rho, c, &pre, &one1);
                pre.hint = hint;
             }
-            p.sum.Finish(q, zero);
+            p.sum.Finish(q);
             patchesOut->push_back(q);
          }
          tubePd();
@@ -2150,7 +1962,7 @@ namespace RubberContact
    // (a face's inside nearest point, or the deepest of its edges where the nearest point is on the rim) and the shared edges between two of them (the humps).
    // One peak: ProbeTriangles' result unchanged. More: the level form, reff and the nearest point kept from the deepest.
    inline TubeProbe BarsTriangles(const BallSI &ball, const std::vector<SurfaceTri> &tris, const std::vector<std::array<int, 3>> &vid, const std::vector<std::array<int, 3>> &nb,
-                                  const std::vector<int> &cand, const double edgeRho, const V3 &c, const double zero, const FaceRead *fr = nullptr,
+                                  const std::vector<int> &cand, const double edgeRho, const V3 &c, const FaceRead *fr = nullptr,
                                   const std::vector<std::array<int8_t, 3>> *fold = nullptr, std::vector<TubeProbe> *patchesOut = nullptr)
    {
       EpProbeLap(kEpFaces);   // (VPX_EVAL_PROF: the face distance loop; counts)
@@ -2219,15 +2031,12 @@ namespace RubberContact
          to += t - profT;
          profT = t;
       };
-      const std::vector<std::pair<int, double>> *const zl = PatchZeros();   // patch_zero: set, the caller passed zero 0 (Z2)
-      if (!pr.overlap || pr.seg < 0 || pr.reff <= 0.0 || pr.delta <= zero || cand.size() < 2 || nb.size() != tris.size())
+      if (!pr.overlap || pr.seg < 0 || pr.reff <= 0.0 || pr.delta <= 0.0 || cand.size() < 2 || nb.size() != tris.size())
       {
          if (EpHook().in)
             EpHook().early++;
          if (profS)
             ContactProf::CD().bRetProbe++;
-         if (zl != nullptr && pr.overlap && pr.seg >= 0)   // patch_zero: the one piece, shifted by its patch's zero
-            pr.delta -= PieceZero(*zl, pr.seg);
          return one();
       }
       if (profS)
@@ -2236,7 +2045,7 @@ namespace RubberContact
       // edges and no shared edge between two of them is concave toward c (b on c's side of plane A and a on c's side of plane B; fold built at load, RubberSurface::Link). Then the face
       // pass, edge pass and merge are skipped, if the listed pieces give one peak (the one-peak test below). Check mode (VPX_FINDER_CHECK=1) runs the full law on every skippable call and counts any that ends with more than one peak.
       bool cbSkip = false;
-      if (zl == nullptr && fold != nullptr && fold->size() == tris.size() && fr != nullptr && fr->t != nullptr && fr->t->useNear && &cand == &fr->t->inI)   // (patch_zero: the full law, each patch's pieces needed for its zero)
+      if (fold != nullptr && fold->size() == tris.size() && fr != nullptr && fr->t != nullptr && fr->t->useNear && &cand == &fr->t->inI)
       {
          thread_local std::vector<uint32_t> mark;   // stamp: in the set; stamp + 1: reached
          thread_local std::vector<int> st;
@@ -2369,14 +2178,14 @@ namespace RubberContact
             dist = sl->dist;
             nOut = sl->n;
          }
-         return dist > 1e-12 ? ball.R - dist - zero : -1.0;
+         return dist > 1e-12 ? ball.R - dist : -1.0;
       };
-      // a probed face's node: its depth above the zero d (<= 0: not pressed), normal nn, and the rim's deepest edge rimE (-1 the face's inside); the face pass and cut B
+      // a probed face's node: its depth d (<= 0: not pressed), normal nn, and the rim's deepest edge rimE (-1 the face's inside); the face pass and cut B
       const auto faceNode = [&](const FaceHit &fh, double &d, V3 &nn, int &rimE) {
          const SurfaceTri &T = tris[fh.i];
          d = -1.0;
          rimE = -1;
-         if (std::abs((c - T.a).Dot(T.n)) >= ball.R - zero)
+         if (std::abs((c - T.a).Dot(T.n)) >= ball.R)
             return;   // every point of the face and its edges is at least the plane distance away: depth <= 0
          if (!T.area)
             return;   // zero area: no face (MakeSurfaceTri)
@@ -2386,7 +2195,7 @@ namespace RubberContact
             const double dist = std::sqrt(fh.d2);   // = dv.Length()
             if (dist <= 1e-12)
                return;
-            d = ball.R - dist - zero;
+            d = ball.R - dist;
             nn = dv.Dot(T.n) < 0.0 ? T.n * -1.0 : T.n;
          }
          else
@@ -2425,7 +2234,7 @@ namespace RubberContact
                if (d <= 0.0)
                   continue;
                PieceData p;
-               p.d = d + zero;
+               p.d = d;
                p.n = nn;
                p.g = FaceGeo(tris[fh.i]);   // (B2: its triangle)
                pressed.push_back(fh.i);
@@ -2453,7 +2262,7 @@ namespace RubberContact
                      continue;
                   const V3 *v[3] = { &tris[t].a, &tris[t].b, &tris[t].c };
                   PieceData p;
-                  p.d = de + zero;
+                  p.d = de;
                   p.n = ne;
                   p.g.kind = 1;
                   p.g.a = *v[e];
@@ -2476,7 +2285,7 @@ namespace RubberContact
                for (size_t x = 0; x < pressed.size(); x++)
                {
                   const PieceData &p = pressedPd[x];
-                  cn.push_back({ p.d - zero, p.n, x < nFace ? 0 : 1 });
+                  cn.push_back({ p.d, p.n, x < nFace ? 0 : 1 });
                   for (size_t y = 0; y < x; y++)
                      if (p.nbA == pressed[y] || p.nbB == pressed[y] || pressedPd[y].nbA == pressed[x] || pressedPd[y].nbB == pressed[x])
                         ca.emplace_back((int)x, (int)y);
@@ -2500,7 +2309,7 @@ namespace RubberContact
                {
                   one1.assign(1, i);
                   const TubeProbe q = ProbeTriangles(ball, tris, one1, edgeRho, c);
-                  if (q.overlap && q.delta > zero)
+                  if (q.overlap && q.delta > 0.0)
                      old.push_back(i);
                }
                a.assign(pressed.begin(), pressed.begin() + (std::ptrdiff_t)nFace);   // (the faces only)
@@ -2548,7 +2357,7 @@ namespace RubberContact
          if (triIdx[i] < 0)
             triIdx[i] = (int)nodes.size();   // the first node of a triangle (as the search it replaces)
          triNode.emplace_back(i, (int)nodes.size());
-         nodes.push_back({ d, nn, 0, fh.kind == 0 ? 0.0 : ball.R - zero - d, rimE >= 0 ? edgeAxis(i, rimE) : V3() });   // (the rim: the edge's distance, edgeDepth's d = R - dist - zero)
+         nodes.push_back({ d, nn, 0, fh.kind == 0 ? 0.0 : ball.R - d, rimE >= 0 ? edgeAxis(i, rimE) : V3() });   // (the rim: the edge's distance, edgeDepth's d = R - dist)
          nodeTri.push_back(i);
          nodePc.push_back(i);
       }
@@ -2591,7 +2400,7 @@ namespace RubberContact
          for (size_t x = 0; x < nodes.size(); x++)
          {
             PieceData &p = nodePd[x];
-            p.d = nodes[x].d + zero;
+            p.d = nodes[x].d;
             p.n = nodes[x].n;
             const int q = nodePc[x];
             p.g = q >= 0 ? FaceGeo(tris[q]) : meshGeo((int)x);   // (B2: a face its triangle; an edge its segment)
@@ -2604,10 +2413,8 @@ namespace RubberContact
             }
          }
       };
-      if (nodes.size() < 2 && (zl == nullptr || nodes.empty()))   // (patch_zero: one node goes on to the shifted law)
+      if (nodes.size() < 2)
       {
-         if (zl != nullptr)   // patch_zero: no face pressed: the probe's piece, shifted by its patch's zero
-            pr.delta -= PieceZero(*zl, pr.seg);
          if (patchesOut != nullptr)
          {
             meshPd();
@@ -2636,7 +2443,7 @@ namespace RubberContact
             if (de <= 0.0)
                continue;   // the edge between them is not pressed: two separate contacts
             const int k = (int)nodes.size();
-            nodes.push_back({ de, ne, 1, ball.R - zero - de, edgeAxis(tn.first, e) });
+            nodes.push_back({ de, ne, 1, ball.R - de, edgeAxis(tn.first, e) });
             nodeTri.push_back(tn.first);
             nodePc.push_back(-(1 + 3 * tn.first + e));
             adj.emplace_back(k, tn.second);
@@ -2651,61 +2458,6 @@ namespace RubberContact
       if (profS)
          ContactProf::CD().bNodes += nodes.size();
       FoldSum sum;
-      if (zl != nullptr)   // patch_zero (Z2): the raw patches, each shifted by its own zero; the merged answer and the patch list from the shifted level form
-      {
-         thread_local std::vector<ZeroPatch> zp;
-         thread_local std::vector<double> nodeZ;
-         const int peaks = ShiftedBars(nodes, adj, nodePc, *zl, sum, zp, nodeZ);
-         profStamp(ContactProf::CD().bMerge);
-         EpProbeLap(kEpPatch);   // (VPX_EVAL_PROF)
-         const int rawTop = DeepestNode(nodes);
-         const TubeProbe base = pr;   // the raw deepest piece's probe
-         const auto alone = [&](const int x) {   // a node's piece probed alone (its triangle)
-            if (x == rawTop)
-               return base;
-            thread_local std::vector<int> one2;
-            one2.assign(1, nodeTri[x]);
-            return ProbeTriangles(ball, tris, one2, edgeRho, c);
-         };
-         int best = 0;   // the patch whose deepest node is deepest after the shift: the merged answer keeps its reff, point and seg
-         for (int p = 1; p < (int)zp.size(); p++)
-            if (zp[p].top > zp[best].top)
-               best = p;
-         pr = alone(zp[best].deep);
-         if (peaks > 0)
-            sum.Finish(pr, 0.0);
-         else   // no node above its zero: the gap is the deepest shifted node's
-         {
-            pr.delta = zp[best].top;
-            pr.normal = nodes[zp[best].deep].n;
-            pr.grad = 1.0;
-         }
-         if (patchesOut != nullptr)
-         {
-            patchesOut->clear();
-            for (const ZeroPatch &p : zp)
-            {
-               TubeProbe q = alone(p.deep);
-               if (p.sum.s25 > 0.0)
-                  p.sum.Finish(q, 0.0);
-               else
-               {
-                  q.delta = p.top;
-                  q.normal = nodes[p.deep].n;
-                  q.grad = 1.0;
-               }
-               patchesOut->push_back(q);
-            }
-            meshPd();
-            for (size_t x = 0; x < nodes.size(); x++)   // (B-lin: each piece's depth from its patch's zero)
-               nodePd[x].d -= nodeZ[x];
-            FillPatchPieces(nodePc, nodePd, (int)zp.size());
-            for (const ZeroPatch &p : zp)
-               PatchPieces().geo.push_back(meshGeo(p.deep));
-            pcs = true;
-         }
-         return pr;
-      }
       thread_local std::vector<PatchSum> patches;
       const int profPeaks = MergeBars(nodes, adj, sum, patchesOut != nullptr ? &patches : nullptr);
       profStamp(ContactProf::CD().bMerge);
@@ -2726,7 +2478,7 @@ namespace RubberContact
       if (cbCheck)   // cut B check mode: the rule would have returned the probe's single answer here
          fr->t->cbMism++;
       const TubeProbe base = pr;   // the deepest piece's probe (reff, point, seg)
-      sum.Finish(pr, zero);
+      sum.Finish(pr);
       profStamp(ContactProf::CD().bFinish);
       if (profS)
          ContactProf::CD().bMulti++;
@@ -2754,7 +2506,7 @@ namespace RubberContact
                one1.assign(1, nodeTri[p.deep]);
                q = ProbeTriangles(ball, tris, one1, edgeRho, c);
             }
-            p.sum.Finish(q, zero);
+            p.sum.Finish(q);
             patchesOut->push_back(q);
          }
          meshPd();

@@ -349,7 +349,7 @@ namespace HingeGroup
          V3 bestN(0.0, 1.0, 0.0);
          double bestD = -INFINITY, bestReff = 0.0;
          int bestW = -1;   // the deepest piece's wire (-1: a face), for its bend
-         int pieceId = -1;   // the piece being added: its index in the surface's list, the same in every list (a term's zero is kept under it)
+         int pieceId = -1;   // the piece being added: its index in the surface's list, the same in every list
          thread_local std::vector<V3> tNb;   // patch_friction (P3): each term's normal in the body frame and its wire (-1 none), for TermPatches; capacity reused
          thread_local std::vector<int> tWi;
          tNb.clear();
@@ -429,7 +429,7 @@ namespace HingeGroup
          u.grad = 1.0;
          const bool summed = sum.s25 > 0.0;
          if (summed)
-            sum.Finish(u, 0.0);
+            sum.Finish(u);
          const V3 nb = u.normal;
          h.delta = u.delta;
          h.n = E * nb.x + dn * nb.y + fr * nb.z;
@@ -467,7 +467,7 @@ namespace HingeGroup
          return V3(rel.Dot(E), rel.Dot(dn), rel.Dot(fr));
       }
       // link_windows (rule T) on a wire shape (P3 code 2): c0b -> c1b the ball's centre in the body frame at the step's start and end (RestCentre), taken straight between (the chord
-      // of the true body-frame path, which the turn bends). The static tubes' kit: each joint within reach R + rho (the wire's radius; no zero: the patches are found on raw depths,
+      // of the true body-frame path, which the turn bends). The static tubes' kit: each joint within reach R + rho (the wire's radius,
       // TermPatches) of the segment links it to each wire it joins (RubberContact::LinkWinPt), ids as the probe's (piece index in the side's list)
       void LinkWindows(const int surface, const V3 &c0b, const V3 &c1b, const double R, std::vector<RubberContact::LinkWindow> &out) const
       {
@@ -489,8 +489,8 @@ namespace HingeGroup
                out.push_back({ id, w, t0, t1 });
          }
       }
-      // level_stiffness (B-lin) on a wire shape (P3 code 2): each pressed term's PieceData beside its id (h.pd, as the static patch list's): its raw depth (the probe's t.d, the
-      // zero added back by ZeroHit as for statics), its normal in the body frame (the frame of its geometry and of RestCentre), its geometry (a wire: kind 1, its segment a-b; a
+      // level_stiffness (B-lin) on a wire shape (P3 code 2): each pressed term's PieceData beside its id (h.pd, as the static patch list's): its depth (the probe's t.d),
+      // its normal in the body frame (the frame of its geometry and of RestCentre), its geometry (a wire: kind 1, its segment a-b; a
       // joint: kind 2, its point) and its merge-tree neighbours (a wire: the joints at its ends; a joint: the first two wires it joins, the rest found from their side: PieceAdj is
       // either-way). B-lin's slopes come out in the body frame; the group step turns them to world (Eval)
       void TermPatches(const int surface, Hit &h, const std::vector<V3> &tNb, const std::vector<int> &tWi, const V3 &dn, const V3 &fr) const
@@ -577,7 +577,7 @@ namespace HingeGroup
             u.normal = bN;
             u.grad = 1.0;
             if (sum.s25 > 0.0)
-               sum.Finish(u, 0.0);
+               sum.Finish(u);
             P.d = u.delta;
             P.n = E * u.normal.x + dn * u.normal.y + fr * u.normal.z;
             P.grad = sum.s25 > 0.0 ? u.grad : 1.0;
@@ -836,7 +836,7 @@ namespace HingeGroup
       }
       std::vector<Seg> wires;
       struct Joint { V3 v; int surface, weight; std::vector<int> over; };   // a point shared by weight + 1 touchable pieces of one side (hinge_piece_sum's negative terms);
-                                                                          // over: those pieces' ids in the side's list (HitTerm::over: the joint's zero is floored by theirs)
+                                                                          // over: those pieces' ids in the side's list (HitTerm::over)
       mutable std::vector<Joint> joints;
       mutable bool jointsBuilt = false;
       void BuildJoints() const

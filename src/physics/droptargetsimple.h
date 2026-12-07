@@ -351,7 +351,6 @@ namespace DropSimple
          return true;
       }
       void GroupLinkWindows(int, const V3 &c0r, const V3 &c1r, const double R, std::vector<RubberContact::LinkWindow> &out) const override { gp.mesh.LinkWindows(c0r, c1r, R, out); }
-      bool GroupPatchZero(int) const override { return gp.mesh.PatchZeroOn(); }   // (the per-patch zero: keyed by face id, P3b piece 4)
       void CycleBegin() override { idle = false; }
       // Hit: a touch begins on the front (the touch's normal, toward the ball, against the back: drop-axis's test) while it is solid; the event carries the ball's own id.
       // The threshold and the drop are the adapter's, after the step

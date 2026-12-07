@@ -311,6 +311,7 @@ namespace
    };
    std::vector<ArmStroke> g_strokes;   // (at most one per physical kicker)
    std::vector<Kicker *> g_virtualKickers;   // KickerHold: the virtual kickers, whose parked balls are held
+   std::vector<std::pair<const HitBall *, const char *>> g_frozen;   // KickerHold::Freeze: the balls held with zero motion and their owner tag (reads piece 5: the push-out's net)
 
    // the stroke's place and velocity at phi (U, U/VPT)
    void ArmPath(const ArmStroke &k, const double phi, Vertex3Ds &pos, Vertex3Ds &vel)
@@ -403,10 +404,49 @@ void KickerHold::Remove(const Kicker *const kicker)
    std::erase(g_virtualKickers, kicker);
 }
 
+void KickerHold::Freeze(const HitBall *const ball, const char *const owner)
+{
+   for (const auto &f : g_frozen)
+      if (f.first == ball)
+         return;
+   g_frozen.emplace_back(ball, owner);
+}
+
+void KickerHold::Unfreeze(const HitBall *const ball)
+{
+   std::erase_if(g_frozen, [ball](const std::pair<const HitBall *, const char *> &f) { return f.first == ball; });
+}
+
+const char *KickerHold::Frozen(const HitBall *const ball)
+{
+   for (const auto &f : g_frozen)
+      if (f.first == ball)
+         return f.second;
+   return nullptr;
+}
+
+void KickerHold::UnfreezePlaced(const std::vector<const HitBall *> &placed)
+{
+   std::erase_if(g_frozen, [&placed](const std::pair<const HitBall *, const char *> &f) {
+      if (std::find(placed.begin(), placed.end(), f.first) == placed.end())
+         return false;
+      const char *const name = TestDriver::BallName(f.first);
+      PLOGI << "Push-out: frozen ball " << (name != nullptr ? name : "") << " moved by the script: let go, t=" << g_pplayer->m_time_msec;
+      return true;
+   });
+}
+
+void KickerHold::EndTable()
+{
+   g_frozen.clear();
+}
+
 bool KickerHold::Held(const HitBall *const ball, Vertex3Ds *const accelU)
 {
    if (accelU != nullptr)
       accelU->SetZero();
+   if (Frozen(ball) != nullptr)   // (the push-out's net: held with zero motion)
+      return true;
    for (const ArmStroke &k : g_strokes)
       if (k.ball == ball)
       {

@@ -13,7 +13,7 @@ G4. Contact system runs once per 1 ms cycle, not per stock sub-interval.
 
 ## Now
 Core (1.55): EngineDesign 8 approved; pieces 1 (law) and 2 (surfaces) committed ceb4bd2a0; hit/step patches there off until decided.
-Core next: ring out of hold. Later: rest friction at 1 ms (F4). Now: Keep 2.8 contact table committed, its old path deleted. Next: remove every unnecessary read in a cycle, zero point -> P6 3.5 push-out with it (user 12-06; runs/2026-12-06-lead22/inventory.md). K0/K0b/K5a in wt-bench uncommitted.
+Core next: ring out of hold. Later: rest friction at 1 ms (F4). Reads (ReadsDesign): 1-4 pushed; 5 committed; next: section 5. Timing of 1-4 open. K0/K0b/K5a in wt-bench.
 Touch prediction (1.52): design 3.8 + ball touches on the go-back pushed (6988fb3e1; a9ee0bd50 comment pushed with bca6c9925); Gorgar load clean. Worst Gorgar cycle = BottomJet ring kick on its contact clock, on and off (1.40, parked by the user).
 Jet skirt (1.40): design agreed (JetBumperDesign 2.2R b2-*); next: rewrite i2, review, code brief (fresh worktree, no stand-up code). runs/2026-12-04-lead-bumper.
 Step halvings (1.42, 1.50): averaged push (push_average, bca6c9925) cleared stress v2 76690 and 249784 (tested on 2df841ee4, not on 6988fb3e1). Snapshot test and cost not run. Rest: 1.50 below. runs/2026-11-23-lead19/log.md.
@@ -69,6 +69,7 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 3. SlingTrigger to the jet bumper Solenoid form (check).
 8. Band Part D: no step halvings at the plate edges (user 12-05: every band model so far had them). Part D's stress set crossed no plate edge: one engine shot across each sling plate edge, halvings counted.
 9. Bands closed (user 12-06): delete band_path 0 and the old band law (Touch::top, cordfixed.h:199-212 and what only it uses).
+10. Ball found inside a band, no placement (C1 M8 0.26 mm in Rubber10; stress Rubber5; runs/2026-12-07-reads-p5): trace C1.
 
 ## 5. Gates and spinners
 1. Cases not covered: gate_hold, gap_back, overlap, spinner switches on a table, two-way and plate gates.

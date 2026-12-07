@@ -25,7 +25,16 @@ Sections: 1 zero point out, push-out in; 2 cycle start; 3 between steps; 4 cycle
 - Side (user 2026-12-07): the shortest move, always (a ball centred past a thin wall's middle goes out the far side; on a low wall it may lift onto the
   top: runs/2026-12-07-pushout-gaps g2). A ball cannot get into a surface on its own: only a placement puts it there (script, new ball, animation). Found
   inside with no placement = an engine fault (the energy reach and touch prediction must catch every contact): the net alerts; no rule for it.
-- Bands: rule 10b stays. Whether CordFixed's d0 is a stored zero or the cord's geometry is to be checked before the brief.
+- BUILT as reads piece 5 (2026-12-07, runs/2026-12-07-reads-p5, build 6 = reads_p5c.patch): every stored zero deleted; the push-out (PushOut, Hildreth's
+  dual coordinate ascent on C7's linearised QP; ends when the violation is under 1e-9 m and the last move under 1e-10 m; 200 reads) runs once per cycle
+  after the gather. Every contact within the reach (2 R) is a constraint, slack ones too (C7): a pressed one by its patch read, a clear static one by a
+  nearest-point read (ContactSurface::ProbeNearest at R + reach). Not ProbePatches there: its depth is the Hertz energy sum of every pressed peak, not a
+  distance (build 5: 5.8 mm false overlaps, balls lifted or frozen). LIMIT: a moving part is a constraint only when pressed (its probe sums peaks too).
+  Bands are not in the push-out (rule 10b); their found-inside check reads the taut path (PathDist). hit_law_end / local_hit off with a WARN (to-do 1.63).
+  Measured: C1 / Gorgar MB identical up to the first push-out (the driver respawn, 4412 / 4414 ms), every push-out a ball pair, kinetic energy unchanged,
+  none frozen; snapshot 0 of 15001; overlap drive: a ball 1.7 mm out of a ring, pairs split equally, three coincident balls to touching; stress: the
+  start push-outs equal the old start seats. Not measured: reads removed per cycle, timing. Open: a ball found inside a band (to-do 3.10).
+- Bands: rule 10b stays. CordFixed's d0 was a stored zero: deleted with the rest (piece 5).
 
 ## 2. Cycle start: no read when nothing changed (AGREED by the user 2026-12-06)
 - Each contact row keeps its last accepted read of the previous cycle (with its step pieces). The rebuilt group (until groups are kept) and the energy

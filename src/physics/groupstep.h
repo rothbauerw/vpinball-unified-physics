@@ -210,8 +210,8 @@ namespace GroupStep
    {
       double d, slope, s;
       V3 n;
-      int id = -1;   // the piece it comes from (the same piece at every place and in every list): its found-inside zero is kept under it (Item::tZero)
-      const std::vector<int> *over = nullptr;   // a joint term: the pieces (ids) it corrects, its zero floored by theirs (jointZeroFloor); null for any other term
+      int id = -1;   // the piece it comes from (the same piece at every place and in every list)
+      const std::vector<int> *over = nullptr;   // a joint term: the pieces (ids) it corrects (its patch joins them); null for any other term
    };
    // a contact's terms: kInline held in the Hit (no allocation for a usual list), the rest on the heap, grown as needed (storage, not a limit). A Hit copies only its nt terms
    struct HitTerms
@@ -253,9 +253,8 @@ namespace GroupStep
    // patches, found by the step-start probe (Shape::ProbeStart). For the step rule only: ChooseStep takes it as it takes an object (no force, no state kept)
    struct HitEntry
    {
-      double d;      // its depth as Hit::delta (> 0 pressed, < 0 the gap): a piece's before the item's zero (ZeroHit takes it off), a ridge's final (zeroed)
+      double d;      // its depth as Hit::delta (> 0 pressed, < 0 the gap)
       V3 n;          // its normal (surface -> ball centre): the closing speed is -v . n
-      bool zeroed;   // true: d is already from the object's zero (a ridge: the pass's depth, or the edge's gap from R - zero)
    };
    // step pieces counters (always on, cheap; written to the VPX_GROUP_STATS file): step-start lookups of a static surface, entries they built, steps an entry set
    struct PieceStats
@@ -268,30 +267,29 @@ namespace GroupStep
    // accepted x because their last read was at another point
    struct ReadStats
    {
-      enum Caller { kStepStart, kAttempt, kEndBooks, kRing, kSetShape, kRaise, kPartEnergy, kHolds, kReach, kCallers };   // (reads piece 4: the cycle start's users from kSetShape)
+      enum Caller { kStepStart, kAttempt, kEndBooks, kRing, kSetShape, kPartEnergy, kHolds, kReach, kCallers };   // (reads piece 4: the cycle start's users from kSetShape)
       // reads piece 4: why a kept read (KeptRead) was not valid at the cycle start, counted once per item at the group build (contactsystem.cpp KeptCheck)
-      enum Invalid { kInvNone, kInvCycle, kInvPlaced, kInvCentre, kInvFaces, kInvReload, kInvZero, kInvPart, kInvBall, kInvN };
-      enum Why { kOk, kNoAccept, kEnergy, kJoinStamp, kNotRead, kEvent, kCompact, kLocalHit, kPose, kOtherExit, kJoined, kZero, kWhys };
+      enum Invalid { kInvNone, kInvCycle, kInvPlaced, kInvCentre, kInvFaces, kInvReload, kInvPart, kInvBall, kInvN };
+      enum Why { kOk, kNoAccept, kEnergy, kJoinStamp, kNotRead, kEvent, kCompact, kLocalHit, kPose, kOtherExit, kJoined, kWhys };
       enum Exit { kLineSearch, kNoiseStop, kExits };
       long long cycles = 0, probed[kCallers] = {}, taken[kCallers] = {}, why[kWhys] = {}, exits[kExits] = {};
       long long inv[kInvN] = {}, reachSkip = 0, configDropped = 0, skipMiss = 0;   // skipMiss: check mode, a skipped part row whose true gap passes the grouping's test   // reads piece 4: invalid kept reads by reason; the grouping's part rows skipped by the bound; Configure's surface probes gone
       static const char *InvName(const int r)
       {
          static const char *const n[kInvN] = { "none kept (new row, not written)", "not written last cycle (parked, out of the group)", "ball placed", "ball centre moved",
-                                               "face set changed", "settings reload", "item zero", "part not stepped the whole cycle", "pair's ball order" };
+                                               "face set changed", "settings reload", "part not stepped the whole cycle", "pair's ball order" };
          return n[r];
       }
       static const char *CallerName(const int c)
       {
-         static const char *const n[kCallers] = { "step start", "attempt", "end books", "ringStep", "cycle start SetShapeItem", "cycle start kept-end raise", "cycle start part groups' energy",
+         static const char *const n[kCallers] = { "step start", "attempt", "end books", "ringStep", "cycle start SetShapeItem", "cycle start part groups' energy",
                                                   "cycle start energy check", "grouping part read" };
          return n[c];
       }
       static const char *WhyName(const int w)
       {
          static const char *const n[kWhys] = { "ok", "no Accept at this stamp (cycle's first step, a rebuild)", "energy step", "stamp of a mid-step join", "far or not read in the accepted Eval",
-                                               "event freeze", "compact read", "local_hit", "part pose (drop target phase)", "other exit (x not the last Eval's)", "contact joined mid-step",
-                                               "item zero set" };
+                                               "event freeze", "compact read", "local_hit", "part pose (drop target phase)", "other exit (x not the last Eval's)", "contact joined mid-step" };
          return n[w];
       }
       static const char *ExitName(const int e)
@@ -301,19 +299,6 @@ namespace GroupStep
       }
    };
    inline ReadStats readStats;
-   // patch_zero counters (running totals logged at 1, 2, 4, ...): items on the per-patch path at a cycle's start, first-sight patches, rule-5 joins at Accept, start merges
-   // (F4), nets (a probe's raw patch with different zeros, F2)
-   inline void PzCount(std::atomic<long long> &n, const char *what)
-   {
-      const long long was = n.fetch_add(1), c = was + 1;
-      if (was == 0 || (c ^ was) > was)   // a power of 2 crossed
-         PLOGI << "patch_zero: " << c << " " << what;
-   }
-   inline std::atomic<long long> *PzStats()   // [0] items per cycle, [1] first-sight patches, [2] rule-5 joins, [3] F4 start merges, [4] F2 nets
-   {
-      static std::atomic<long long> c[5] { { 0 }, { 0 }, { 0 }, { 0 }, { 0 } };
-      return c;
-   }
    // touch_predict counters (always on, cheap; written to the VPX_GROUP_STATS file): steps a predicted touch set and ended (predicted), of them landed within d and closing
    // (taken) or more than d short (shortL); go-backs (design 2.3 AMENDED: re-solves at the Hermite root of a step past a predicted touch or whose cubic dipped below 0 inside
    // it: hermite, of them dip the dips'); re-solves at today's limit when past with no root short of the end (net). Each by kind (piece 2): [0] a fixed surface, [1] a moving
@@ -494,7 +479,6 @@ namespace GroupStep
       double layerM = 0.0;     // the rubber's thickness for the layer term, m (0 = no layer term)
       int onlyBall = -1;       // >= 0: only this ball meets it (a surface's list of near faces is one ball's)
       int part = -1;           // the part that carries it, its place among the group's parts; -1 = fixed. Its Probe fills the same columns, in the same order, every time
-      bool patchZero = false;  // the per-patch zero: a static mesh or tube (a fixed surface's own shape), or a target mesh with its face links (P3b piece 4, its part's probe): its item's zero is kept per patch (Item::tZero)
       mutable const double *trial = nullptr;   // a carried surface: each of its part's coordinates moved by this for the probe; null = where they are now
       virtual ~Shape() = default;
       virtual void Probe(const V3 &c, double R, Hit &h) const = 0;
@@ -508,7 +492,7 @@ namespace GroupStep
       // P3b pieces 2-3: a surface its part translates (SlideMesh): the ball's centre c in the surface's rest frame, its part's coordinates moved by move (the part's own, from its first;
       // null = where they are). Its patch geometry is in that frame, so FrictionGroups, BLinGroup and LinkWindows take the centres there (LinkWindows: the relative segment). False: none
       virtual bool RestCentre(const V3 & /*c*/, const double * /*move*/, V3 & /*out*/) const { return false; }
-      // the path test: does the ball's centre moving straight from s to s + d come within reach of a piece (depth above 0 anywhere on the path, before the item's zero)?
+      // the path test: does the ball's centre moving straight from s to s + d come within reach of a piece (depth above 0 anywhere on the path)?
       // 1 = yes, 0 = no (exact, the path kit in rubbercontact.h; a curved piece by its cover, PathRevolve), -1 = no exact test for this shape: FarStillFar probes the middle and the end as before.
       // (A surface its part carries: PathMotion below, the rigid-body law in FarStillFar.)
       virtual int PathReach(const V3 & /*s*/, const V3 & /*d*/, double /*R*/) const { return -1; }
@@ -676,7 +660,7 @@ namespace GroupStep
       bool hitEvent = false;   // default off (user 2026-12-05, until decided)
       int hitPoints = 10;
       // hitLawEnd ([Contact] hit_law_end; HitCostDesign E1): an event member (a ball on a surface or part) whose law's normal force at the point's end state is 0 or less while
-      // opening ends its hit there (EvJudge, LawEnd): open, its zero raised to its depth (ZeroInside), its stored energy booked as the law's loss. false = depth 0 or lasting only
+      // opening ends its hit there (EvJudge, LawEnd): open, its stored energy booked as the law's loss. false = depth 0 or lasting only
       bool hitLawEnd = false;   // default off (user 2026-12-05, until decided)
       // squashFirst ([Contact] squash_first; HitCostDesign E2): an event point's Newton starts from each ball's move along its static contacts' normals solved from their
       // normal rows alone (SquashFirst), the tangential move carried. A start guess only. false = the carried accelerations
@@ -719,9 +703,6 @@ namespace GroupStep
       // termEnergy ([Contact] term_energy; TODO 48 a): a terms contact's stored energy (Item::Energy, every book) is sum_t s_t V(max(d_t, 0)), the potential the terms' force
       // (Elastic: sum_t s_t Chord(a0_t, a1_t)) conserves. false = V of the union's depth (they agree only for pure Hertz and a positive sum).
       bool termEnergy = true;
-      // jointZeroFloor ([Contact] joint_zero_floor; TODO 48 b): a joint term's zero >= the largest zero of the pieces it corrects (HitTerm::over), at first sight, follow-out
-      // and the raise between cycles (FloorJointZeros), so d_J <= min(d_pieces) and U >= 0. false = each term's zero on its own.
-      bool jointZeroFloor = true;
       // gripInStep ([Contact] grip_in_step; runs/2026-11-08-lead/cord_grip_design.md): a part's grip limit (the cord's mu Tm Gfree) is worked out inside each Eval from that
       // Eval's own mid tension and mid geometry, as a contact's mu N is, so the solve's residual is one fixed function of the unknowns; Newton's slope takes the sliding grip's
       // change through the limit (mu Gfree dTm/du). true (default) = on; false = the limit refreshed between the solve's rounds from the last round (Part::UpdateGrip), which
@@ -1279,42 +1260,8 @@ namespace GroupStep
       bool pmLev = false;                        // level_stiffness: that step had one friction group on the level form (B-lin): pmEs, pmEr hold its springs at its end stiffness
       double ShearE(const double d) const { return pmMulti || pmLev ? pmEs : 0.5 * Kt(d) * xi.Dot(xi); }
       double RollE(const double d) const { return pmMulti || pmLev ? pmEr : 0.5 * Kr(d) * ra.th.Dot(ra.th) + 0.5 * Ktw(d) * ra.tw * ra.tw; }
-      double dZero = 0.0;             // the depth its squash counts from: a ball found inside has stored nothing (no energy without the work that stored it; only ever down)
-      // a union of terms (hinge_piece_sum) found inside: each term's own zero (piece id, its raw depth then), so force and book read one potential U = sum_t s_t V(a_t - z_t).
-      // While it is not empty the terms carry the zeros and dZero is only their largest (the item's "has a zero" mark); each follows its term out (BackOut), dropped once clear
-      std::vector<std::pair<int, double>> tZero;
-      double TermZero(const int id) const
-      {
-         for (const std::pair<int, double> &z : tZero)
-            if (z.first == id)
-               return z.second;
-         return 0.0;
-      }
-      // [Contact] joint_zero_floor: each joint term of h (HitTerm::over) takes a zero no smaller than the largest zero of the pieces it corrects, so its depth from its zero
-      // is never above theirs (d_J <= min d_p: the joint never subtracts more than its pieces add, U >= 0). Raises a joint's zero only: a joint at or below its pieces' depths
-      // stays where it was. The caller keeps dZero (the largest) in step
-      void FloorJointZeros(const Hit &h)
-      {
-         for (int t = 0; t < h.nt; t++)
-         {
-            if (h.t[t].over == nullptr)
-               continue;
-            double f = 0.0;
-            for (const int p : *h.t[t].over)
-               f = std::max(f, TermZero(p));
-            if (f <= 0.0)
-               continue;
-            size_t j = 0;
-            while (j < tZero.size() && tZero[j].first != h.t[t].id)
-               j++;
-            if (j == tZero.size())
-               tZero.emplace_back(h.t[t].id, 0.0);
-            tZero[j].second = std::max(tZero[j].second, f);
-            dZero = std::max(dZero, f);
-         }
-      }
       // [Contact] the elastic seam (multi-contact piece 1): the contact's stored energy at a place of the ball, V of its depth. The energy books read it here.
-      // termSum ([Contact] term_energy): a contact made of terms reads the potential its force conserves, sum_t s_t V(max(d_t, 0)) over its zeroed terms (Elastic sums
+      // termSum ([Contact] term_energy): a contact made of terms reads the potential its force conserves, sum_t s_t V(max(d_t, 0)) over its terms (Elastic sums
       // s_t Chord(a0_t, a1_t) of the same V); a one-term contact (nt = 0) is V of its depth as before
       double Energy(const Hit &h, const bool termSum) const
       {
@@ -2890,8 +2837,8 @@ namespace GroupStep
             "item:push F", "item:tangential(Mindlin+Coulomb,F/M)", "item:contact/history trace", "item:rolling+twist", "item:group store", "item:patch post(pmEnd,memory,check,end pieces)",
             "item:massless cols+clamp trace", "item:Jacobian rows", "Eval:post-loop(massless E,carried)", "Eval:parts' own Eval", "Eval:residual rows+rest",
             "probe:head(Probe(item) wrapper,ProbeSeg clears,part probe)", "probe:near lookup(FinderInside,FinderTable,NearLists)", "probe:face distance loop(ProbeTriangles)",
-            "probe:one-face/cutB tests+face pass(bar nodes)", "probe:edge pass(edge nodes,adj)", "probe:merge(MergeBars/ShiftedBars: union,levels,peaks)",
-            "probe:patch build(Finish,patches,pieces,geo)", "probe:tube(ProbeSegs,BarsTube)", "probe:tail(HitPatches,peaks copy,ZeroHit)" };
+            "probe:one-face/cutB tests+face pass(bar nodes)", "probe:edge pass(edge nodes,adj)", "probe:merge(MergeBars: union,levels,peaks)",
+            "probe:patch build(Finish,patches,pieces,geo)", "probe:tube(ProbeSegs,BarsTube)", "probe:tail(HitPatches,peaks copy)" };
          return s >= 0 && s < epN ? nm[s] : "?";
       }
       struct EvProf
@@ -3152,6 +3099,9 @@ namespace GroupStep
       long joinReruns = 0;
       int joinRounds = 0;   // joins in the current step (Step)
       long joinCapHit = 0;  // attempts that found more after kJoinRounds joins in one step (the owner reads and clears it)
+      // reads piece 5 (lead decision 2026-12-07): the owner's join found a new row already inside at the step's start (an engine fault): the step ends at its start, no Accept,
+      // the cycle's steps end there (StepsOver returns with done short of dt, not a failure); set by the owner, cleared at StepsOver's start
+      bool stopInside = false;
       static constexpr int kJoinRounds = 8;   // each round adds an object, so the rounds are bounded by the objects; more than this in one step is a fault, logged
       void AddPart(Part *const p)
       {
@@ -3319,7 +3269,7 @@ namespace GroupStep
             Probe(it, ball, hp);
             const double vn = it.touching ? it.Energy(hp, set.termEnergy) : 0.0, vs = it.touching ? it.ShearE(hp.delta) : 0.0;
             const double vr = it.touching && set.rollModel == 1 ? it.RollE(hp.delta) : 0.0;
-            snprintf(t, sizeof(t), "|i%d a%d b%d s%d t%d d=%.6g z=%.6g Vn=%.6g Vs=%.6g Vr=%.6g", k, it.a, it.b, it.s, it.touching ? 1 : 0, hp.delta * 1e6, it.dZero * 1e6, vn * 1e6, vs * 1e6, vr * 1e6);
+            snprintf(t, sizeof(t), "|i%d a%d b%d s%d t%d d=%.6g Vn=%.6g Vs=%.6g Vr=%.6g", k, it.a, it.b, it.s, it.touching ? 1 : 0, hp.delta * 1e6, vn * 1e6, vs * 1e6, vr * 1e6);
             o += t;
          }
          for (int q = 0; q < np; q++)
@@ -3416,8 +3366,6 @@ namespace GroupStep
       }
       bool Touching(int k) const { return item[k].touching; }
       void ProbeItem(const int k, Hit &hp) const { Probe(item[k], ball, hp); }
-      // patch_zero (brief_code.md Z2, D2): a static mesh's or tube's item with its zero kept per patch: its probe returns every patch already shifted by its own zero
-      bool PatchZeroItem(const Item &it) const { return it.b < 0 && shape[it.s]->patchZero && !it.tZero.empty(); }
       bool islandRing = false;   // (diagnostics: this use is a ring island, else a cord island; set by the caller)
       const Hit *StartHit(const int k) const { return nowStamp == stamp && k >= 0 && k < ni ? &hNow[k] : nullptr; }   // patch_friction (ridge arrival): item k's probe at the positions now (ChooseStep's), null when stale
       // hit_event (design 3.11 F2): item k's law (taken if it is not touching; with a carried surface's body in the mass it meets) and closing speed along its normal at the
@@ -3587,8 +3535,7 @@ namespace GroupStep
       // hit_law_end (HitCostDesign E1): member k (touching; a ball on a surface or part) at the state now, hp its probe there, L its law, dDot its closing speed: opening and
       // its law's normal force F(d) + c(d) grad dDot at 0 or less (the solve's clamp max(0, fe + fd): the law has let go; from here its force stays 0 to depth 0, T4), it goes
       // open. What its springs hold is booked as the law's loss (squash: normal loss; shear and rolling springs: slip and rolling loss, the friction limit mu N being 0), and
-      // its zero is raised to its raw depth now (ZeroInside): no force until it is clear, the zero following it out (Accept), then normal again. Energy() drops by exactly the
-      // booked loss (it counts touching items only). True: opened
+      // its stretch and memory cleared. Energy() drops by exactly the booked loss (it counts touching items only). True: opened
       bool LawEnd(const int k, const Item &L, const Hit &hp, const double dDot)
       {
          const double d = hp.delta, rate = hp.grad * dDot;
@@ -3599,7 +3546,7 @@ namespace GroupStep
          return true;
       }
       // hit_law_end, local_hit: item k opens by its law's own separation at the state now (LawEnd above; LocalHit's end): what its springs hold is booked as the law's loss,
-      // its zero raised to its raw depth (ZeroInside), its stretch and memory cleared
+      // its stretch and memory cleared
       void LawOpen(const int k)
       {
          Item &it = item[k];
@@ -3609,7 +3556,6 @@ namespace GroupStep
          books.slipJ += it.ShearE(hz.delta);
          if (set.rollModel == 1)
             books.rollJ += it.RollE(hz.delta);
-         ZeroInside(it);
          it.touching = false;
          it.lasting = false;
          it.xi = V3();
@@ -3618,9 +3564,7 @@ namespace GroupStep
          it.pmMulti = false;
          it.pmLev = false;
          it.kStored = false;
-         if (nowStamp == stamp)   // (the next point's freeze and start read the new zero)
-            Probe(it, ball, hNow[k], true);
-         lSt[k] = lawSt[k] = 0;   // (reads piece 1: the step's kept start read and law read the new zero)
+         lSt[k] = lawSt[k] = 0;   // (reads piece 1: the step's kept law read: the item opened)
       }
       // hit_event F3, F4: each member judged at the state now (SlowForces' steady forces, the lasting test of 2.4 / 2.8); a member landed in this point (2) is a hit, not judged.
       // True: every member is open or lasting (the event ends)
@@ -3951,14 +3895,14 @@ namespace GroupStep
                Probe(it, ball, hp);
                if (!it.touching && !lhNew[(size_t)k])
                {
-                  if (LhFlat(it, hp) && it.dZero == 0.0 && it.tZero.empty())
+                  if (LhFlat(it, hp))
                      lhNearK.push_back(k);
                   else
                      lhNearK.push_back(-1 - k);
                   lhNearD.push_back(hp.delta);
                   continue;
                }
-               if (!LhFlat(it, hp) || it.dZero != 0.0 || !it.tZero.empty() || it.pmMulti || it.pmLev)
+               if (!LhFlat(it, hp) || it.pmMulti || it.pmLev)
                   return leave(ts.lhLeftShape);
                if (S.nc >= kC)
                   return leave(ts.lhLeftMany);
@@ -4682,7 +4626,7 @@ namespace GroupStep
                {
                   if (k != kp)
                      return leave(ts.lhLeftGroup);
-                  if (it.dZero != 0.0 || !it.tZero.empty() || it.pmMulti || it.pmLev)
+                  if (it.pmMulti || it.pmLev)
                      return leave(ts.lhLeftShape);
                   if (P.nc >= kC)
                      return leave(ts.lhLeftMany);
@@ -4692,14 +4636,14 @@ namespace GroupStep
                }
                if (!it.touching && !lhNew[(size_t)k])
                {
-                  if (LhFlat(it, hp) && it.dZero == 0.0 && it.tZero.empty())
+                  if (LhFlat(it, hp))
                      lhNearK.push_back(k);
                   else
                      lhNearK.push_back(-1 - k);
                   lhNearD.push_back(hp.delta);
                   continue;
                }
-               if (!LhFlat(it, hp) || it.dZero != 0.0 || !it.tZero.empty() || it.pmMulti || it.pmLev)
+               if (!LhFlat(it, hp) || it.pmMulti || it.pmLev)
                   return leave(ts.lhLeftShape);
                if (P.nc >= kC)
                   return leave(ts.lhLeftMany);
@@ -5267,6 +5211,7 @@ namespace GroupStep
          struct CycOff { bool &f; explicit CycOff(bool &b) : f(b) {} ~CycOff() { f = false; } } cycOff(cycOn);   // part finder: the cycle's lists end with it
          FinderCycleStart(dt);
          SkipCycleStart();
+         stopInside = false;
          const bool ev = EvOn();
          if (ev)
             tpArmed.assign((size_t)ni, 1);
@@ -5408,6 +5353,8 @@ namespace GroupStep
             }
             const long epR0 = books.rounds;
             const double taken = Step(h);
+            if (stopInside)   // (a joined row found inside: the cycle's steps end at the last accepted state)
+               return true;
             if (EvProfOn())   // (VPX_EVAL_PROF: the step's raw time and counts; the file rewritten every 20000 steps)
             {
                EvProf &ep = EP();
@@ -5469,50 +5416,12 @@ namespace GroupStep
             vs = vs + hp.c[j].V() * part[sh.part]->Coord(hp.c[j].coord).rate;
          return vs;
       }
-      // a ball's contact with a surface or part that has stored nothing at the depth it is at now: its zero is its raw depth now (its energy 0); counts from there, the zero
-      // following it out (Accept). patch_zero (Z4): a zero per raw patch; a union of terms: each term its own raw depth
-      void ZeroInside(Item &it) const
-      {
-         Hit hp;
-         it.dZero = 0.0;
-         it.tZero.clear();
-         if (shape[it.s]->patchZero)
-         {
-            FirstSightPatches(it, hp);
-            return;
-         }
-         Probe(it, ball, hp);
-         it.dZero = std::max(hp.delta, 0.0);
-         if (it.dZero > 0.0 && hp.nt > 0)   // a union of terms: each term takes its own raw depth as its zero
-         {
-            it.dZero = 0.0;
-            for (int t = 0; t < hp.nt; t++)
-               if (hp.t[t].d > 0.0)
-               {
-                  it.tZero.emplace_back(hp.t[t].id, hp.t[t].d);
-                  it.dZero = std::max(it.dZero, hp.t[t].d);
-               }
-            if (set.jointZeroFloor)
-               it.FloorJointZeros(hp);
-         }
-      }
-      // After Configure: a part's own contact goes on as it was kept (touching, stretch, zero); one not touching that is already inside has stored nothing, its depth is its zero
-      void SetShapeItem(const int k, const bool wasTouching, const double zero, const V3 &xi, const RubberContact::RollAngle &ra = RubberContact::RollAngle(),
-                        const std::vector<std::pair<int, double>> *tZero = nullptr, const std::vector<RubberContact::PieceMem> *pm = nullptr, const bool pmMulti = false,
-                        const Hit *const kept = nullptr)   // reads piece 4: the item's valid kept read from the last cycle (null: none), taken while its zero is 0
+      // After Configure: a part's own contact goes on as it was kept (stretch, memory); touching where its depth is above 0
+      void SetShapeItem(const int k, const V3 &xi, const RubberContact::RollAngle &ra = RubberContact::RollAngle(), const std::vector<RubberContact::PieceMem> *pm = nullptr,
+                        const bool pmMulti = false, const Hit *const kept = nullptr)   // reads piece 4: the item's valid kept read from the last cycle (null: none)
       {
          Item &it = item[k];
          Hit hp;
-         it.dZero = 0.0;
-         it.tZero.clear();
-         if (!wasTouching && zero <= 0.0)
-            ZeroInside(it);
-         else
-         {
-            it.dZero = zero;
-            if (zero > 0.0 && tZero != nullptr)
-               it.tZero = *tZero;
-         }
          it.xi = xi;
          it.ra = ra;
          if (pm != nullptr)   // patch_friction: the piece memory kept between cycles (none: cleared)
@@ -5522,7 +5431,7 @@ namespace GroupStep
          it.pmMulti = pm != nullptr && pmMulti;
          it.pmLev = false;   // (level_stiffness: the caller restores it with the piece memory)
          it.kStored = false;
-         if (kept != nullptr && it.dZero == 0.0 && it.tZero.empty())   // reads piece 4 (ReadsDesign 2): every input of the read unchanged since the last Accept: its result, and the step's start takes it
+         if (kept != nullptr)   // reads piece 4 (ReadsDesign 2): every input of the read unchanged since the last Accept: its result, and the step's start takes it
          {
             hp = *kept;
             SeedStart(k, hp);
@@ -5545,24 +5454,6 @@ namespace GroupStep
             it.pmMulti = false;
             it.pmLev = false;
             it.kStored = false;
-         }
-      }
-
-      // After Configure: a ball pair found inside with no work done counts from its zero, as a part's own contact does
-      void SetPairItem(const int k, const double zero)
-      {
-         Item &it = item[k];
-         Hit hp;
-         it.dZero = zero;
-         Probe(it, ball, hp);
-         it.touching = hp.delta > 0.0;
-         if (it.touching)
-            TakeLaw(it, hp);
-         else
-         {
-            it.xi = V3();
-            it.ra = RubberContact::RollAngle();
-            it.lasting = false;
          }
       }
 
@@ -5721,7 +5612,7 @@ namespace GroupStep
          if (!set.compactContact || !fromNow)
             return;
          const Item &it = item[k];
-         if (it.b >= 0 || it.s < 0 || !it.touching || it.pmMulti || PatchZeroItem(it) || shape[it.s] == nullptr || shape[it.s]->part >= 0)
+         if (it.b >= 0 || it.s < 0 || !it.touching || it.pmMulti || shape[it.s] == nullptr || shape[it.s]->part >= 0)
             return;
          if (eventMode && k < (int)evFz.size() && evFz[(size_t)k].on)
             return;
@@ -6944,7 +6835,6 @@ namespace GroupStep
          nHalveDiag = 0;
          joinRounds = 0;
          lwCuts = 0;
-         pzMerged.clear();
          failContactBuf.clear();
          for (;;)
          {
@@ -6963,8 +6853,6 @@ namespace GroupStep
                   if (freed)
                      continue;
                }
-               if (MergeBeforeAccept())   // patch_zero (F4, F7): the union joined start patches with different zeros: one zero for them at the start, the same h again
-                  continue;
                if (LinkOrderCut(h))   // the link windows: the links' time order feeds an end patch less than the union: the step is too long
                   continue;
                const int backsAll = tcBacks + spBacks + sgBacks;   // (the step's go-backs so far: the traces' column 8)
@@ -7096,7 +6984,6 @@ namespace GroupStep
                   return h;
                }
                // the step that ends on the stop (Illinois false position on the step length), then solved again there (its end state is the one taken)
-            stopSearch:   // (patch_zero, F8: a merge's re-solve at hBelow that passes a stop searches again from that solve)
                EpLap(epStopSearch);   // (VPX_EVAL_PROF)
                evNew.clear();   // (hit_event: the search's end is not the solve TouchEnd judged)
                evDisarm = -1;
@@ -7204,20 +7091,6 @@ namespace GroupStep
                }
                if (!endOk)
                   return EnergyStep(hTry);
-               {
-                  bool merged = false;
-                  while (MergeBeforeAccept())   // patch_zero (F7): the stop search's final solve merged at its start: hBelow solved again (a patch pair merges once per step)
-                  {
-                     merged = true;
-                     if (!Solve(hBelow))
-                        return EnergyStep(hTry);
-                  }
-                  if (merged && StopExcess() > 0.0)   // patch_zero (F8): the re-solved step passes a stop: no Accept past it, the stop search again from this solve (h = hBelow)
-                  {
-                     h = hBelow;
-                     goto stopSearch;
-                  }
-               }
                Accept(hBelow, true);
                books.stopSteps++;
                return hBelow;
@@ -7291,6 +7164,8 @@ namespace GroupStep
                   hd.roundRn[r] = roundDiag[r].back ? -1.0f : (float)roundDiag[r].rn;
                }
             }
+            if (stopInside)   // (reads piece 5: a joined row found inside: no halving, no Accept)
+               return 0.0;
             h *= 0.5;
             books.halvings++;
             if (stepLasting)
@@ -7577,8 +7452,8 @@ namespace GroupStep
             const double vn = it.touching ? it.Energy(hp, set.termEnergy) : 0.0, vs = it.touching ? it.ShearE(hp.delta) : 0.0;
             const double vr = it.touching && set.rollModel == 1 ? it.RollE(hp.delta) : 0.0;
             const bool cd = e.active && (int)cDiag.size() >= ni;
-            snprintf(t, sizeof t, " | c%d b%d %s%d t%d d %.5g um (solve d1 %.5g zero %.4g) n_z %.4f N %.5g Ft %.4g muN %.4g %s V %.5g Vs %.4g Vr %.4g uJ", k, it.a, it.b >= 0 ? "ball b" : "s", it.b >= 0 ? it.b : it.s,
-                     it.touching ? 1 : 0, hp.delta * 1e6, e.d1 * 1e6, it.dZero * 1e6, hp.n.z, cd ? cDiag[k].N : 0.0, cd ? cDiag[k].ft : 0.0, cd ? cDiag[k].lim : 0.0, e.slipping ? "SLIDE" : "stick", vn * 1e6, vs * 1e6, vr * 1e6);
+            snprintf(t, sizeof t, " | c%d b%d %s%d t%d d %.5g um (solve d1 %.5g) n_z %.4f N %.5g Ft %.4g muN %.4g %s V %.5g Vs %.4g Vr %.4g uJ", k, it.a, it.b >= 0 ? "ball b" : "s", it.b >= 0 ? it.b : it.s,
+                     it.touching ? 1 : 0, hp.delta * 1e6, e.d1 * 1e6, hp.n.z, cd ? cDiag[k].N : 0.0, cd ? cDiag[k].ft : 0.0, cd ? cDiag[k].lim : 0.0, e.slipping ? "SLIDE" : "stick", vn * 1e6, vs * 1e6, vr * 1e6);
             line += t;
          }
          history[historyN % kHistory] = line;
@@ -7606,8 +7481,8 @@ namespace GroupStep
             const Item &it = esI0[k];
             if (!it.touching && it.xi.x == 0.0 && it.xi.y == 0.0 && it.xi.z == 0.0)
                continue;
-            snprintf(z, sizeof z, " [item %d a %d b %d s %d touching %d xi %.17g %.17g %.17g th %.17g %.17g %.17g tw %.17g dZero %.17g]",
-               k, it.a, it.b, it.s, (int)it.touching, it.xi.x, it.xi.y, it.xi.z, it.ra.th.x, it.ra.th.y, it.ra.th.z, it.ra.tw, it.dZero);
+            snprintf(z, sizeof z, " [item %d a %d b %d s %d touching %d xi %.17g %.17g %.17g th %.17g %.17g %.17g tw %.17g]",
+               k, it.a, it.b, it.s, (int)it.touching, it.xi.x, it.xi.y, it.xi.z, it.ra.th.x, it.ra.th.y, it.ra.th.z, it.ra.tw);
             msg += z;
          }
          return msg;
@@ -7684,6 +7559,8 @@ namespace GroupStep
       // an energy step's momentum change (EnergyStepCore): its own entry, the impulses of the Accepts inside it dropped (some are restored)
       double EnergyStep(const double hTry)
       {
+         if (stopInside)   // (reads piece 5: a joined row found inside: no energy step)
+            return 0.0;
          evNew.clear();   // (hit_event: no touch is taken from a step that fell to the energy step)
          evDisarm = -1;
          if (!ImpOn())
@@ -7734,7 +7611,7 @@ namespace GroupStep
       Buf<long> wSt;               // the stamp Accept made it valid for (0 none; every stamp in use is >= 1)
       Buf<char> wOk;               // Accept's verdict: ReadStats::kOk, else why it is not taken
       Buf<long long> wEv;          // the Eval that read it (evalSerial)
-      Buf<char> rdWhy;             // that read's own kind: kOk a probe, kEvent / kCompact not a probe, kZero an item with a zero
+      Buf<char> rdWhy;             // that read's own kind: kOk a probe, kEvent / kCompact not a probe
       mutable Buf<char> rdKind;    // item k's last end read by ProbeMove: kOk a probe, kEvent a frozen shift, kCompact a compact read
       Buf<double> evX;             // the last Eval's move xv (its first evN unknowns): Accept takes its written results only on the same x
       long long evalSerial = 0;
@@ -7790,7 +7667,7 @@ namespace GroupStep
       // reads piece 4: item k's written result with no count (the cycle end keeps it for the next cycle: KeptRead), null none
       const Hit *WrittenPeek(const int k) const
       {
-         if (wSt[k] != stamp || wOk[k] != ReadStats::kOk || item[k].dZero != 0.0 || !item[k].tZero.empty())
+         if (wSt[k] != stamp || wOk[k] != ReadStats::kOk)
             return nullptr;
          return &hW[k];
       }
@@ -7815,8 +7692,6 @@ namespace GroupStep
             why = stamp == energyStamp ? ReadStats::kEnergy : stamp == joinStamp ? ReadStats::kJoinStamp : ReadStats::kNoAccept;
          else if (wOk[k] != ReadStats::kOk)
             why = wOk[k];
-         else if (item[k].dZero != 0.0 || !item[k].tZero.empty())   // (a zero set since: LawOpen, StartMerges)
-            why = ReadStats::kZero;
          if (why == ReadStats::kOk)
          {
             readStats.taken[caller]++;
@@ -8460,7 +8335,7 @@ namespace GroupStep
       // the part finder, the path test of a skipped contact on a surface its part carries (group A; paper: runs/2026-11-13-finder-P6/paper_groupA.txt). The ball's centre moves
       // straight over the step, its middle P; the part moves from where it is to its end trial, its middle pose the middle trial. Every point of the part moves relative to P by at most
       // m(P) over the step (Shape::PathMotion) and the ball's centre at most dLen / 2 from P; a distance changes no faster than its two points move (1-Lipschitz), so over the whole step
-      // the depth is at most the probe's depth at P with the part at its middle pose (the exact point probe, this attempt's list, less the item's zero) plus L (dLen / 2 + m / 2), L the
+      // the depth is at most the probe's depth at P with the part at its middle pose (the exact point probe, this attempt's list) plus L (dLen / 2 + m / 2), L the
       // probe's largest slope (PathSlope: 1 for a true distance).
       // 1 = reached (that bound above 0: the attempt again with it in), 0 = clear, -1 = no motion term for this surface (the two probes)
       mutable Hit lawHit;
@@ -8475,17 +8350,8 @@ namespace GroupStep
             sh.trial = (const double *)qMid + coordOff[sh.part];
             if (nearOn && it.nearK >= 0)
                pp->nearNow = &nearL[(size_t)it.nearK];
-            const bool pz = PatchZeroItem(it);   // patch_zero (a target mesh, P3b piece 4): the item's per-patch zeros in the probe, as Probe; ZeroHit then takes nothing off
-            if (pz)
-               RubberContact::PatchZeros() = &it.tZero;
             sh.Probe(P, Rr, lawHit);
-            if (pz)
-            {
-               RubberContact::PatchZeros() = nullptr;
-               RubberContact::PatchZeroNet() = false;   // (a net is told only from an Eval's item probes)
-            }
             pp->nearNow = nullptr;
-            ZeroHit(it, lawHit);
             r = lawHit.delta + sh.PathSlope() * (0.5 * dLen + 0.5 * m) > 0.0 ? 1 : 0;
          }
          sh.trial = nullptr;
@@ -8493,7 +8359,7 @@ namespace GroupStep
       }
       // VPX_FINDER_CHECK=1 (diagnostics only: the counters are put back, nothing else changes), the law above against the probe: at the path's end with the part at its end trial, and at
       // the path's middle with the part at its middle trial, the probe's gap g there (R + g: its distance from the surface, this attempt's list). Both places are in the step, so the law
-      // at a zero-length path there must reach with a ball of R + g + 1 um (g from the zeroed probe, as the law reads it; a one-way bound). A probe that answers "not there" (-1 or less: a part switched off) or a
+      // at a zero-length path there must reach with a ball of R + g + 1 um (g from the probe, as the law reads it; a one-way bound). A probe that answers "not there" (-1 or less: a part switched off) or a
       // centre inside the surface (R + g + 1 um <= 0) is not checked
       void PathSelfCheckSwept(const Item &it, const Shape &sh, const V3 &c, const V3 &d, const double R, PartFinderCount &pc) const
       {
@@ -8506,20 +8372,11 @@ namespace GroupStep
             sh.trial = (const double *)(w == 0 ? qEnd : qMid) + coordOff[sh.part];
             if (nearOn && it.nearK >= 0)
                pp->nearNow = &nearL[(size_t)it.nearK];
-            const bool pz = PatchZeroItem(it);   // (patch_zero: the zeroed probe the law reads, SweptLaw)
-            if (pz)
-               RubberContact::PatchZeros() = &it.tZero;
             sh.Probe(e, R, h);
-            if (pz)
-            {
-               RubberContact::PatchZeros() = nullptr;
-               RubberContact::PatchZeroNet() = false;
-            }
             pp->nearNow = nullptr;
             sh.trial = nullptr;
             if (h.delta <= -1.0)
                continue;
-            ZeroHit(it, h);   // the gap the step reads: the probe less the item's zero (a union of terms: each term less its own zero)
             const double g = -h.delta, rIn = R + g + 1e-6;
             if (rIn <= 0.0)
                continue;
@@ -8563,7 +8420,7 @@ namespace GroupStep
                   {
                      const Ball &B = ball[it.b];
                      const V3 dB(xv[6 * it.b], xv[6 * it.b + 1], xv[6 * it.b + 2]);
-                     r = RubberContact::PathWithin(RubberContact::PathPointD2(A.c - B.c, dA - dB, V3()), A.R + B.R - it.dZero) ? 1 : 0;
+                     r = RubberContact::PathWithin(RubberContact::PathPointD2(A.c - B.c, dA - dB, V3()), A.R + B.R) ? 1 : 0;
                      if (prof)
                         RubberContact::pathStats.kit++;
                   }
@@ -8652,358 +8509,6 @@ namespace GroupStep
          return e;
       }
 
-      // A shape's raw hit less the item's zero. A union of terms with term zeros: each term's depth less its own zero (a_t - z_t), the union rebuilt from the zeroed terms as
-      // the probe builds it from raw ones (hingegroup ProbeTerms: (sum_t s_t d_t^2.5)^0.4 over the pressing terms, else the deepest + term), so force (the terms' chords),
-      // book (V of the union) and gating read the one potential sum_t s_t V(a_t - z_t)
-      // patch_zero: a static item's own probe with the given per-piece zeros (the item's or a trial list), every patch shifted by its own zero; nothing to take off after
-      void ProbeWithZeros(const Item &it, const std::vector<std::pair<int, double>> &zl, Hit &h) const
-      {
-         h.ne = 0;
-         h.kb = 0.0;
-         h.ktb = 0.0;
-         h.nc = 0;
-         h.npat = 0;
-         RubberContact::PatchZeros() = &zl;
-         RubberContact::PatchZeroNet() = false;
-         shape[it.s]->Probe(ball[it.a].c, ball[it.a].R, h);
-         RubberContact::PatchZeros() = nullptr;
-         PzNetCheck(it);
-      }
-      // patch_zero (F2, F6): a probe that found a raw patch whose pieces carry different zeros (the largest-entry rule is only a net: F4's start merge keeps a patch's zeros equal
-      // within a step). Only an Eval's probes are kept (pzNetS: the first such shape of this Eval; Eval clears it), and only the accepted solve's final Eval is told (PzNetTell,
-      // at Accept): counted, WARN and a notice once per table start; the next Accept gives that patch the parts' energy (rule 5). A solve's iterates are not counted
-      mutable bool pzEvalOn = false;
-      mutable int pzNetS = -1;
-      void PzNetCheck(const Item &it) const
-      {
-         if (!RubberContact::PatchZeroNet())
-            return;
-         RubberContact::PatchZeroNet() = false;
-         if (pzEvalOn && pzNetS < 0)
-            pzNetS = it.s;
-      }
-      void PzNetTell()
-      {
-         if (pzNetS < 0)
-            return;
-         PzCount(PzStats()[4], "nets (an accepted solve's final Eval: a raw patch with different zeros, F2)");
-         const Shape *const sh = shape[pzNetS];
-         ContactSystem::NoticeRetired("patch zero net: " + (sh != nullptr ? sh->Name() : std::string("?")));
-         pzNetS = -1;
-      }
-      // patch_zero (Z4): first sight of a static mesh or tube: each raw patch's zero = its raw level-form depth (its energy 0), an entry for each of its pieces, dZero the largest.
-      // A probe that names no pieces (a path without ids): the scalar zero as before
-      void FirstSightPatches(Item &it, Hit &hp) const
-      {
-         static const std::vector<std::pair<int, double>> none;
-         ProbeWithZeros(it, none, hp);
-         it.tZero.clear();
-         it.dZero = 0.0;
-         for (int p = 0; p < hp.npat; p++)
-            if (hp.pat[p].d > 0.0)
-            {
-               for (int q = 0; q < hp.pat[p].pn; q++)
-                  if (hp.pc[hp.pat[p].p0 + q] != RubberContact::PatchPieceList::kNoPiece)
-                     it.tZero.emplace_back(hp.pc[hp.pat[p].p0 + q], hp.pat[p].d);
-               it.dZero = std::max(it.dZero, hp.pat[p].d);
-               PzCount(PzStats()[1], "first-sight patches");
-            }
-         if (it.tZero.empty())
-            it.dZero = std::max(hp.delta, 0.0);
-      }
-      // patch_zero (Z5, rule 5): at Accept, per patch of the end probe (raw patches, each shifted by its zero z, the largest entry of its pieces): d' its shifted depth (its level
-      // form's; no node above z: its deepest raw node less z), z = max(0, min(z, z + d')); every raw-pressed piece of the patch takes it (pieces that joined in the step included),
-      // entries of pieces not raw-pressed dropped. A patch whose entries differ (a join at the step's end): one zero by bisection, the joined patch's level-form sum (s25) equal
-      // to its parts' with the zeros they carried (zero_rule.md rule 5): only a net with F4 (a raw join inside a step with mixed zeros, F2).
-      void BackOutPatches(Item &it) const
-      {
-         Hit hr;
-         ProbeWithZeros(it, it.tZero, hr);
-         thread_local std::vector<std::pair<int, double>> nz, trial;
-         nz.clear();
-         const auto s25 = [](const Hit &h, const int k) { return k < h.npat && h.pat[k].d > 0.0 ? std::pow(h.pat[k].d, 2.5) : 0.0; };
-         for (int p = 0; p < hr.npat; p++)
-         {
-            const HitPatch &P = hr.pat[p];
-            double zlo = INFINITY, zhi = 0.0, deep = -INFINITY;
-            for (int q = 0; q < P.pn; q++)
-            {
-               const int id = hr.pc[P.p0 + q];
-               for (const std::pair<int, double> &e : it.tZero)
-                  if (e.first == id)
-                  {
-                     zlo = std::min(zlo, e.second);
-                     zhi = std::max(zhi, e.second);
-                     break;
-                  }
-            }
-            if (zhi <= 0.0)
-               continue;   // a patch with no zero: none kept
-            for (int q = 0; q < P.pn; q++)
-               deep = std::max(deep, hr.pd[P.p0 + q].d + zhi);   // (each piece's raw depth: the probe's is from the patch's zero)
-            double z = std::max(0.0, std::min(zhi, zhi + P.d));
-            if (zlo < zhi)   // rule 5
-            {
-               Hit hj;
-               RubberContact::PatchZerosPerPiece() = true;
-               ProbeWithZeros(it, it.tZero, hj);
-               RubberContact::PatchZerosPerPiece() = false;
-               const double target = s25(hj, p);
-               double lo = 0.0, hi = std::max(deep, 0.0);
-               for (int r = 0; r < 60; r++)
-               {
-                  const double mid = 0.5 * (lo + hi);
-                  trial.assign(it.tZero.begin(), it.tZero.end());
-                  for (int q = 0; q < P.pn; q++)
-                  {
-                     const int id = hr.pc[P.p0 + q];
-                     size_t j = 0;
-                     while (j < trial.size() && trial[j].first != id)
-                        j++;
-                     if (j == trial.size())
-                        trial.emplace_back(id, mid);
-                     else
-                        trial[j].second = mid;
-                  }
-                  Hit ht;
-                  ProbeWithZeros(it, trial, ht);
-                  (s25(ht, p) > target ? lo : hi) = mid;
-               }
-               z = hi;
-               PzCount(PzStats()[2], "rule-5 joins at Accept");
-            }
-            if (z <= 0.0)
-               continue;
-            for (int q = 0; q < P.pn; q++)
-               if (hr.pd[P.p0 + q].d + zhi > 0.0 && hr.pc[P.p0 + q] != RubberContact::PatchPieceList::kNoPiece)   // raw-pressed
-                  nz.emplace_back(hr.pc[P.p0 + q], z);
-         }
-         it.tZero.assign(nz.begin(), nz.end());
-         it.dZero = 0.0;
-         for (const std::pair<int, double> &e : it.tZero)
-            it.dZero = std::max(it.dZero, e.second);
-      }
-      // patch_zero (F4, start merge): the solve's last Eval (at its answer) found its union joining pressed start patches whose zeros differ (LinkUnion, pzMg). Before the same h
-      // is solved again, each such group's patches take ONE zero at the step's start position: bisection (60 halvings) on z with their summed level-form sums (s25) on the
-      // start probe equal to the sum with their own zeros (zero_rule.md rule 5: the start energy kept); every piece of them that has an entry or is raw-pressed gets it.
-      // Zeros change only here, between solves; the join then happens with equal zeros. A patch pair (their first pieces) merges at most once per step (pzMerged): a group
-      // whose differing pairs all merged already is left to the net (F2). True: a zero changed, solve again
-      // patch_zero (F7): the one call of the start merge, on the final solve of every step before it is accepted (Step: the normal and a halved step's solve, before the link
-      // order and stop checks, so no other solve comes between it and their Accept; the stop search's final solve, before its Accept). True: a zero changed, the same step
-      // length is solved again. (The energy step has no merge: the net, F2, checks it)
-      bool MergeBeforeAccept() { return StartMerges(); }   // (the per-patch zero with the link windows' union, F9)
-      bool StartMerges()
-      {
-         bool any = false;
-         thread_local std::vector<int> jp;
-         thread_local std::vector<std::pair<int, double>> trial;
-         const auto s25 = [](const Hit &h, const int k) { return k < h.npat && h.pat[k].d > 0.0 ? std::pow(h.pat[k].d, 2.5) : 0.0; };
-         for (int k = 0; k < (int)pzMg.size() && k < ni; k++)
-         {
-            if (pzMg[k].empty() || !PatchZeroItem(item[k]))
-               continue;
-            Item &it = item[k];
-            const std::vector<std::pair<int, int>> &mg = pzMg[k];
-            Hit hr;
-            ProbeWithZeros(it, it.tZero, hr);   // (the balls are where the step starts)
-            const auto patchZ = [&](const HitPatch &P) {   // a patch's zero in hr: the largest entry of its pieces
-               double z = 0.0;
-               for (int q = 0; q < P.pn; q++)
-                  z = std::max(z, RubberContact::PieceZero(it.tZero, hr.pc[P.p0 + q]));
-               return z;
-            };
-            bool changed = false;
-            for (size_t g0 = 0; g0 < mg.size();)
-            {
-               size_t g1 = g0;
-               while (g1 < mg.size() && mg[g1].first == mg[g0].first)
-                  g1++;
-               jp.clear();
-               for (int p = 0; p < hr.npat; p++)   // the group's patches in hr: those holding one of its pieces
-               {
-                  const HitPatch &P = hr.pat[p];
-                  bool in = false;
-                  for (int q = 0; q < P.pn && !in; q++)
-                     for (size_t m = g0; m < g1 && !in; m++)
-                        in = hr.pc[P.p0 + q] == mg[m].second;
-                  if (in && P.pn > 0)
-                     jp.push_back(p);
-               }
-               g0 = g1;
-               bool fresh = false;
-               for (size_t a = 0; a < jp.size(); a++)
-                  for (size_t b = a + 1; b < jp.size(); b++)
-                  {
-                     const HitPatch &A = hr.pat[jp[a]], &B = hr.pat[jp[b]];
-                     const std::pair<int, int> pr(std::min(hr.pc[A.p0], hr.pc[B.p0]), std::max(hr.pc[A.p0], hr.pc[B.p0]));
-                     fresh = fresh || (patchZ(A) != patchZ(B) && std::find(pzMerged.begin(), pzMerged.end(), pr) == pzMerged.end());
-                  }
-               if (!fresh)
-                  continue;
-               double target = 0.0, deep = 0.0;
-               for (const int p : jp)
-               {
-                  const HitPatch &P = hr.pat[p];
-                  const double zp = patchZ(P);
-                  target += s25(hr, p);
-                  for (int q = 0; q < P.pn; q++)
-                     deep = std::max(deep, hr.pd[P.p0 + q].d + zp);   // (each piece's raw depth)
-               }
-               const auto withZero = [&](const double z) {   // trial = the item's zeros with z on every piece of the group that has an entry or is raw-pressed
-                  trial.assign(it.tZero.begin(), it.tZero.end());
-                  for (const int p : jp)
-                  {
-                     const HitPatch &P = hr.pat[p];
-                     const double zp = patchZ(P);
-                     for (int q = 0; q < P.pn; q++)
-                     {
-                        const int id = hr.pc[P.p0 + q];
-                        if (id == RubberContact::PatchPieceList::kNoPiece)
-                           continue;
-                        size_t j = 0;
-                        while (j < trial.size() && trial[j].first != id)
-                           j++;
-                        if (j < trial.size())
-                           trial[j].second = z;
-                        else if (hr.pd[P.p0 + q].d + zp > 0.0)
-                           trial.emplace_back(id, z);
-                     }
-                  }
-               };
-               double lo = 0.0, hi = deep;
-               for (int r = 0; r < 60; r++)
-               {
-                  const double mid = 0.5 * (lo + hi);
-                  withZero(mid);
-                  Hit ht;
-                  ProbeWithZeros(it, trial, ht);
-                  double s = 0.0;
-                  for (const int p : jp)
-                     s += s25(ht, p);
-                  (s > target ? lo : hi) = mid;
-               }
-               withZero(hi);
-               trial.erase(std::remove_if(trial.begin(), trial.end(), [](const std::pair<int, double> &e) { return e.second <= 0.0; }), trial.end());
-               it.tZero.assign(trial.begin(), trial.end());
-               for (size_t a = 0; a < jp.size(); a++)
-                  for (size_t b = a + 1; b < jp.size(); b++)
-                  {
-                     const int pa = hr.pc[hr.pat[jp[a]].p0], pb = hr.pc[hr.pat[jp[b]].p0];
-                     pzMerged.emplace_back(std::min(pa, pb), std::max(pa, pb));
-                  }
-               PzCount(PzStats()[3], "start merges (F4: start patches with different zeros joined by a step's union, one zero at the start)");
-               changed = true;
-               if (it.tZero.empty())
-                  break;
-               ProbeWithZeros(it, it.tZero, hr);   // (the next group's zeros from the item's new ones)
-            }
-            if (!changed)
-               continue;
-            it.dZero = 0.0;
-            for (const std::pair<int, double> &e : it.tZero)
-               it.dZero = std::max(it.dZero, e.second);
-            if (nowStamp == stamp)   // the step's start probe kept for the next attempt (BeginAttempt) reads the new zeros
-               Probe(it, ball, hNow[k], true);
-            lSt[k] = lawSt[k] = 0;   // (reads piece 1: the step's kept start read and law read the new zeros)
-            any = true;
-         }
-         return any;
-      }
-      void ZeroHit(const Item &it, Hit &hp) const
-      {
-         if (PatchZeroItem(it))   // patch_zero: nothing to take off (the step pieces' entries too: each from its own patch's zero, StepPieces, D3)
-            return;
-         for (int j = 0; j < hp.ne; j++)   // step pieces: each piece entry from the object's zero, as the merged depth (a ridge's is already)
-            if (!hp.en[j].zeroed)
-               hp.en[j].d -= it.dZero;
-         if (hp.nt == 0 || it.tZero.empty())
-         {
-            hp.delta -= it.dZero;
-            for (int j = 0; j < hp.npat; j++)   // patch_friction: each patch from the object's zero, as the merged depth
-               hp.pat[j].d -= it.dZero;
-            for (int j = 0; j < hp.npc; j++)   // (level_stiffness: each piece likewise)
-               hp.pd[j].d -= it.dZero;
-            return;
-         }
-         double s25 = 0.0, best = -INFINITY;
-         V3 g, bestN = hp.n;
-         for (int t = 0; t < hp.nt; t++)
-         {
-            HitTerm &ht = hp.t[t];
-            ht.d -= it.TermZero(ht.id);
-            if (ht.d > 0.0)
-            {
-               const double d15 = ht.d * std::sqrt(ht.d);
-               s25 += ht.s * ht.d * d15;
-               g = g + ht.n * (ht.s * d15);
-            }
-            if (ht.s > 0.0 && ht.d > best)
-            {
-               best = ht.d;
-               bestN = ht.n;
-            }
-         }
-         hp.delta = best;
-         hp.n = bestN;
-         hp.grad = 1.0;
-         if (s25 > 0.0)
-         {
-            const double d = std::pow(s25, 0.4);
-            const V3 gr = g / (d * std::sqrt(d));
-            const double gl = gr.Length();
-            hp.delta = d;
-            if (gl > 1e-6)
-            {
-               hp.n = gr / gl;
-               hp.grad = gl;
-            }
-         }
-         // patch_friction on a wire shape (P3): each patch from its own terms' zeros (Item::tZero by term id, read above), by the same arithmetic in the same order, so one patch is
-         // the merged answer; the probe's partition and its deepest wire's geometry kept (a term not past its zero adds nothing, as above)
-         for (int j = 0; j < hp.npc; j++)   // (level_stiffness, P3 code 2: each piece from its own term's zero, as its term)
-            hp.pd[j].d -= it.TermZero(hp.pc[j]);
-         for (int p = 0; p < hp.npat; p++)
-         {
-            HitPatch &P = hp.pat[p];
-            double s25p = 0.0, bestP = -INFINITY;
-            V3 gp, bNP = P.n;
-            for (int t = 0; t < hp.nt; t++)
-            {
-               const HitTerm &ht = hp.t[t];
-               bool in = false;
-               for (int q = 0; q < P.pn && !in; q++)
-                  in = hp.pc[P.p0 + q] == ht.id;
-               if (!in)
-                  continue;
-               if (ht.d > 0.0)
-               {
-                  const double d15 = ht.d * std::sqrt(ht.d);
-                  s25p += ht.s * ht.d * d15;
-                  gp = gp + ht.n * (ht.s * d15);
-               }
-               if (ht.s > 0.0 && ht.d > bestP)
-               {
-                  bestP = ht.d;
-                  bNP = ht.n;
-               }
-            }
-            P.d = bestP;
-            P.n = bNP;
-            P.grad = 1.0;
-            if (s25p > 0.0)
-            {
-               const double d = std::pow(s25p, 0.4);
-               const V3 gr = gp / (d * std::sqrt(d));
-               const double gl = gr.Length();
-               P.d = d;
-               if (gl > 1e-6)
-               {
-                  P.n = gr / gl;
-                  P.grad = gl;
-               }
-            }
-         }
-      }
       // start: the step-start probe (ChooseStep): a shape's ProbeStart, which may write entries; every other probe writes none
       void Probe(const Item &it, const Ball *bs, Hit &hp, const bool start = false) const
       {
@@ -9022,30 +8527,18 @@ namespace GroupStep
             const bool listed = nearOn && it.nearK >= 0 && sh->part >= 0;
             if (listed)
                part[sh->part]->nearNow = &nearL[(size_t)it.nearK];
-            const bool pz = PatchZeroItem(it);   // patch_zero (D6): the item's live per-patch zeros to the probe, around its call
-            if (pz)
-            {
-               RubberContact::PatchZeros() = &it.tZero;
-               RubberContact::PatchZeroNet() = false;
-            }
             if (start)
                sh->ProbeStart(A.c, A.R, hp);
             else
                sh->Probe(A.c, A.R, hp);
-            if (pz)
-            {
-               RubberContact::PatchZeros() = nullptr;
-               PzNetCheck(it);
-            }
             if (listed)
                part[sh->part]->nearNow = nullptr;
-            ZeroHit(it, hp);
             return;
          }
          const Ball &B = bs[it.b];
          const V3 d = A.c - B.c;
          const double D = d.Length();
-         hp.delta = A.R + B.R - D - it.dZero;
+         hp.delta = A.R + B.R - D;
          hp.grad = 1.0;
          hp.n = D > 0.0 ? d * (1.0 / D) : V3(0.0, 0.0, 1.0);
          hp.reff = A.R * B.R / (A.R + B.R);
@@ -9395,9 +8888,6 @@ namespace GroupStep
       std::vector<double> lwCut;
       std::vector<int> lwAdd;
       int lwCuts = 0;   // the order cuts of this step (Step)
-      // patch_zero (F4): per item, the last Eval's start patches to merge (group number, piece id; LinkUnion); the patch pairs merged in this step (their first pieces; StartMerges)
-      std::vector<std::vector<std::pair<int, int>>> pzMg;
-      std::vector<std::pair<int, int>> pzMerged;
       static constexpr int kLinkCuts = 4;
       int LwIx(const int id) const { return (int)(std::lower_bound(lwIds.begin(), lwIds.end(), id) - lwIds.begin()); }
       int LwFind(int x) { while (lwPar[x] != x) x = lwPar[x] = lwPar[lwPar[x]]; return x; }
@@ -9437,13 +8927,7 @@ namespace GroupStep
          const Shape *const sh = shape[item[k].s];
          if (sh != nullptr)
          {
-            static const std::vector<std::pair<int, double>> none;
-            const bool pz = PatchZeroItem(item[k]);   // patch_zero (D4): the links' reach with no zero (the patches are found on raw depth)
-            if (pz)
-               RubberContact::PatchZeros() = &none;
             sh->LinkWindows(c0, c1, lwS);
-            if (pz)
-               RubberContact::PatchZeros() = nullptr;
          }
          LinkStats &ls = LinkCounters();
          LwCount(ls.gated, 1, "gated Evals", pfMs);
@@ -9498,76 +8982,6 @@ namespace GroupStep
                         lwAdd[k]++;
                   }
             }
-         if (PatchZeroItem(item[k]))   // patch_zero (F4, F5): the RAW-pressed start patches (a piece's raw depth > 0, whatever the patch's shifted depth) that share a union
-         {                             // component through any of their pieces, zeros differing: one group (group number, each piece id) in pzMg[k], for StartMerges (one zero at the step's start)
-            const Item &it = item[k];
-            const auto zeroOf = [&](const HitPatch &P) {
-               double z = 0.0;
-               for (int q = 0; q < P.pn; q++)
-                  z = std::max(z, it.TermZero(h0.pc[P.p0 + q]));
-               return z;
-            };
-            const auto rawPressed = [&](const HitPatch &P) {   // (a piece's raw depth: its probe depth, from the patch's zero, plus that zero)
-               const double z = zeroOf(P);
-               for (int q = 0; q < P.pn; q++)
-                  if (h0.pd[P.p0 + q].d + z > 0.0)
-                     return true;
-               return false;
-            };
-            if ((int)pzMg.size() <= k)
-               pzMg.resize(k + 1);
-            pzMg[k].clear();
-            thread_local std::vector<char> taken;
-            thread_local std::vector<int> grp, pp, owner;
-            taken.assign((size_t)n0, 0);
-            pp.resize((size_t)n0);
-            owner.assign((size_t)nPc, -1);
-            const auto findP = [&](int a) { while (pp[a] != a) a = pp[a] = pp[pp[a]]; return a; };
-            for (int i = 0; i < n0; i++)   // the patches joined through any piece's component (a raw-pressed patch at its zero need not have its pieces united above)
-            {
-               pp[i] = i;
-               if (!rawPressed(h0.pat[i]))
-               {
-                  taken[i] = 1;
-                  continue;
-               }
-               for (int q = 0; q < h0.pat[i].pn; q++)
-               {
-                  if (h0.pc[h0.pat[i].p0 + q] == RubberContact::PatchPieceList::kNoPiece)
-                     continue;
-                  const int r = LwFind(LwIx(h0.pc[h0.pat[i].p0 + q]));
-                  if (owner[r] < 0)
-                     owner[r] = i;
-                  else
-                     pp[findP(i)] = findP(owner[r]);
-               }
-            }
-            int ng = 0;
-            for (int i = 0; i < n0; i++)
-            {
-               if (taken[i] || h0.pat[i].pn <= 0)
-                  continue;
-               const int ri = findP(i);
-               const double zi = zeroOf(h0.pat[i]);
-               bool differ = false;
-               grp.assign(1, i);
-               for (int i2 = i + 1; i2 < n0; i2++)
-                  if (!taken[i2] && findP(i2) == ri)
-                  {
-                     grp.push_back(i2);
-                     differ = differ || zeroOf(h0.pat[i2]) != zi;
-                  }
-               for (const int g : grp)
-                  taken[g] = 1;
-               if (!differ)
-                  continue;
-               for (const int g : grp)
-                  for (int q = 0; q < h0.pat[g].pn; q++)
-                     if (h0.pc[h0.pat[g].p0 + q] != RubberContact::PatchPieceList::kNoPiece)
-                        pzMg[k].emplace_back(ng, h0.pc[h0.pat[g].p0 + q]);
-               ng++;
-            }
-         }
          // the order check: rule T's feed per pressed end patch against the union's (bit i: start patch i)
          if (n0 == 0 || n1 == 0)
             return;
@@ -10278,16 +9692,7 @@ namespace GroupStep
                impX[i] = ball[i].fExt;
             }
          }
-         struct PzEvalScope   // patch_zero (F6): this Eval's probes keep a net (PzNetCheck); none from an earlier Eval
-         {
-            const Group &g;
-            explicit PzEvalScope(const Group &gs) : g(gs) { g.pzEvalOn = true; g.pzNetS = -1; }
-            ~PzEvalScope() { g.pzEvalOn = false; }
-         } pzScope(*this);
          lwCut.assign((size_t)ni, -1.0);   // the link windows: this Eval's order check and added links per item (LinkUnion writes a gated item's)
-         pzMg.resize((size_t)ni);   // (patch_zero, F4: LinkUnion fills a gated item's)
-         for (std::vector<std::pair<int, int>> &g : pzMg)
-            g.clear();
          lwAdd.assign((size_t)ni, 0);
          if (J)
             for (int r = 0; r < nU; r++)
@@ -10489,8 +9894,7 @@ namespace GroupStep
                ProbeMove(it, b1, bm, h1, hm);
             {   // reads piece 1: the written result, this Eval's own end read (Accept takes it if this Eval is the accepted one). A part contact on its cycle list: the
                 // list's read (reads piece 2: its unlisted pieces are outside the cycle's reach, KeepDesign 4.2)
-               const char why = rdKind[k] != ReadStats::kOk ? rdKind[k]
-                                : it.dZero != 0.0 || !it.tZero.empty() ? (char)ReadStats::kZero : (char)ReadStats::kOk;   // (a zero: Accept's follow-out may change it after this read)
+               const char why = rdKind[k];
                wEv[k] = evalSerial;
                rdWhy[k] = why;
                if (why == ReadStats::kOk)
@@ -12914,10 +12318,12 @@ namespace GroupStep
          };
          for (;;)
          {
+            if (stopInside)
+               return false;
             farOff = false;
             const bool ok0 = SolveOnce(h);
             Joined();   // (joined as skipped contacts; a failed attempt halves the step with them in)
-            if (!ok0)
+            if (!ok0 || stopInside)
                return false;
             bool again = false;
             for (;;)
@@ -12929,7 +12335,10 @@ namespace GroupStep
                   const bool ok = SolveOnce(h);
                   farOff = false;
                   timedRerun(t0);
-                  if (Joined())
+                  const bool joinedNow = Joined();
+                  if (stopInside)
+                     return false;
+                  if (joinedNow)
                   {
                      again = true;   // found in the all-in attempt: the attempt again, its new contacts classified at its start
                      break;
@@ -12941,7 +12350,10 @@ namespace GroupStep
                   again = true;
                   break;
                }
-               if (!Joined())
+               const bool joinedNow = Joined();
+               if (stopInside)
+                  return false;
+               if (!joinedNow)
                   return true;
                // found by the checks' own probes: joined as skipped contacts, tested by FarStillFar again
             }
@@ -13561,7 +12973,6 @@ namespace GroupStep
       void Accept(double h, bool onStop)
       {
          EpScope eps(epAccept);   // (VPX_EVAL_PROF)
-         PzNetTell();   // patch_zero (F6): the net of the Eval this step is accepted on (every Accept: Step's, the energy step's)
          nearOn = false;   // (from here the balls are at the step's end: the probes take every piece)
          const bool hist = np > 0 && HistoryTraceOn();   // (diagnostics, read only)
          const HistE histS0 = hist ? HistEnergy() : HistE();
@@ -13673,36 +13084,6 @@ namespace GroupStep
                it.pmLev = false;
                it.kStored = false;
             }
-            if (PatchZeroItem(it))   // patch_zero (Z5): each patch's zero follows it out
-               BackOutPatches(it);
-            else if (!it.tZero.empty())   // a union of terms: each term's zero follows its term out (its raw depth at the step's end), dropped once the term is clear
-            {
-               Hit hr;
-               Probe(it, ball, hr);
-               it.dZero = 0.0;
-               for (int t = 0; t < hr.nt; t++)
-                  for (size_t j = 0; j < it.tZero.size(); j++)
-                     if (it.tZero[j].first == hr.t[t].id)
-                     {
-                        double &z = it.tZero[j].second;
-                        z = std::max(0.0, std::min(z, z + hr.t[t].d));
-                        break;
-                     }
-               if (set.jointZeroFloor)   // (a joint's zero follows its own term out only down to its pieces' zeros: it stays off, no energy)
-                  it.FloorJointZeros(hr);
-               size_t n = 0;
-               for (size_t j = 0; j < it.tZero.size(); j++)
-                  if (it.tZero[j].second > 0.0)
-                  {
-                     it.tZero[n++] = it.tZero[j];
-                     it.dZero = std::max(it.dZero, it.tZero[j].second);
-                  }
-               it.tZero.resize(n);
-            }
-            else if (it.dZero > 0.0)   // backing out, with nothing stored: the zero follows
-            {
-               it.dZero = std::max(0.0, std::min(it.dZero, it.dZero + e.d1));
-            }
             books.normalLossJ += e.normalLoss;
             books.slipJ += e.slip;
             books.shearDampJ += e.shearDamp;
@@ -13725,8 +13106,6 @@ namespace GroupStep
                   w = gWhy;
                if (w == ReadStats::kOk && k >= niStep)
                   w = ReadStats::kJoined;
-               if (w == ReadStats::kOk && (it.dZero != 0.0 || !it.tZero.empty()))
-                  w = ReadStats::kZero;
                if (w == ReadStats::kOk && it.b < 0 && shape[it.s]->part >= 0 && !pKept[(size_t)shape[it.s]->part])
                   w = ReadStats::kPose;
                wOk[k] = w;

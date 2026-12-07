@@ -35,9 +35,9 @@ namespace
          PLOGW << "Contact settings: " << key << " = " << was << " is out of range, using " << v;
    }
 
-   // [Contact] keys of the paths deleted in P4 (to-do 1.33, 2026-11-23: the per-patch path is the only one). Kept only so a file that still names one is told it is ignored
+   // [Contact] keys of the paths deleted in P4 (to-do 1.33, 2026-11-23: the per-patch path is the only one) and with the stored zero (reads piece 5: joint_zero_floor). Kept only so a file that still names one is told it is ignored
    // (rule 8): each line read, any value, one WARN and one notice per table start (ContactSystem::NoticeRetired); never acted on
-   constexpr const char* RETIRED_CONTACT[] = { "multi_contact", "patch_contacts", "patch_friction", "peak_slope", "level_stiffness", "link_windows", "patch_zero", "target_patches" };
+   constexpr const char* RETIRED_CONTACT[] = { "multi_contact", "patch_contacts", "patch_friction", "peak_slope", "level_stiffness", "link_windows", "patch_zero", "target_patches", "joint_zero_floor" };
 
    void LoadContactSettings(ContactSettings& s, const std::filesystem::path& file)
    {
@@ -91,7 +91,7 @@ namespace
          else if (key == "ball_mu" && num)
             s.ballMu = d;
          else if (std::find(std::begin(RETIRED_CONTACT), std::end(RETIRED_CONTACT), key) != std::end(RETIRED_CONTACT))
-            ContactSystem::NoticeRetired("[Contact] " + key + " = " + val + " is retired and ignored: the per-patch path always runs");
+            ContactSystem::NoticeRetired("[Contact] " + key + " = " + val + " is retired and ignored: " + (key == "joint_zero_floor" ? "no contact keeps a zero point (reads piece 5)" : "the per-patch path always runs"));
          else if (key == "static_model")   // removed 2026-11-10 (the old island loop is gone: every static surface is on the group step; runs/2026-11-10-old-loop/design.md): read and ignored
          {
          }
@@ -133,8 +133,6 @@ namespace
             s.termForceRows = on;
          else if (key == "term_energy")
             s.termEnergy = on;
-         else if (key == "joint_zero_floor")
-            s.jointZeroFloor = on;
          else if (key == "gonzalez_mass")
             s.gonzalezMass = on;
          else if (key == "physics_defaults")
@@ -167,16 +165,24 @@ namespace
             ClampKey("hit_points", m, 1.0, 1000.0);
             s.hitPoints = (int)std::lround(m);
          }
-         else if (key == "hit_law_end")
-            s.hitLawEnd = on;
+         else if (key == "hit_law_end")   // reads piece 5 (lead 22, 2026-12-07): its opening (LawOpen) needs the zero point, which is gone: treated as off until decided
+         {
+            s.hitLawEnd = false;
+            if (on)
+               ContactSystem::NoticeRetired("[Contact] hit_law_end = " + val + " is not supported without zero points; treated as off until decided");
+         }
          else if (key == "squash_first")
             s.squashFirst = on;
          else if (key == "law_fixes")
             s.lawFixes = on;
          else if (key == "core_surfaces" && num)   // core piece 2 (CoreSurf::g_on, coresurfaces.h: 0 off, 1 build at load, 2 also the geometry check); a load-time setting
             CoreSurf::g_on = std::clamp((int)std::lround(d), 0, 2);
-         else if (key == "local_hit")
-            s.localHit = on;
+         else if (key == "local_hit")   // reads piece 5 (lead 22, 2026-12-07): its end opens the contact (LawOpen), which needs the zero point: treated as off until decided
+         {
+            s.localHit = false;
+            if (on)
+               ContactSystem::NoticeRetired("[Contact] local_hit = " + val + " is not supported without zero points; treated as off until decided");
+         }
          else if (key == "local_hit_steps" && num)
          {
             double m = d;
@@ -255,7 +261,7 @@ namespace
       cur = s;
       Publish();
       PLOGI << "Contact settings loaded from " << path.string() << ": " << (s.enable ? "on" : "off") << ", dynamic ratio " << s.muDynamicRatio << ", pin_memory " << (s.pinMemory ? 1 : 0)
-            << ", rolling resistance " << s.rollingResistance << ", twist " << (s.twist ? "on" : "off") << " patch " << s.twistPatchMm << " mm, roll_model " << s.rollModel << ", step_model " << s.stepModel << ", step_swing_cap " << (s.stepSwingCap ? 1 : 0) << ", term_arrival " << (s.termArrival ? 1 : 0) << ", eps_rest_um " << s.epsRestUm << ", hinge_piece_sum " << (s.hingePieceSum ? 1 : 0) << ", damp_dir_slope " << (s.dampDirSlope ? 1 : 0) << ", lever_roll_slope " << (s.leverRollSlope ? 1 : 0) << ", twist_slope " << (s.twistSlope ? 1 : 0) << ", end_grad_slope " << (s.endGradSlope ? 1 : 0) << ", push_average " << (s.pushAverage ? 1 : 0) <<", term_force_rows " << (s.termForceRows ? 1 : 0) << ", term_energy " << (s.termEnergy ? 1 : 0) << ", joint_zero_floor " << (s.jointZeroFloor ? 1 : 0) <<", gonzalez_mass " << (s.gonzalezMass ? 1 : 0) << ", physics_defaults " << (s.physicsDefaults ? 1 : 0) << ", damping_integral " << (s.dampingIntegral ? 1 : 0) << ", rolling_patch " << (s.rollingPatch ? 1 : 0) << ", stick_zone_trial " << (s.stickZoneTrial ? 1 : 0) << ", patch_path " << (s.patchPath ? 1 : 0) << ", grip_in_step " << (s.gripInStep ? 1 : 0) << ", part_guess_accel " << (s.partGuessAccel ? 1 : 0) << ", touch_predict " << (s.touchPredict ? 1 : 0) << ", touchable_faces " << (s.touchableFaces ? 1 : 0) << ", lasting_rule " << (s.lastingRule ? 1 : 0) << ", hit_event " << (s.hitEvent ? 1 : 0) << ", compact_contact " << (s.compactContact ? 1 : 0) << ", newton_energy_tol " << (s.newtonEnergyTol ? 1 : 0) << ", newton_energy_lim_uj " << s.newtonEnergyLimUj << ", hit_points " << s.hitPoints << ", hit_law_end " << (s.hitLawEnd ? 1 : 0) << ", squash_first " << (s.squashFirst ? 1 : 0) << ", law_fixes " << (s.lawFixes ? 1 : 0) << ", local_hit " << (s.localHit ? 1 : 0) << ", local_hit_steps " << s.localHitSteps << ", local_hit_pair_steps " << s.localHitPairSteps << ", local_hit_hold " << s.localHitHold;
+            << ", rolling resistance " << s.rollingResistance << ", twist " << (s.twist ? "on" : "off") << " patch " << s.twistPatchMm << " mm, roll_model " << s.rollModel << ", step_model " << s.stepModel << ", step_swing_cap " << (s.stepSwingCap ? 1 : 0) << ", term_arrival " << (s.termArrival ? 1 : 0) << ", eps_rest_um " << s.epsRestUm << ", hinge_piece_sum " << (s.hingePieceSum ? 1 : 0) << ", damp_dir_slope " << (s.dampDirSlope ? 1 : 0) << ", lever_roll_slope " << (s.leverRollSlope ? 1 : 0) << ", twist_slope " << (s.twistSlope ? 1 : 0) << ", end_grad_slope " << (s.endGradSlope ? 1 : 0) << ", push_average " << (s.pushAverage ? 1 : 0) <<", term_force_rows " << (s.termForceRows ? 1 : 0) << ", term_energy " << (s.termEnergy ? 1 : 0) <<", gonzalez_mass " << (s.gonzalezMass ? 1 : 0) << ", physics_defaults " << (s.physicsDefaults ? 1 : 0) << ", damping_integral " << (s.dampingIntegral ? 1 : 0) << ", rolling_patch " << (s.rollingPatch ? 1 : 0) << ", stick_zone_trial " << (s.stickZoneTrial ? 1 : 0) << ", patch_path " << (s.patchPath ? 1 : 0) << ", grip_in_step " << (s.gripInStep ? 1 : 0) << ", part_guess_accel " << (s.partGuessAccel ? 1 : 0) << ", touch_predict " << (s.touchPredict ? 1 : 0) << ", touchable_faces " << (s.touchableFaces ? 1 : 0) << ", lasting_rule " << (s.lastingRule ? 1 : 0) << ", hit_event " << (s.hitEvent ? 1 : 0) << ", compact_contact " << (s.compactContact ? 1 : 0) << ", newton_energy_tol " << (s.newtonEnergyTol ? 1 : 0) << ", newton_energy_lim_uj " << s.newtonEnergyLimUj << ", hit_points " << s.hitPoints << ", hit_law_end " << (s.hitLawEnd ? 1 : 0) << ", squash_first " << (s.squashFirst ? 1 : 0) << ", law_fixes " << (s.lawFixes ? 1 : 0) << ", local_hit " << (s.localHit ? 1 : 0) << ", local_hit_steps " << s.localHitSteps << ", local_hit_pair_steps " << s.localHitPairSteps << ", local_hit_hold " << s.localHitHold;
    }
 }
 
@@ -311,7 +317,6 @@ void ContactSettings::ToStep(GroupStep::Settings& s) const
    s.pushAverage = pushAverage;
    s.termForceRows = termForceRows;
    s.termEnergy = termEnergy;
-   s.jointZeroFloor = jointZeroFloor;
    s.gonzalezMass = gonzalezMass;
    s.dampingIntegral = dampingIntegral;
    s.rollingPatch = rollingPatch;

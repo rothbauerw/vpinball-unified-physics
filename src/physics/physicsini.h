@@ -44,8 +44,6 @@ namespace PhysicsIni
                                        // one partly covered is clipped by them (meshholes.h RepairOverlaps; logged per host, never on screen); 0 = the faces as the table has them
       bool aircoreInStep = true;  // aircore_in_step (on while tested, rule 6; runs/2026-11-13-aircore-ff/design.md): 1 = an air-core coil's pull on a ball in the contact system's step is read at the
                                   // step's midpoint in every evaluation (Magnets::AircoreForce, its slope in Newton's Jacobian); 0 = held at the cycle-start place for the whole cycle (Ball::fExt), as today
-      bool seatEditorBalls = true; // seat_editor_balls (on while tested, rule 6; runs/2026-11-13-editor-balls): 1 = at play start each ball placed in the table editor is moved out of any surface it overlaps
-                                  // (playfield, walls, ramps, primitives, rubbers, moving parts at rest; not other balls) by the shortest move, the no-past seating (ContactSystem::PushOutAtStart); 0 = left where it was placed, as today
       std::vector<std::string> retiredOff;   // the retired keys (RETIRED) this file sets to 0, in file order: told once per table start by ContactSystem::SetTable (WARN and a notice), never acted on
       bool hitSpeed = true;       // PROTOTYPE: Ball.HitSpeed (normal speed before an impact) and the table's Hit event for the playfield; off = neither
       float holeRoundMm = 0.2f;   // hole_round_mm: a round hole cut in the mesh (Button, kicker, turntable, [PlayfieldCut] circle) is a polygon whose edges touch the true circle at their midpoints;
@@ -104,7 +102,7 @@ namespace PhysicsIni
    // [Features] keys whose 0 once sent an object or a law to stock, or asked for a path a part does not have (flippers, flipper_rubber, bumpers). On the unified engine each object
    // always takes its unified branch (DevelopmentRules 6: unified = 0 runs stock only, 1 bypasses stock entirely). Kept only so a file that still says  <key> = 0  is told it is ignored (rule 8); = 1 is silent
    inline constexpr const char *RETIRED[] = { "hard_surfaces", "playfield_contact", "table_bounds", "triggers", "hinges", "plunger", "rubbers", "bands", "ball_gravity_in_step",
-                                              "flippers", "flipper_rubber", "bumpers" };
+                                              "flippers", "flipper_rubber", "bumpers", "seat_editor_balls" };
 
    // true if the file has a [Features] section (it is a unified file); `f` gets its switches (a missing key = on)
    inline bool ReadFeatures(const std::filesystem::path &file, Features &f)
@@ -159,8 +157,6 @@ namespace PhysicsIni
             f.aircoreInStep = on;
          else if (key == "hit_speed")
             f.hitSpeed = on;
-         else if (key == "seat_editor_balls")
-            f.seatEditorBalls = on;
          else if (key == "hit_speed_min")
             f.hitSpeedMin = (float)atof(v.c_str());   // (a key not listed here is ignored)
          else if (key == "hole_round_mm")
@@ -176,7 +172,7 @@ namespace PhysicsIni
       Features f;
       if (!ContactSystem::Unified())
       {
-         f.surfaceRubbers = f.slings = f.contact = f.magnets = f.turntables = f.meshOverlapRepair = f.hitSpeed = f.aircoreInStep = f.seatEditorBalls = false;
+         f.surfaceRubbers = f.slings = f.contact = f.magnets = f.turntables = f.meshOverlapRepair = f.hitSpeed = f.aircoreInStep = false;
          return f;
       }
       if (!file.empty())

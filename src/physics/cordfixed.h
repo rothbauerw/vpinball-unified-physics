@@ -92,7 +92,6 @@ struct Touch
    bool on = false;     // touching at the state now
    V3 nh;               // the side the ball came from (+- yh)
    bool top = false;    // it came down onto the cord: the cord under it holds it up (the sphere's own circle); otherwise it came from the side, and the tension never lifts it
-   double d0 = 0.0;     // the depth it counts from: nothing stored without the work (the Item's zero)
    double xiT = 0.0, xiB = 0.0, kT = 0.0, kB = 0.0;   // the grip: along the cord, and round it (the twist's spring)
 };
 
@@ -189,42 +188,41 @@ public:
       farS.assign(ns, 0);
       L0S.assign(ns, 0.0);
    }
-   // With the ball off the cord (or joining): which way it comes, and where it counts from so that nothing is stored. V is zero before and after: the label can't alter it
-   // Returns how far the ball's sphere is inside the cord there (0: clear): a ball first seen that deep took it as its zero (found inside, rule 8)
-   double Label(const Span &sp, Touch &u, const Ball &b) const
+   // With the ball off the cord (or joining): which way it comes. V is zero before and after: the label can't alter it
+   // Returns how far the ball's sphere is inside the cord there (0: clear): a ball first seen that deep is found inside (rule 8; no zero: reads piece 5). j: sp's index in span.
+   // band_path: against the span's taut path with no ball (round its posts, stop posts and plate corners: PathDist, as QueryGap), R + rc less the centre's distance from it; no path: 0
+   // (PathDist counts it, as for QueryGap)
+   double Label(const int j, const Span &sp, Touch &u, const Ball &b) const
    {
       const V3 w0 = b.c - sp.A;
       phiQ = phi;
       const double aL = std::min(std::max(w0.Dot(sp.t), 0.0), sp.len);
       const double y = w0.Dot(sp.yh) - BaseY(sp, aL).y, dz = w0.Dot(sp.up), Rc = b.R + rc;
       u.nh = sp.yh * (y >= 0.0 ? 1.0 : -1.0);
-      if (bandPath)   // (Part D4: no top label; the zero is the dent of the straight line, D3 decision 4)
+      if (bandPath)   // (Part D4: no top label)
       {
          u.top = false;
          u.on = false;
-         u.d0 = 0.0;
-         Dent d;
-         DentFill(sp, u, b.c, b.R, phi, d);
-         u.d0 = std::max(d.D, 0.0);
-         return u.d0;
+         double pd = 0.0;
+         if (!PathDist(j, b.c, b.R, phi, pd))
+            return 0.0;
+         return std::max(Rc - pd, 0.0);
       }
       u.top = dz > 0.0 && -b.v.Dot(sp.up) > std::fabs(b.v.Dot(sp.yh));
       u.on = false;
-      u.d0 = 0.0;
       Out o;
       Length(sp, u, b.c, b.R, false, o);
       // from the side above the plane the circle in the plane is smaller than Rc: it touches where the sphere does
       const double dPhys = !u.top && dz > 0.0 ? Rc - std::sqrt(std::max(Rc * Rc - dz * dz, 0.0)) : 0.0;
-      u.d0 = std::max({ dPhys, o.D, 0.0 });
       return std::max(o.D - dPhys, 0.0);
    }
-   // a ball seen for the first time (it joins, or it was off the cord and is now deeper than its zero): already inside, its stretch from there is its zero (Label); noted for the
-   // found-inside warning (rule 8): ball index, depth (m). The contact system reads and clears it (contactsystem.cpp CordIsland)
+   // a ball seen for the first time (it joins, or it was off the cord): already inside is noted for the found-inside warning (rule 8): ball index, depth (m). The contact
+   // system reads and clears it (contactsystem.cpp CordIsland)
    std::vector<std::pair<int, double>> found;
-   void FirstSight(const Span &sp, Touch &u, const Ball &b, const int i)
+   void FirstSight(const int j, Touch &u, const Ball &b, const int i)
    {
-      const double was = u.d0, in = Label(sp, u, b);
-      if (in > 1e-6 && u.d0 > was + 1e-6)
+      const double in = Label(j, span[j], u, b);
+      if (in > 1e-6)
          found.emplace_back(i, in);
    }
    // a ball that joins: its side, and if it is found on the cord, nothing stored
@@ -235,7 +233,7 @@ public:
          {
             Touch &u = tch[(size_t)i * ns + j];
             u = Touch();
-            FirstSight(span[j], u, b[i], i);
+            FirstSight(j, u, b[i], i);
          }
    }
 
@@ -876,7 +874,6 @@ public:
          kp.xi = it.xi;
          kp.ra = it.ra;
          kp.lasting = it.lasting;
-         kp.zero = it.dZero;
       }
       for (int i = 0; i < nb; i++)
       {
@@ -943,7 +940,7 @@ public:
                Touch &u = tch[(size_t)i * ns + j];
                u.on = ok && P.in[i];
                if (!u.on)
-                  Label(sp, u, g.ball[i]);
+                  Label(j, sp, u, g.ball[i]);
             }
          }
          return;
@@ -969,7 +966,7 @@ public:
             if (o.pastLine)
                nFar++;
             if (!u.on)
-               Label(span[j], u, g.ball[i]);
+               Label(j, span[j], u, g.ball[i]);
          }
    }
    void AfterRestore() override { phiQ = phi; }
@@ -1022,7 +1019,7 @@ public:
             if (o >= 0 && o < ob)
                u = oldT[(size_t)o * ns + j];
             else
-               FirstSight(span[j], u, b[i], i);
+               FirstSight(j, u, b[i], i);
          }
          for (int s = 0; s < nShapes && o >= 0 && o < ob; s++)
             keep[(size_t)i * nShapes + s] = oldK[(size_t)o * nShapes + s];
@@ -1043,7 +1040,7 @@ public:
          {
             Touch &u = tch[(size_t)i * ns + j];
             if (!u.on)
-               FirstSight(span[j], u, b[i], i);
+               FirstSight(j, u, b[i], i);
          }
       }
    }
@@ -1117,7 +1114,7 @@ public:
          g.AddShape(&tube);
       }
    }
-   // After its Configure: what each ball kept on each. One not touching that is found inside has stored nothing (the shared law's rule, SetShapeItem): added to found (rule 8)
+   // After its Configure: what each ball kept on each
    void RestorePostItems(GroupStep::Group &g)
    {
       for (int k = 0; k < g.ni; k++)
@@ -1126,10 +1123,8 @@ public:
          if (it.b >= 0 || it.s < postFirst || it.s >= postFirst + nShapes)
             continue;
          const Keep &kp = keep[(size_t)it.a * nShapes + (it.s - postFirst)];
-         g.SetShapeItem(k, kp.touching, kp.zero, kp.xi, kp.ra);
+         g.SetShapeItem(k, kp.xi, kp.ra);
          g.item[k].lasting = g.item[k].touching && kp.touching && kp.lasting;   // (lasting_rule: kept with the stretch)
-         if (!kp.touching && kp.zero <= 0.0 && g.item[k].dZero > 0.0)
-            found.emplace_back(it.a, g.item[k].dZero);
       }
    }
    bool OnCord(const int i) const
@@ -1182,7 +1177,7 @@ public:
          GroupStep::Hit hp;
          postShape.empty() ? (void)0 : postShape[k].Probe(lastC[i], lastR[i], hp);
          if (!postShape.empty())
-            gap = std::min(gap, keep[(size_t)i * nShapes + k].touching ? 0.0 : -(hp.delta - keep[(size_t)i * nShapes + k].zero));
+            gap = std::min(gap, keep[(size_t)i * nShapes + k].touching ? 0.0 : -hp.delta);
       }
       return gap;
    }
@@ -1519,7 +1514,7 @@ public:
    }
    std::vector<RubberContact::PathRevolve> postCover;   // the path test: the posts' chords, by circle (PostShape::PathReach)
    int postFirst = 0, nShapes = 0;
-   struct Keep { bool touching = false; double zero = 0.0; V3 xi; RubberContact::RollAngle ra; bool lasting = false; };
+   struct Keep { bool touching = false; V3 xi; RubberContact::RollAngle ra; bool lasting = false; };
    std::vector<Keep> keep;
    std::vector<PostShape> postShape;
    std::vector<V3> lastC;
@@ -1760,7 +1755,7 @@ public:
          o.pastLine = u.on && ys < 0.0 && over == 0.0;
       }
       o.D = Rr - cen;
-      o.Deff = o.D - u.d0;
+      o.Deff = o.D;
       o.gap = -o.Deff;
       // the cord's place from the ball's centre
       // behind an end the cord lies toward the end point, the way the distance is taken
@@ -1777,7 +1772,7 @@ public:
          o.Gfree = 0.0;
          return;
       }
-      const double dt = cen + u.d0, b = sp.len - a, gradA = (aRaw > 0.0 && aRaw < sp.len) ? 1.0 : 0.0;
+      const double dt = cen, b = sp.len - a, gradA = (aRaw > 0.0 && aRaw < sp.len) ? 1.0 : 0.0;
       o.Rr = Rr;
       o.dt = dt;
       o.gradA = gradA;
@@ -2773,7 +2768,7 @@ public:
          }
          d.D = d.Rs - yy;
       }
-      d.Deff = d.D - u.d0;
+      d.Deff = d.D;
    }
    // what the rest of the part reads of a ball on a span (Out), from the path and the dent
    void FillOut(Out &o, const Dent &d, const POut &P, const int i, const double R, const Span &sp) const
