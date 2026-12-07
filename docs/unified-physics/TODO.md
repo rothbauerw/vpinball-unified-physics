@@ -13,7 +13,7 @@ G4. Contact system runs once per 1 ms cycle, not per stock sub-interval.
 
 ## Now
 Core (1.55): EngineDesign 8 approved; pieces 1 (law) and 2 (surfaces) committed ceb4bd2a0; hit/step patches there off until decided.
-Core next: ring out of hold. Later: rest friction at 1 ms (F4). Reads (ReadsDesign): 1-5 and the band-island pair fix pushed; next: section 5. Timing of 1-4 open. K0/K0b/K5a in wt-bench.
+Core next: ring out of hold. Later: rest friction at 1 ms (F4). Reads (ReadsDesign): 1-5, pair fix, section 5 piece 1 pushed; next: 5 piece 2. Timing of 1-4 open. K0/K0b/K5a in wt-bench.
 Touch prediction (1.52): design 3.8 + ball touches on the go-back pushed (6988fb3e1; a9ee0bd50 comment pushed with bca6c9925); Gorgar load clean. Worst Gorgar cycle = BottomJet ring kick on its contact clock, on and off (1.40, parked by the user).
 Jet skirt (1.40): design agreed (JetBumperDesign 2.2R b2-*); next: rewrite i2, review, code brief (fresh worktree, no stand-up code). runs/2026-12-04-lead-bumper.
 Step halvings (1.42, 1.50): averaged push (push_average, bca6c9925) cleared stress v2 76690 and 249784 (tested on 2df841ee4, not on 6988fb3e1). Snapshot test and cost not run. Rest: 1.50 below. runs/2026-11-23-lead19/log.md.

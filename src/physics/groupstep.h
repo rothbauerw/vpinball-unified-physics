@@ -3330,17 +3330,28 @@ namespace GroupStep
                e += ItemHeldJ(k);
          return std::max(e, 0.0);
       }
-      // one item's stored energy now: its squash and its shear (and rolling and twist) springs, as Energy counts them
-      double ItemHeldJ(const int k) const
+      // one item's stored energy now: its squash and its shear (and rolling and twist) springs, as Energy counts them; depth: its depth there (m), when wanted
+      double ItemHeldJ(const int k, double *const depth = nullptr) const
+      {
+         return ItemJ(k, Written(k, ReadStats::kEndBooks), depth);   // reads piece 1 (ReadsDesign 4): the last Accept's written result, probed only with none
+      }
+      // the same at the cycle's start (the energy check, ReadsDesign 5): from the kept read SetShapeItem took (reads piece 4), probed only with none
+      double ItemStartJ(const int k, const int caller, double *const depth = nullptr) const
+      {
+         return ItemJ(k, StartRead(k, caller), depth);
+      }
+      // item k's stored energy at the read w (null: probed now)
+      double ItemJ(const int k, const Hit *w, double *const depth) const
       {
          Hit hq;
-         const Hit *w = Written(k, ReadStats::kEndBooks);   // reads piece 1 (ReadsDesign 4): the last Accept's written result, probed only with none
          if (w == nullptr)
          {
             Probe(item[k], ball, hq);
             w = &hq;
          }
          const Hit &hp = *w;
+         if (depth != nullptr)
+            *depth = hp.delta;
          double e = item[k].Energy(hp, set.termEnergy) + item[k].ShearE(hp.delta);
          if (set.rollModel == 1)
             e += item[k].RollE(hp.delta);   // (as Energy)

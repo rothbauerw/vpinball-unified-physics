@@ -280,7 +280,7 @@ namespace
    // the calling stage of a re-query, one word (ContactProf::StageId; "other": a stage that sets none)
    const char *StageWord(const int s)
    {
-      static const char *const w[ContactProf::StCount] = { "other", "holds", "groupshape", "ringhandin", "loadstate", "engagenear", "engage", "writeback", "release" };
+      static const char *const w[ContactProf::StCount] = { "other", "groupshape", "ringhandin", "loadstate", "engagenear", "engage", "writeback", "release" };
       return s >= 0 && s < ContactProf::StCount ? w[s] : "?";
    }
    // an object recorded for the ball and not taken before its next query: not handled mid-cycle (a ball not on the group step this cycle)
@@ -4048,7 +4048,7 @@ void ContactProf::CheckDump(const uint64_t cycles, const double nsPerTick)
      << ", table begin " << (double)d.begin * k / cyc * 1e-3 << ", face loops in checks " << (double)d.loop * k / cyc * 1e-3 << " (" << (double)d.loops / cyc << " loops, " << (double)d.loopFaces / cyc
      << " faces looped per cycle), loops outside checks " << (double)d.loopOut * k / cyc * 1e-3 << " (" << (double)d.loopFacesOut / cyc << " faces); fills " << (double)d.fills / cyc << ", reads "
      << (double)d.reads / cyc << " per cycle; fit whole ns = " << ta << " + " << tb << " fills + " << tc << " reads; fit loops ns = " << la << " + " << lb << " fills + " << lc << " reads; by stage (probe/patch/arrival checks per cycle, us/cycle):";
-   static const char *const nm[StCount] = { "other", "ContactHolds", "GroupShape", "RingHandIn", "LoadState", "EngageNear", "EngageImpl", "WriteBack", "ReleaseTest" };
+   static const char *const nm[StCount] = { "other", "GroupShape", "RingHandIn", "LoadState", "EngageNear", "EngageImpl", "WriteBack", "ReleaseTest" };
    for (int st = 0; st < StCount; st++)
       if (d.st[st][0] + d.st[st][1] + d.st[st][2] > 0)
          o << " " << nm[st] << " " << (double)d.st[st][0] / cyc << "/" << (double)d.st[st][1] / cyc << "/" << (double)d.st[st][2] / cyc << " "

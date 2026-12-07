@@ -90,6 +90,28 @@ section 1.
   default), the multi-piece grip (pmEs) and moving parts, clamps the depth at 0.999 hL, and has the old loop's layer term; its endStored feeds the next
   cycle's energy bound, which therefore misses those terms (ModelStandards trap: a bound built term by term).
 - Ball paths may change (the bound sizes the search and grouping): judged on the 750-hit bench and the stress table, not by byte identity.
+- PLAN (lead 23, 2026-12-07, for review; facts: runs/2026-12-07-reads-s5/facts.md at 4b7480ce1; the band-island pair law fixed first, 4e40872b0):
+  Today the check runs outside the group: EnergyCheckStart before the islands (kept value or ContactHolds), EnergyCheckEnd after each island, every
+  row read fresh (CS:2485), pairs by PairHolds from the centres. ContactHolds lacks rolling + twist, the multi-piece and level grip (pmEs, pmLev),
+  clamps at 0.999 hL, counts overlapped rows that are not touching; its old-loop branch (groupLoop false: a new ball's first start, a ball only ever
+  in band islands) has a layer term of its own and a shear always 0 (st is never written).
+  Piece 1, one formula: the check's start and end per ball are taken inside CordIsland from the group: start from each item's start read (the kept
+  read or a fresh probe, StartRead, piece 4), end from each item's written result (ItemHeldJ), touching items only, as Group::Energy counts them.
+  The end writes what the bound and the push-out read today: each row's endHeld / endDepth, the ball's endStored (its static rows only: part items stay
+  in the part's squashJ, band posts and plate in heldJ, so nothing counts twice), each pair's endHeld / endDepth (half to each ball as today); the
+  bound reads ps->endHeld instead of PairHolds. Rows not made items (no faces, part out) hold 0; a ball not stepped (asleep, held) keeps its values.
+  Deleted: ContactHolds, PairHolds, the check's own reads (about 26 per C1 cycle). Paths may change (the bound gains the missing terms).
+  Piece 2, the old loop's hand-in: groupLoop, RingHandIn (it resets a band ball's kept stretch at its first ring island, CS:2718-2729) and the row's
+  RubberState st (written only by Reset) deleted. Paths may change for band balls entering a ring island.
+  Each piece: stress, Gorgar C1 and MB against the piece before (first difference and its cause), fault counts, snapshot 0, reads per cycle by kind;
+  piece 1 also the 750-hit bench (cmp_replay). (How short the old bound was is not measured: no decision depends on it.)
+  Not covered (rule 7): magnets enter the bound as a force (each ball's magReach in its acceleration, CS:939, 1564), not as field energy: adding the
+  group's FieldEnergy / FormEnergy too would count the pull twice; the pull taken at the ball's place is to-do 1.41; a ball asleep for long keeps its last end values (an upper bound, its
+  stretch unchanged); an energy step's contacts read fresh by ItemHeldJ (as today).
+- BUILT as section 5 piece 1 (2026-12-07, runs/2026-12-07-reads-s5): the check inside CordIsland (ItemStartJ / ItemHeldJ, one ItemJ), ContactHolds,
+  PairHolds, EnergyCheckStart / End deleted; the bound reads ps.endHeld. Ball paths byte-identical on stress, C1, Gorgar MB and the 750-hit bench;
+  snapshot 0 of 15001; C1 start-check probes 1.58 -> 0.22 per cycle, end books from written results (ContactHolds' every-row end probes gone).
+  A moving part with no group part now counts as a fixed shape in endStored (it is in no part's squashJ). Next: piece 2.
 
 ## 6. Small repeats (AGREED by the user 2026-12-06)
 - Once per cycle, reused: a part's distance bound (CullDist at posStart, CS:964 and TablePart1 812/829), ball-pair gaps (CS:1415, 1553, 2204), the energy

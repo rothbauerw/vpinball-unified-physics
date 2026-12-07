@@ -908,7 +908,7 @@ struct ContactSystemImpl
             TableTake(e, TableFresh(o));
    }
    // once per cycle before the grouping (design 1b): an upper bound on any group's feed in ReachEnergy, E = every body's kinetic energy and spin and what its contacts held (endStored),
-   // every live ball pair's stored energy (PairHolds), every cord's (heldJ) and its sling coil's work bound (CoilWorkBound), every part's squash (squashJ) and the caps of the parts some
+   // every live ball pair's stored energy (at the last cycle's end, endHeld), every cord's (heldJ) and its sling coil's work bound (CoilWorkBound), every part's squash (squashJ) and the caps of the parts some
    // ball can reach (EnergyCap) with their stops' squash closed in one pass (OnePassE; runs/2026-11-20-energy-bound/design.md, AGREED 2026-11-20). No group can be fed more (energy
    // conservation). Each body's travel bound: EnergyReach(0, E, its mass, every body's forces (gravity, nudge, magnets) summed, T) plus every held ball's given speed x T. No bound (a
    // closed form with none): no cull this cycle (logged)
@@ -942,7 +942,7 @@ struct ContactSystemImpl
       {
          const int ia = BodyOf(cy, ps.a), ib = BodyOf(cy, ps.b);
          if (ia >= 0 && ib >= 0)
-            Eb += std::max(PairHolds(cy, cy.bodies[(size_t)ia], cy.bodies[(size_t)ib], ps), 0.0);
+            Eb += std::max(ps.endHeld, 0.0);   // (a record made at this cycle's start holds 0: the push-out leaves no new pair inside)
       }
       for (CullBand &cb : g_cullBands)
       {
@@ -1513,13 +1513,10 @@ struct ContactSystemImpl
                      PairCheckMiss(cy, i, j, "overlapping (rule 8 check)", gap, 0.0);
                }
       }
-      std::vector<double> pairHeld(cy.pairs.size(), 0.0);   // what each ball pair holds now (its stored energy)
+      std::vector<double> pairHeld(cy.pairs.size(), 0.0);   // what each ball pair holds (its stored energy at the last cycle's end)
       for (size_t k = 0; k < cy.pairs.size(); k++)
-      {
-         const Body &A = cy.bodies[cy.pairs[k].first], &B = cy.bodies[cy.pairs[k].second];
          if (k < cy.pairRec.size() && cy.pairRec[k] >= 0)   // (its record, found when the seeds were made)
-            pairHeld[k] = std::max(PairHolds(cy, A, B, g_ballPairs[(size_t)cy.pairRec[k]]), 0.0);
-      }
+            pairHeld[k] = std::max(g_ballPairs[(size_t)cy.pairRec[k]].endHeld, 0.0);
       const size_t nPairs0 = cy.pairs.size();
       std::vector<double> eb(nw), af(nw), hv(nw), ef(nw), sb(nw), wp(np), gw(nw), gh(nw);
       std::vector<int> np2(nw);   // the full feed: the grouped parts of each group (by its root ball); gw: their work and squash
@@ -2301,54 +2298,6 @@ struct ContactSystemImpl
          g_pplayer->m_liveUI->PushNotification(o.str(), 6000);
    }
 
-   // what one contact holds, by the law its loop uses; depth: the depth it counts
-   static double ContactHolds(const SurfaceContact &it, const BallSI &bs, const V3 &c, const bool group, double &depth)
-   {
-      const ContactProf::Stage profStage(ContactProf::StHolds);   // P3a profile: the calling stage of the checks here (diagnostics only)
-      depth = 0.0;
-      if (it.r->MovingPart() != nullptr || it.NoFaces(c))
-         return 0.0;
-      const TubeProbe pr = group ? it.r->ProbePatch(bs, it, c) : it.r->Probe(bs, it, c);
-      if (!pr.overlap)
-         return 0.0;
-      depth = pr.delta;
-      if (depth <= 0.0)
-         return 0.0;
-      const double reff = group && it.gs.reff > 0.0 ? it.gs.reff : pr.reff > 0.0 ? pr.reff : bs.R;
-      const RubberParams &rp = it.rp;
-      const double E = rp.eMpa * 1e6, Es = E / (1.0 - rp.nu * rp.nu), Gs = E / (2.0 * (1.0 + rp.nu)) / (2.0 - rp.nu);
-      const double kH = 4.0 / 3.0 * Es * std::sqrt(reff), cL = kH * rp.betaLayer * reff * std::sqrt(reff);
-      // the one law (contactlaw.h): Hertz and the layer's thickness left, the shear spring 1/2 Kt xi^2 (Kt = 8 G* shearScale a). An entry not yet through the group step
-      // (group false: its first cycle, reached at every hand-in) keeps the old loop's layer term cL d^4 / (4 hL^3) on the full thickness: routing it to the one law changes
-      // what a ball found pressed holds (core piece 1b build 1: first sight 88 -> 191 mJ, a rubber roll's exit 40 deg off): a decision, not this piece's
-      ContactLaw::Law law;
-      law.kH = kH;
-      law.cL = group && it.hLayer > 0.0 ? cL : 0.0;
-      law.hL = it.hLayer;
-      law.reff = reff;
-      law.ktPerA = 8.0 * Gs * rp.shearScale;
-      const double held = group || it.hLayer <= 0.0 ? law.V(group && it.hLayer > 0.0 ? std::min(depth, 0.999 * it.hLayer) : depth)
-                                                    : law.V(depth) + cL * depth * depth * depth * depth / (4.0 * it.hLayer * it.hLayer * it.hLayer);   // (the old loop's)
-      const V3 &xi = group ? it.gs.xi : it.st.xi;
-      return held + 0.5 * law.Kt(depth) * xi.Dot(xi);
-   }
-
-   // what a ball pair holds, by the law of both loops: Hertz on the pair's modulus (cy.rpBall holds it halved), and the shear stretch
-   static double PairHolds(const Cycle &cy, const Body &A, const Body &B, const BallPairState &ps)
-   {
-      const double depth = A.bs.R + B.bs.R - (A.c - B.c).Length();
-      if (depth <= 0.0)
-         return 0.0;
-      const double reff = A.bs.R * B.bs.R / (A.bs.R + B.bs.R);
-      const RubberParams &rp = cy.rpBall;
-      const double E = rp.eMpa * 1e6, Es = E / (1.0 - rp.nu * rp.nu), Gs = E / (2.0 * (1.0 + rp.nu)) / (2.0 - rp.nu);
-      ContactLaw::Law law;   // the one law (contactlaw.h): Hertz on the pair's modulus, the shear spring 1/2 Kt xi^2
-      law.kH = 4.0 / 3.0 * Es * std::sqrt(reff);
-      law.reff = reff;
-      law.ktPerA = 8.0 * Gs * rp.shearScale;
-      return law.V(depth) + 0.5 * law.Kt(depth) * ps.st.xi.Dot(ps.st.xi);
-   }
-
    // A pair in contact at the cycle's start with no record yet (the push-out has left no new pair inside: one at depth > 0 here is touching): its record
    static void PairRecords(Cycle &cy)
    {
@@ -2370,156 +2319,6 @@ struct ContactSystemImpl
    {
       const Vertex3Ds &gv = g_pplayer->m_physics->GetGravity();
       return V3(gv.x, gv.y, gv.z) * (VS / DEFAULT_STEPTIME_S);
-   }
-
-   // The cycle's start, every held ball: what its contacts hold against what they held at the last cycle's end
-   static void EnergyCheckStart(Cycle &cy)
-   {
-      const V3 g = CheckGravity();
-      for (size_t i = 0; i < cy.bodies.size() && TraceBallOn(); i++)   // VPX_TRACE_BALL (off by default)
-      {
-         int island = -1;
-         for (size_t k = 0; k < cy.islands.count && island < 0; k++)
-            if (std::find(cy.islands.list[k].members.begin(), cy.islands.list[k].members.end(), (int)i) != cy.islands.list[k].members.end())
-               island = (int)k;
-         ContactTraceBall("EnergyCheckStart", cy.bodies[i].pb, true, island);
-      }
-      for (Body &w : cy.bodies)
-      {
-         double held = 0.0, worst = 0.0, depth0 = 0.0, depth1 = 0.0, heldEnd = 0.0;
-         const SurfaceContact *where = nullptr;
-         if (w.e != nullptr)
-            for (SurfaceContact &it : w.e->Rows())
-            {
-               double d = 0.0;
-               double v = 0.0;
-               {
-                  // reads piece 4 (ReadsDesign 2, C6): a static row whose kept read stands for a read now holds what the last cycle's end found at the same place, faces and
-                  // stretch (EnergyCheckEnd's it.endHeld, same law, same position); else read
-                  const bool reads = it.r->MovingPart() == nullptr && !it.NoFaces(w.c);
-                  if (reads && w.e->groupLoop && it.endHeld >= 0.0 && KeptWhy(it.gs.kr, cy.cycleNo, w.pb, w.c, true, false) < 0)
-                  {
-                     v = it.endHeld;
-                     d = it.endDepth;
-                     GroupStep::readStats.taken[GroupStep::ReadStats::kHolds]++;
-                  }
-                  else
-                  {
-                     v = ContactHolds(it, w.bs, w.c, w.e->groupLoop, d);
-                     if (reads)
-                        GroupStep::readStats.probed[GroupStep::ReadStats::kHolds]++;
-                  }
-               }
-               held += v;
-               heldEnd += std::max(it.endHeld, 0.0);
-               const double was = it.endHeld >= 0.0 ? it.endDepth : 0.0;
-               if (d - was > worst)
-               {
-                  worst = d - was;
-                  where = &it;
-                  depth0 = was;
-                  depth1 = d;
-               }
-            }
-         w.eStart = (w.held ? 0.0 : BodyMotion(w, g)) + held;   // (a held ball's motion and height are the kicker's: KickerDesign 1h)
-         w.eScale = (w.held ? 0.0 : 0.5 * w.bs.m * w.v.Dot(w.v) + 0.5 * w.bs.Inertia() * w.w.Dot(w.w)) + held;
-         if (w.e != nullptr)
-         {
-            const double rise = held - heldEnd;
-            const bool first = where != nullptr && where->endHeld < 0.0;
-            if (rise > std::max(1e-3, 0.01 * w.eScale))
-               EnergyRaise(!first ? "between cycles" : "at first sight", w.pb, where != nullptr ? where->r->Name() : std::string("?"), depth0, depth1, rise);
-         }
-      }
-      for (size_t k = 0; k < cy.pairs.size(); k++)   // what the ball pairs hold, half to each ball
-      {
-         const auto &p = cy.pairs[k];
-         Body &A = cy.bodies[p.first], &B = cy.bodies[p.second];
-         if (cy.pairRec[k] < 0)
-            continue;
-         const BallPairState *const ps = &g_ballPairs[(size_t)cy.pairRec[k]];
-         const double held = PairHolds(cy, A, B, *ps);
-         A.eStart += 0.5 * held;
-         B.eStart += 0.5 * held;
-         A.eScale += 0.5 * held;
-         B.eScale += 0.5 * held;
-         const double rise = held - ps->endHeld;
-         if (rise > std::max(1e-3, 0.01 * (A.eScale + B.eScale)))
-         {
-            const double depth = A.bs.R + B.bs.R - (A.c - B.c).Length();
-            EnergyRaise("between cycles", A.pb, "ball pair", std::max(ps->endDepth, 0.0), depth, rise);
-         }
-      }
-   }
-
-   // The island's end: the rise across the cycle, and what the contacts hold now for the next cycle's start
-   static void EnergyCheckEnd(Cycle &cy, const ContactSystem::Islands::Island &isl)
-   {
-      const V3 g = CheckGravity();
-      bool driven = false;
-      double e0 = 0.0, e1 = 0.0, scale = 0.0, top = -1e300;
-      const Body *rose = nullptr;
-      for (const int i : isl.members)
-         cy.bodies[i].endPair = 0.0;
-      for (size_t k = 0; k < isl.edges.size(); k++)   // what the ball pairs hold now, half to each ball; and for the next cycle's start
-      {
-         const auto &p = isl.edges[k];
-         Body &A = cy.bodies[p.first], &B = cy.bodies[p.second];
-         const int rec = cy.pairRec[(size_t)isl.edgeIdx[k]];   // (its record: found at the seeds, or made in the cycle)
-         if (rec < 0)
-            continue;
-         BallPairState *const ps = &g_ballPairs[(size_t)rec];
-         ps->endDepth = A.bs.R + B.bs.R - (A.c - B.c).Length();
-         ps->endHeld = PairHolds(cy, A, B, *ps);
-         A.endPair += 0.5 * ps->endHeld;
-         B.endPair += 0.5 * ps->endHeld;
-      }
-      for (const int i : isl.members)
-      {
-         Body &w = cy.bodies[i];
-         driven = driven || w.band != nullptr || w.magAcc > 0.0 || (w.held && w.v.Length() > 0.0)   // (a carried ball: the arm, a drive)
-            || (w.extBaseVS.Length() > 0.0 && (w.extBaseVS * (1.0 / PHYSICS_STEPTIME_S) - g).Length() > 0.02 * g.Length());   // (the nudge)
-         double held = 0.0;
-         if (w.e != nullptr)
-         {
-            for (SurfaceContact &it : w.e->Rows())
-            {
-               driven = driven || (!it.partOut && it.r->MovingPart() != nullptr);
-               const double v = ContactHolds(it, w.bs, w.c, w.e->groupLoop, it.endDepth);
-               held += v;
-               it.endHeld = v;
-               // tightness counters: a pair kept in the ball's solve, and whether it touched in this cycle (per kind; diagnostics only)
-               if (!it.partOut)
-               {
-                  const ContactMovingPart *const mp = it.r->MovingPart();
-                  auto &k = g_qe.kept[mp != nullptr ? std::string("part ") + typeid(*it.r).name() : it.r->FinderObjIndex() >= 0 ? std::string("static mesh") : std::string("static other")];
-                  k.first++;
-                  if (it.cycleTouched || it.touching)
-                     k.second++;
-               }
-               it.cycleTouched = false;
-            }
-            w.e->endStored = held;
-         }
-         const double e = (w.held ? 0.0 : BodyMotion(w, g)) + held + w.endPair;
-         e0 += w.eStart;
-         e1 += e;
-         scale += w.eScale;
-         if (e - w.eStart > top)
-         {
-            top = e - w.eStart;
-            rose = &w;
-         }
-      }
-      if (driven || rose == nullptr || e1 - e0 <= std::max(1e-3, 0.01 * scale))
-         return;
-      // the surface it went deepest into, the floor last: the likely cause, for the message
-      const SurfaceContact *where = nullptr;
-      if (rose->e != nullptr)
-         for (const SurfaceContact &it : rose->e->Rows())
-            if (it.endDepth > 0.0 && (where == nullptr || where->r->IsFloor() || (!it.r->IsFloor() && it.endDepth > where->endDepth)))
-               where = &it;
-      EnergyRaise("across a cycle", rose->pb, where != nullptr ? where->r->Name() : std::string("no surface"), 0.0, where != nullptr ? where->endDepth : 0.0, e1 - e0);
    }
 
    // The bats that took part: finish the cycle (the pivot's nudge, then UpdateDisplacements only publishes the angle and fires the events)
@@ -3780,6 +3579,90 @@ struct ContactSystemImpl
          for (int i = 0; i < g.nb; i++)
             vStep[i] = g.ball[i].v;
       };
+      // The energy check (ReadsDesign 5): what the contacts hold by the group's own law (Item: Energy + ShearE + RollE, as Group::Energy sums them), per touching item: at the
+      // start from its start read (the kept read SetShapeItem took, probed with none), at the end from the last Accept's written result (probed with none). A ball's rows: the
+      // static rows only (a part's items are in its squashJ, a cord's posts and plate in its heldJ: nothing counts twice); a ball pair's item half to each ball
+      static std::vector<double> itemJ, itemD;   // per item: what it holds (J) and its depth (m); 0 when not touching or not counted here
+      const auto checkItems = [&](const bool start) {
+         itemJ.assign((size_t)g.ni, 0.0);
+         itemD.assign((size_t)g.ni, 0.0);
+         for (int k = 0; k < g.ni; k++)
+         {
+            const GroupStep::Item &gi = g.item[k];
+            if (!gi.touching || (gi.b < 0 && (!isSurf(gi.s) || static_cast<const SurfaceShape *>(g.shape[gi.s])->mp != nullptr)))
+               continue;
+            itemJ[(size_t)k] = start ? g.ItemStartJ(k, GroupStep::ReadStats::kHolds, &itemD[(size_t)k]) : g.ItemHeldJ(k, &itemD[(size_t)k]);
+         }
+      };
+      // what a ball's row holds: the sum over its items (a static row is one shape, so one item), its depth the largest of theirs; 0 for a row that is no item (no faces, part out)
+      const auto rowHolds = [&](const SurfaceContact &it, double &depth) {
+         double v = 0.0;
+         depth = 0.0;
+         for (int k = 0; k < g.ni; k++)
+            if (g.item[k].b < 0 && isSurf(g.item[k].s) && static_cast<const SurfaceShape *>(g.shape[g.item[k].s])->it == &it)
+            {
+               v += itemJ[(size_t)k];
+               depth = std::max(depth, itemD[(size_t)k]);
+            }
+         return v;
+      };
+      // the check's start, every ball of the group: what its contacts hold now against what they held at the last cycle's end
+      {
+         const V3 grav = CheckGravity();
+         checkItems(true);
+         for (int ib = 0; ib < g.nb; ib++)
+         {
+            Body &w = *bodyOf[ib];
+            if (TraceBallOn())   // VPX_TRACE_BALL (off by default)
+            {
+               int island = -1;
+               for (size_t k = 0; k < cy.islands.count && island < 0; k++)
+                  if (&cy.islands.list[k] == &isl)
+                     island = (int)k;
+               ContactTraceBall("EnergyCheckStart", w.pb, true, island);
+            }
+            double held = 0.0, worst = 0.0, depth0 = 0.0, depth1 = 0.0, heldEnd = 0.0;
+            const SurfaceContact *where = nullptr;
+            if (w.e != nullptr)
+               for (const SurfaceContact &it : w.e->Rows())
+               {
+                  double d = 0.0;
+                  held += rowHolds(it, d);
+                  heldEnd += std::max(it.endHeld, 0.0);
+                  const double was = it.endHeld >= 0.0 ? it.endDepth : 0.0;
+                  if (d - was > worst)
+                  {
+                     worst = d - was;
+                     where = &it;
+                     depth0 = was;
+                     depth1 = d;
+                  }
+               }
+            w.eStart = (w.held ? 0.0 : BodyMotion(w, grav)) + held;   // (a held ball's motion and height are the kicker's: KickerDesign 1h)
+            w.eScale = (w.held ? 0.0 : 0.5 * w.bs.m * w.v.Dot(w.v) + 0.5 * w.bs.Inertia() * w.w.Dot(w.w)) + held;
+            if (w.e != nullptr)
+            {
+               const double rise = held - heldEnd;
+               const bool first = where != nullptr && where->endHeld < 0.0;
+               if (rise > std::max(1e-3, 0.01 * w.eScale))
+                  EnergyRaise(!first ? "between cycles" : "at first sight", w.pb, where != nullptr ? where->r->Name() : std::string("?"), depth0, depth1, rise);
+            }
+         }
+         for (int k = 0; k < g.ni; k++)   // what the ball pairs hold, half to each ball
+            if (g.item[k].b >= 0 && g.item[k].touching)
+            {
+               Body &A = *bodyOf[g.item[k].a], &B = *bodyOf[g.item[k].b];
+               const double held = itemJ[(size_t)k];
+               A.eStart += 0.5 * held;
+               B.eStart += 0.5 * held;
+               A.eScale += 0.5 * held;
+               B.eScale += 0.5 * held;
+               const int rec = pairRecOf(g.item[k].a, g.item[k].b);
+               const double rise = held - (rec >= 0 ? g_ballPairs[(size_t)rec].endHeld : 0.0);
+               if (rise > std::max(1e-3, 0.01 * (A.eScale + B.eScale)))
+                  EnergyRaise("between cycles", A.pb, "ball pair", rec >= 0 ? std::max(g_ballPairs[(size_t)rec].endDepth, 0.0) : 0.0, itemD[(size_t)k], rise);
+            }
+      }
       // VPX_CORD_TRACE=<file>: per cycle the group's energy at its start and end, and what happened to the ball on the cord
       static FILE *const cordTrace = []() -> FILE * {
          const char *const e = getenv("VPX_CORD_TRACE");
@@ -4627,6 +4510,74 @@ struct ContactSystemImpl
             c->Cord()->heldCycles = 0;
          }
       WriteBack(cy, isl);
+      // the check's end, every ball of the group: the rise across the cycle, and what the contacts hold now for the next cycle's start and the energy bound
+      {
+         const V3 grav = CheckGravity();
+         checkItems(false);
+         bool driven = false;
+         double e0 = 0.0, e1 = 0.0, scale = 0.0, top = -1e300;
+         const Body *rose = nullptr;
+         for (int ib = 0; ib < g.nb; ib++)
+            bodyOf[ib]->endPair = 0.0;
+         for (int k = 0; k < g.ni; k++)   // what the ball pairs hold now (0 when not touching), half to each ball
+            if (g.item[k].b >= 0)
+               if (const int rec = pairRecOf(g.item[k].a, g.item[k].b); rec >= 0)
+               {
+                  Body &A = *bodyOf[g.item[k].a], &B = *bodyOf[g.item[k].b];
+                  BallPairState &ps = g_ballPairs[(size_t)rec];
+                  ps.endDepth = A.bs.R + B.bs.R - (A.c - B.c).Length();
+                  ps.endHeld = itemJ[(size_t)k];
+                  A.endPair += 0.5 * ps.endHeld;
+                  B.endPair += 0.5 * ps.endHeld;
+               }
+         for (int ib = 0; ib < g.nb; ib++)
+         {
+            Body &w = *bodyOf[ib];
+            driven = driven || w.band != nullptr || w.magAcc > 0.0 || (w.held && w.v.Length() > 0.0)   // (a carried ball: the arm, a drive)
+               || (w.extBaseVS.Length() > 0.0 && (w.extBaseVS * (1.0 / PHYSICS_STEPTIME_S) - grav).Length() > 0.02 * grav.Length());   // (the nudge)
+            double held = 0.0;
+            if (w.e != nullptr)
+            {
+               for (SurfaceContact &it : w.e->Rows())
+               {
+                  driven = driven || (!it.partOut && it.r->MovingPart() != nullptr);
+                  const double v = rowHolds(it, it.endDepth);
+                  held += v;
+                  it.endHeld = v;
+                  // tightness counters: a pair kept in the ball's solve, and whether it touched in this cycle (per kind; diagnostics only)
+                  if (!it.partOut)
+                  {
+                     const ContactMovingPart *const mp = it.r->MovingPart();
+                     auto &kc = g_qe.kept[mp != nullptr ? std::string("part ") + typeid(*it.r).name() : it.r->FinderObjIndex() >= 0 ? std::string("static mesh") : std::string("static other")];
+                     kc.first++;
+                     if (it.cycleTouched || it.touching)
+                        kc.second++;
+                  }
+                  it.cycleTouched = false;
+               }
+               w.e->endStored = held;
+            }
+            const double e = (w.held ? 0.0 : BodyMotion(w, grav)) + held + w.endPair;
+            e0 += w.eStart;
+            e1 += e;
+            scale += w.eScale;
+            if (e - w.eStart > top)
+            {
+               top = e - w.eStart;
+               rose = &w;
+            }
+         }
+         if (!driven && rose != nullptr && e1 - e0 > std::max(1e-3, 0.01 * scale))
+         {
+            // the surface it went deepest into, the floor last: the likely cause, for the message
+            const SurfaceContact *where = nullptr;
+            if (rose->e != nullptr)
+               for (const SurfaceContact &it : rose->e->Rows())
+                  if (it.endDepth > 0.0 && (where == nullptr || where->r->IsFloor() || (!it.r->IsFloor() && it.endDepth > where->endDepth)))
+                     where = &it;
+            EnergyRaise("across a cycle", rose->pb, where != nullptr ? where->r->Name() : std::string("no surface"), 0.0, where != nullptr ? where->endDepth : 0.0, e1 - e0);
+         }
+      }
       if (hasPart)   // rule 8
       {
          static const void *warnedFail = nullptr, *warnedBook = nullptr, *warnedGain = nullptr;
@@ -5233,7 +5184,6 @@ void ContactSystemImpl::StepBalls(const double dt)
       GatherStatic(cy);
    }
    PairRecords(cy);
-   EnergyCheckStart(cy);
    lap(g_last.gatherUs);
    g_last.bodies = (int)cy.bodies.size();
    g_last.islands = (int)cy.islands.count;
@@ -5242,16 +5192,14 @@ void ContactSystemImpl::StepBalls(const double dt)
       const ContactSystem::Islands::Island &isl = cy.islands.list[ii];
       if (IslandHasCord(cy, isl))
       {
-         CordIsland(cy, isl);
+         CordIsland(cy, isl);   // (the energy check's start and end inside, ReadsDesign 5)
          lap(g_last.substepUs);
-         EnergyCheckEnd(cy, isl);
          continue;
       }
       // Every other island goes to the group step (a moving part, a rubber in reach, a held ball with nothing in reach, free balls near each other): one contact path for
       // every ball. A step it cannot solve loses the rest of that cycle (CordIsland), as with a moving part; there is no other path to retake it on.
       CordIsland(cy, isl, true);
       lap(g_last.substepUs);
-      EnergyCheckEnd(cy, isl);
       SleepConsider(cy, isl);
    }
    ReachClear();
