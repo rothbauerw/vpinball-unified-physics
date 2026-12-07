@@ -939,8 +939,7 @@ void Player::InitTableSession(const bool isInitial)
    {
       if (editable->GetItemType() == ItemTypeEnum::eItemBall)
       {
-         m_vball.push_back(static_cast<Ball *>(editable));
-         ContactSystem::PushOutAtStart(&static_cast<Ball *>(editable)->m_hitBall, editable->GetName());   // out of any surface it was placed inside, by the shortest move, before the zones judge it
+         m_vball.push_back(static_cast<Ball *>(editable));   // (out of any surface it was placed inside: the contact system's push-out at its first cycle, its first load being a placement)
       }
 
       editable->TimerSetup(m_vht);

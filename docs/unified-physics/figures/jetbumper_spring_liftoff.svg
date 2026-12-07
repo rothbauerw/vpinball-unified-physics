@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="380" viewBox="0 0 680 380" role="img">
+<title>Spring end coil under the skirt: preload and lift-off (schematic, tilts exaggerated; 2026-12-06)</title>
+<style>.th{font:500 14px sans-serif;fill:#2C2C2A}.ts{font:12px sans-serif;fill:#5F5E5A}.leader{stroke:#888780;stroke-width:0.5;stroke-dasharray:3 3;fill:none}.gray{fill:#F1EFE8;stroke:#5F5E5A;stroke-width:0.5}</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="40" y="60" width="160" height="8" rx="2" fill="#9FE1CB" stroke="#0F6E56" stroke-width="0.5"/>
+<circle cx="120" cy="60" r="3.5" fill="#2C2C2A"/>
+<polyline fill="none" stroke="#444441" stroke-width="1.2" points="90,140 84,131 96,122 84,113 96,104 84,95 96,86 84,77 90,68"/>
+<polyline fill="none" stroke="#444441" stroke-width="1.2" points="150,140 144,131 156,122 144,113 156,104 144,95 156,86 144,77 150,68"/>
+<line x1="102" y1="92" x2="102" y2="72" stroke="#1D9E75" stroke-width="2" marker-end="url(#arrow)"/>
+<line x1="162" y1="92" x2="162" y2="72" stroke="#1D9E75" stroke-width="2" marker-end="url(#arrow)"/>
+<rect class="gray" x="70" y="140" width="100" height="6" rx="1"/>
+<text class="th" x="120" y="172" text-anchor="middle">Flat</text>
+<text class="ts" x="120" y="190" text-anchor="middle">Both sides, equal preload</text>
+<g transform="rotate(8 340 60)"><rect x="260" y="60" width="160" height="8" rx="2" fill="#9FE1CB" stroke="#0F6E56" stroke-width="0.5"/></g>
+<circle cx="340" cy="60" r="3.5" fill="#2C2C2A"/>
+<polyline fill="none" stroke="#444441" stroke-width="1.2" points="310,140 304,131 316,122 304,113 316,104 304,95 316,86 304,77 310,64"/>
+<polyline fill="none" stroke="#444441" stroke-width="1.2" points="370,140 364,131 376,122 364,113 376,104 364,95 376,86 364,79 370,72"/>
+<line x1="322" y1="80" x2="322" y2="68" stroke="#1D9E75" stroke-width="2" marker-end="url(#arrow)"/>
+<line x1="382" y1="108" x2="382" y2="76" stroke="#1D9E75" stroke-width="2" marker-end="url(#arrow)"/>
+<rect class="gray" x="290" y="140" width="100" height="6" rx="1"/>
+<text class="th" x="340" y="172" text-anchor="middle">Small tilt</text>
+<text class="ts" x="340" y="190" text-anchor="middle">Low side harder, high lighter</text>
+<g transform="rotate(16 560 60)"><rect x="480" y="60" width="160" height="8" rx="2" fill="#9FE1CB" stroke="#0F6E56" stroke-width="0.5"/></g>
+<circle cx="560" cy="60" r="3.5" fill="#2C2C2A"/>
+<polyline fill="none" stroke="#444441" stroke-width="1.2" points="530,140 524,131 536,122 524,113 536,104 524,95 536,86 524,77 530,67"/>
+<polyline fill="none" stroke="#444441" stroke-width="1.2" points="590,140 584,132 596,124 584,116 596,108 584,100 596,92 584,84 590,77"/>
+<line x1="602" y1="122" x2="602" y2="81" stroke="#1D9E75" stroke-width="2" marker-end="url(#arrow)"/>
+<rect class="gray" x="510" y="140" width="100" height="6" rx="1"/>
+<text class="th" x="560" y="172" text-anchor="middle">Past lift-off</text>
+<text class="ts" x="560" y="190" text-anchor="middle">High side free, gap</text>
+<line x1="120" y1="340" x2="590" y2="340" stroke="#444441" stroke-width="0.5" marker-end="url(#arrow)"/>
+<line x1="120" y1="340" x2="120" y2="220" stroke="#444441" stroke-width="0.5" marker-end="url(#arrow)"/>
+<text class="ts" x="596" y="344">Tilt</text>
+<text class="ts" x="40" y="232">Spring</text>
+<text class="ts" x="40" y="248">moment</text>
+<path d="M120 340 L300 252 Q340 236 420 240 L570 236" fill="none" stroke="#1D9E75" stroke-width="2"/>
+<circle cx="120" cy="340" r="4" fill="#2C2C2A"/>
+<circle cx="210" cy="296" r="4" fill="#2C2C2A"/>
+<circle cx="480" cy="239" r="4" fill="#2C2C2A"/>
+<line class="leader" x1="302" y1="250" x2="330" y2="300"/>
+<text class="ts" x="336" y="312">Light side lifts: the threshold you feel</text>
+</svg>

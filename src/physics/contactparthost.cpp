@@ -39,9 +39,24 @@ RubberContact::V3 ContactPartHost::PartGravitySI()
    return RubberContact::V3(dv.x * k, dv.y * k, dv.z * k);
 }
 
+// gravity + nudge once per contact cycle (ReadsDesign 6): PartAdvance runs after the cycle's Step, and both are constant within the cycle, so every part reads the one value of the
+// cycle. The stock engine (no contact Step, no cycle count): each call computes it
+static RubberContact::V3 PartGravityThisCycle()
+{
+   static uint64_t cycle = 0;
+   static RubberContact::V3 g;
+   const uint64_t now = ContactSystem::CycleNumber();
+   if (now == 0 || now != cycle || !ContactSystem::Unified())
+   {
+      g = ContactPartHost::PartGravitySI();
+      cycle = now;
+   }
+   return g;
+}
+
 void ContactPartHost::PartAdvance()
 {
-   const RubberContact::V3 g = PartGravitySI();
+   const RubberContact::V3 g = PartGravityThisCycle();
    if (!m_gravityLogged)
    {
       m_gravityLogged = true;

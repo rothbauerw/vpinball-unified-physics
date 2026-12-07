@@ -103,7 +103,8 @@ VPX_GROUP_CLAMP_TRACE=<file>  every Newton round of steps with a wire contact.
 VPX_GROUP_CONTACT_TRACE=1  per-round depth, force, friction (first 3 energy steps).     VPX_GROUP_HISTORY_TRACE=1   last 50 steps, at the first energy-step warning.
 VPX_GROUP_ROUND_TRACE=1    per-round Newton trace with probe notes (group and hinge solves), printed only with an energy-step warning.
 VPX_GROUP_SEARCH_TRACE=1   the failing stop-search solve, per round, to stderr.     VPX_GROUP_STOP_TRACE=1   the first 12 stop checks of a cycle.
-VPX_GROUP_JAC_MODE=1       also a central-difference Jacobian, logged; changes last digits.  VPX_GROUP_JAC_WINDOW=t0-t1  mode 1 or 2 only in that ms (engine) window; else as mode 0.
+VPX_GROUP_JAC_MODE=1       also a central-difference Jacobian, logged; changes last digits.  VPX_GROUP_JAC_WINDOW=t0-t1  1 or 2 only in those engine ms.
+VPX_GROUP_JAC_FILE=<file>  MODE 1 + WINDOW: each round, parts' rows/cols a/f1/f10/f100 (groupstep.h JacFile).
 VPX_SKIRT_ROW_TRACE=1      with ROUND_TRACE: bumper skirt rows by term per round (m/s), tilt move, each chord's change and mismatch.
 VPX_FINDER_CHECK=1         finder vs the full scan: missed pieces within reach, face-table mismatches, playfield cut lists, static tube readers (log, screen).
 VPX_RELOOK_TRACE=1         energy-reach re-look: each bound term, the move, solver trial point or accepted position; no cap.
@@ -118,6 +119,7 @@ VPX_TOUCH_LOG=<csv>        one row per accepted step per closed contact: ball, i
 VPX_COMPACT_CHECK=1        compact_contact: each compact read against the full read at the same place, differences logged.
 VPX_HIT_TRACE=<csv>        hit_event: one row per event.     VPX_HIT_FROZEN_CHECK=1   hit_event: frozen-frame reads against live reads, worst difference logged.
 VPX_LOCALHIT_LOG=<csv>     local_hit: one row per local hit part and contact struck: time, how it ended (1 separation, 2 hold, 3 carried or cut, 4 failed, 0 handed back), surface.
+VPX_FEATURE_COMPARE=1      static features (StaticSurfaceDesign 7.3 piece 2): each static mesh read also read by features (core_surfaces >= 1), differences by class and membership on the log at table end.
 ```
 
 **Change the result** (test only; each is removed or made an ini key: to-do 1.32)

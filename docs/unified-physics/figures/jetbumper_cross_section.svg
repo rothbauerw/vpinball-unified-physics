@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="500" viewBox="0 0 680 500" role="img">
+<title>Jet bumper skirt cross-section (4 px per mm; draft 2026-12-06, user: closer, not yet 100 % right)</title>
+<style>.th{font:500 14px sans-serif;fill:#2C2C2A}.ts{font:12px sans-serif;fill:#5F5E5A}.leader{stroke:#888780;stroke-width:0.5;stroke-dasharray:3 3;fill:none}.gray{fill:#F1EFE8;stroke:#5F5E5A;stroke-width:0.5}.coral{fill:#FAECE7;stroke:#993C1D;stroke-width:0.5}</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect class="gray" x="224" y="150" width="152" height="84" rx="4"/>
+<line x1="173" y1="148" x2="212" y2="160" stroke="#D85A30" stroke-width="3" stroke-linecap="round"/>
+<line x1="388" y1="160" x2="427" y2="148" stroke="#D85A30" stroke-width="3" stroke-linecap="round"/>
+<polygon points="173,247 427,247 427,245 390,238 210,238 173,245" fill="#9FE1CB" stroke="#0F6E56" stroke-width="0.5"/>
+<circle cx="300" cy="238" r="4" fill="#2C2C2A"/>
+<line x1="40" y1="260" x2="276" y2="260" stroke="#444441" stroke-width="2"/>
+<line x1="324" y1="260" x2="640" y2="260" stroke="#444441" stroke-width="2"/>
+<path d="M290.5 247 L290.5 417 A9.5 9.5 0 0 0 309.5 417 L309.5 247 Z" fill="#D3D1C7" stroke="#5F5E5A" stroke-width="0.5"/>
+<polyline fill="none" stroke="#444441" stroke-width="1.5" points="281,248.5 319,248.5 281,256 319,264 281,272 319,280 281,289.5 319,289.5"/>
+<rect class="gray" x="268" y="291" width="22" height="6" rx="1"/>
+<rect class="gray" x="310" y="291" width="22" height="6" rx="1"/>
+<polyline fill="none" stroke="#5F5E5A" stroke-width="2" points="274.5,405.5 300,431 325.5,405.5 520,405.5"/>
+<line x1="520" y1="416" x2="350" y2="416" stroke="#D85A30" stroke-width="1.5"/>
+<line x1="520" y1="426" x2="356" y2="426" stroke="#D85A30" stroke-width="1.5"/>
+<rect class="gray" x="520" y="396" width="24" height="40" rx="2"/>
+<circle class="gray" cx="136" cy="206" r="54"/>
+<text class="th" x="136" y="211" text-anchor="middle">Ball</text>
+<line x1="180" y1="222" x2="180" y2="238" stroke="#D85A30" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line class="leader" x1="427" y1="148" x2="470" y2="112"/><text class="ts" x="476" y="116">Ring (dish)</text>
+<line class="leader" x1="376" y1="190" x2="470" y2="160"/><text class="ts" x="476" y="164">Body, fixed</text>
+<line class="leader" x1="304" y1="237" x2="470" y2="205"/><text class="ts" x="476" y="209">Pivot, up-stop</text>
+<line class="leader" x1="415" y1="244" x2="470" y2="240"/><text class="ts" x="476" y="244">Skirt, massless</text>
+<line class="leader" x1="430" y1="253" x2="470" y2="274"/><text class="ts" x="476" y="278">Gap 1/8 in</text>
+<line class="leader" x1="319" y1="252" x2="470" y2="306"/><text class="ts" x="476" y="310">Spring, end coil on skirt</text>
+<line class="leader" x1="332" y1="294" x2="470" y2="336"/><text class="ts" x="476" y="340">Fixed seat (assumed)</text>
+<line class="leader" x1="310" y1="360" x2="470" y2="366"/><text class="ts" x="476" y="370">Stem, 3/16 in</text>
+<line class="leader" x1="440" y1="405" x2="470" y2="390"/><text class="ts" x="476" y="394">Spoon blade, flexes</text>
+<line class="leader" x1="300" y1="431" x2="300" y2="462"/><text class="ts" x="250" y="478">Cone, 45 deg</text>
+<line class="leader" x1="440" y1="426" x2="440" y2="462"/><text class="ts" x="400" y="478">Switch blades, below</text>
+<line class="leader" x1="532" y1="436" x2="580" y2="462"/><text class="ts" x="560" y="478">Stack</text>
+</svg>

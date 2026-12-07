@@ -149,6 +149,8 @@ namespace
       std::vector<int> first;    // per found object k: its faces are faces[first[k] .. first[k + 1])
       std::vector<int> faces;    // the faces found, per object in load order
       std::vector<std::vector<int>> per;   // P2b: per finder object (index into the finder's objs), its faces found (empty: not found); items read it in place (SurfaceContact::qFaces)
+      std::vector<std::vector<int>> featPer;   // static features piece 3: beside per, per finder object its features within the same volume (sorted ids; filled for an object with a
+                                               // feature build, compare mode); the feature read takes it in place of the object's feature tree
       const std::vector<SurfaceContact> *items = nullptr;   // P2b: the ball's surfaces this cycle (FinderBind): a re-query counts the objects it finds that are not among them
       RubberContact::V3 vPrev;   // the ball's velocity at the last query (m/s): the acceleration is its change over one cycle
       uint64_t vPrevCycle = 0;
@@ -173,6 +175,10 @@ namespace
       // (GroupStep::Ball::adds, saved and put back with the position: FinderAddsBind), else adds
       int adds = 0;
       const int *addsLive = nullptr;
+      // reads piece 4 (ReadsDesign 2): this cycle's query found the same objects and faces as the ball's last query or re-query (by content), valid while runs is sameRuns
+      // (no query run since: ver is no count of runs, a bind raises it too)
+      bool same = false;
+      uint64_t runs = 0, sameRuns = 0;   // runs: the ball's query runs (FinderRun)
    };
 
    // the timing counters' histogram: 10 ns bins up to 200 us
@@ -276,7 +282,7 @@ namespace
    // the calling stage of a re-query, one word (ContactProf::StageId; "other": a stage that sets none)
    const char *StageWord(const int s)
    {
-      static const char *const w[ContactProf::StCount] = { "other", "holds", "groupshape", "ringhandin", "loadstate", "engagenear", "engage", "writeback", "release" };
+      static const char *const w[ContactProf::StCount] = { "other", "groupshape", "loadstate", "engagenear", "engage", "writeback", "release" };
       return s >= 0 && s < ContactProf::StCount ? w[s] : "?";
    }
    // an object recorded for the ball and not taken before its next query: not handled mid-cycle (a ball not on the group step this cycle)
@@ -385,7 +391,7 @@ namespace
    }
 
    // patch check mode (VPX_PATCH_CHECK=1, diagnostics only; runs/2026-11-22-per-peak P1): at every ProbePatch of a static host, the patch list's summed (s25, g) against
-   // today's merged answer, both read back from the probes (s25 = (delta - zero)^2.5, g = normal grad (delta - zero)^1.5); relative difference (s25 by s25, g by d^1.5) > 1e-12 is a mismatch
+   // today's merged answer, both read back from the probes (s25 = delta^2.5, g = normal grad delta^1.5); relative difference (s25 by s25, g by d^1.5) > 1e-12 is a mismatch
    bool PatchCheckOn()
    {
       static const bool on = [] { const char *e = std::getenv("VPX_PATCH_CHECK"); return e != nullptr && e[0] == '1'; }();
@@ -399,10 +405,10 @@ namespace
    PatchCheckStats g_patchCheck;
    std::mutex g_patchCheckMu;
 
-   void PatchCompare(const std::string &name, const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &list, const double zero)
+   void PatchCompare(const std::string &name, const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &list)
    {
-      const auto terms = [zero](const RubberContact::TubeProbe &p, double &s25, RubberContact::V3 &g) {
-         const double d = p.delta - zero;
+      const auto terms = [](const RubberContact::TubeProbe &p, double &s25, RubberContact::V3 &g) {
+         const double d = p.delta;
          if (d <= 0.0)
             return;
          const double d15 = d * std::sqrt(d);
@@ -428,12 +434,511 @@ namespace
       if (rel > 1e-12 && st.mism++ < 20)
       {
          std::ostringstream o;
-         o << "Patch check mismatch: object " << name << ", merged depth " << pr.delta - zero << " m, patches " << list.size() << ", depths";
+         o << "Patch check mismatch: object " << name << ", merged depth " << pr.delta << " m, patches " << list.size() << ", depths";
          for (const RubberContact::TubeProbe &p : list)
-            o << " " << p.delta - zero;
+            o << " " << p.delta;
          o << ", rel diff " << rel;
          PLOGW << o.str();
       }
+   }
+
+   // static features piece 2: the compare mode (VPX_FEATURE_COMPARE=1, diagnostics only; runs/2026-12-07-surface-p2/brief.md). After today's read of a static mesh (ProbeList), today's
+   // patch list read again (no table, its own outputs; every thread-local it writes is put back) and the feature read (coresurfaces.h FeatureRead) at the same centre; today's
+   // answer is returned unchanged. Each read classed by what today pressed; counted same / different by decision (reff only: a corner's sphere, the edge blend against the nearer
+   // region) / different otherwise; totals once a second of table time and at the table's close
+   // piece 3: VPX_FEATURE_COMPARE=2 also reads by the feature tree at every read and counts each feature the tree's read presses that the ball's list lacks (must be 0)
+   int FeatureCompareMode()
+   {
+      static const int m = [] { const char *e = std::getenv("VPX_FEATURE_COMPARE"); return e != nullptr && (e[0] == '1' || e[0] == '2') ? e[0] - '0' : 0; }();
+      return m;
+   }
+   bool FeatureCompareOn() { return FeatureCompareMode() > 0; }
+   constexpr int kFcClasses = 7;
+   const char *const kFcName[kFcClasses] = { "region inside", "convex edge", "corner", "concave crease merged", "crease two patches", "other", "not pressed" };
+   // piece 2b (lead decision, finding A): a read is the same where the patch counts are equal, every depth lies within the float band of the features involved (FeatLinks::fBand)
+   // and the membership is equal or differs only by today's rim pieces; normal, grad and reff differences are reported (largest, where), not failed
+   struct FeatCmpStats
+   {
+      uint64_t reads[kFcClasses] = {}, same[kFcClasses] = {}, decCorner[kFcClasses] = {}, decNear[kFcClasses] = {}, other[kFcClasses] = {}, memb[kFcClasses] = {}, membRim[kFcClasses] = {};
+      uint64_t membOther[kFcClasses] = {}, pieceRim[kFcClasses] = {}, pieceOther[kFcClasses] = {};   // piece 2c: reads with a 'membership otherwise' piece; rim / otherwise pieces
+      uint64_t whyCount[kFcClasses] = {}, whyDepth[kFcClasses] = {}, reffUnexpl[kFcClasses] = {};   // different otherwise by cause; reff differences no decision explains
+      int logged[kFcClasses] = {}, loggedMemb = 0;
+      std::string worstNormal[kFcClasses], worstReff[kFcClasses];   // the read with the largest normal difference / unexplained reff difference, for the totals
+      double maxDepthBand[kFcClasses] = {}, maxNormal[kFcClasses] = {}, maxGrad[kFcClasses] = {}, maxReffUnexpl[kFcClasses] = {};   // largest depth difference over its band, normal angle (rad), grad, unexplained reff relative
+      double cornerReffMin = 1e30, cornerReffMax = 0.0;   // the feature read's corner patches' effective radius, m
+      uint64_t cornerPatches = 0;
+      std::map<std::string, uint64_t> otherByObj;   // different otherwise per object
+      std::map<std::string, uint64_t> membRimByObj, membOtherByObj;   // piece 2c: reads with a membership difference, rim only / with a 'membership otherwise' piece, per object
+      uint64_t reread = 0, timed = 0;
+      double ns = 0.0;
+      // piece 3, per finder object (index into the finder's objs): feature lists built (queries and re-queries that found it), their lengths; reads, features within R per read;
+      // today's near passes and their query list lengths (faces); the list read against the tree (mode 2): reads, pressed features the list lacks, answers not bit-equal
+      struct ObjL
+      {
+         uint64_t lists = 0, listSum = 0, listMax = 0, reads = 0, withinSum = 0, withinMax = 0, nearPasses = 0, nearFaces = 0;
+      };
+      std::vector<ObjL> objL;
+      uint64_t builds = 0, noList = 0, treeReads = 0, listMiss = 0, missReads = 0, answerDiff = 0;
+      int loggedMiss = 0, loggedDiff = 0;
+      ObjL &Obj(const int k, const size_t n)   // (sized once at the first count: no allocation per cycle once grown)
+      {
+         if (objL.size() != n)
+            objL.assign(n, ObjL());
+         return objL[k];
+      }
+   };
+   FeatCmpStats g_featCmp;
+   std::mutex g_featCmpMu;
+
+   // piece 3: list (the ball's query list of this object's features, nullptr: none, read by the tree and counted), k the object's finder index (-1 none)
+   void FeatureCompare(const std::string &name, const CoreSurf::Object &o, const RubberSurface &surf, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const std::vector<int> &cand,
+                       const double rho, const RubberContact::TubeProbe &today, const std::vector<int> *const list, const int k)
+   {
+      using RubberContact::V3;
+      using RubberContact::TubeProbe;
+      // today's patch list and pieces: a second read with its own outputs (no table: the same answer, counted below if not); the thread-locals it writes kept and put back
+      thread_local RubberContact::PatchPieceList keepPP;
+      thread_local std::vector<RubberContact::PeakTerm> keepTerms;
+      thread_local std::vector<int> keepNP, todayOff, todayId;
+      thread_local std::vector<TubeProbe> todayList;
+      keepPP = RubberContact::PatchPieces();
+      keepTerms = RubberContact::PeakTerms();
+      const RubberContact::PeakTerm keepOne = RubberContact::OnePeak();
+      keepNP = RubberContact::NodePatch();
+      RubberContact::PeakTerms().clear();
+      todayList.clear();
+      const TubeProbe t2 = RubberContact::BarsTriangles(bs, surf.tris, surf.vid, surf.nb, cand, rho, c, nullptr, &surf.fold, &todayList);
+      int P = 0;
+      bool peaksInside = true;
+      for (const RubberContact::PeakTerm &t : RubberContact::PeakTerms())
+         if (t.s > 0.0)
+         {
+            P++;
+            peaksInside = peaksInside && t.r == 0.0;
+         }
+      todayOff = RubberContact::PatchPieces().off;
+      todayId = RubberContact::PatchPieces().id;
+      // the feature read
+      thread_local CoreSurf::FeatAnswer fa;
+      const auto f0 = std::chrono::steady_clock::now();
+      CoreSurf::FeatureRead(o, c, bs.R, rho, fa, list);
+      const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - f0).count();
+      // piece 3, mode 2: the same read by the tree; each feature it presses that the ball's list lacks is a miss; the two answers compared bit for bit
+      thread_local CoreSurf::FeatAnswer ftree;
+      int miss = 0, firstMiss = -1;
+      bool ansDiff = false;
+      if (FeatureCompareMode() == 2 && list != nullptr)
+      {
+         CoreSurf::FeatureRead(o, c, bs.R, rho, ftree, nullptr);
+         for (const int id : ftree.ids)
+            if (!std::binary_search(list->begin(), list->end(), id))
+            {
+               miss++;
+               if (firstMiss < 0)
+                  firstMiss = id;
+            }
+         const auto eqV = [](const RubberContact::V3 &a, const RubberContact::V3 &b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+         ansDiff = fa.overlap != ftree.overlap || fa.peaks != ftree.peaks || fa.delta != ftree.delta || !eqV(fa.normal, ftree.normal) || fa.grad != ftree.grad || fa.reff != ftree.reff
+            || fa.deep != ftree.deep || fa.patches.size() != ftree.patches.size() || fa.within != ftree.within;
+         thread_local std::vector<int> idL, idT;   // (the pressed features as sets: the list is read in id order, the tree in its own)
+         idL.assign(fa.ids.begin(), fa.ids.end());
+         idT.assign(ftree.ids.begin(), ftree.ids.end());
+         std::sort(idL.begin(), idL.end());
+         std::sort(idT.begin(), idT.end());
+         ansDiff = ansDiff || idL != idT;
+      }
+      RubberContact::PatchPieces() = keepPP;
+      RubberContact::PeakTerms() = keepTerms;
+      RubberContact::OnePeak() = keepOne;
+      RubberContact::NodePatch() = keepNP;
+      const bool reread = !SameProbe(today, t2);
+      // today's class
+      const int K = today.overlap ? (int)todayList.size() : 0, KF = fa.overlap ? (int)fa.patches.size() : 0;
+      int cls = 6, todayFeat = -1;
+      if (K > 0 && today.seg >= 0)
+      {
+         int kind;
+         const V3 q = RubberContact::ClosestOnTriangle(surf.tris[today.seg], c, kind);
+         todayFeat = CoreSurf::FeatOfPoint(o, today.seg, kind, q);
+         const char fk = CoreSurf::FeatKind(o, todayFeat);
+         if (K == 1 && P <= 1)
+            cls = fk == 'R' ? 0 : fk == 'E' ? 1 : fk == 'C' ? 2 : 5;
+         else if (K == 1 && P == 2 && peaksInside)
+            cls = 3;
+         else if (K == 2)
+         {
+            bool inside = true;
+            for (const TubeProbe &p : todayList)
+            {
+               int k2 = 0;
+               if (p.seg >= 0)
+                  RubberContact::ClosestOnTriangle(surf.tris[p.seg], c, k2);
+               inside = inside && p.seg >= 0 && k2 == 0;
+            }
+            cls = inside ? 4 : 5;
+         }
+         else
+            cls = 5;
+      }
+      else if (K > 0)
+         cls = 5;
+      // the comparison: patch count; merged depth, normal, grad, reff; each patch (paired by nearest normal) its depth, normal, reff
+      const auto angle = [](const V3 &a, const V3 &b) { return 2.0 * std::asin(std::min(1.0, (a - b).Length() * 0.5)); };
+      const auto rel = [](const double a, const double b) { return std::abs(a - b) / std::max(std::abs(a), 1e-300); };
+      const bool countEq = K == KF;
+      double dDepth = 0.0, dNorm = 0.0, dGrad = 0.0, dReff = 0.0;
+      bool reffExplained = true, anyCorner = false;
+      thread_local std::vector<int> pairOf;   // today's patch -> the feature patch
+      pairOf.assign(K, -1);
+      const RubberContact::TubeProbe &tm = today;
+      const auto reffCheck = [&](const double tr, const CoreSurf::FeatPatch &fp) {
+         const double r = rel(tr, fp.reff);
+         dReff = std::max(dReff, r);
+         if (r <= 1e-12)
+            return;
+         const char k = CoreSurf::FeatKind(o, fp.deep);
+         if (k == 'C')
+            anyCorner = true;
+         else if (!(k == 'E' && std::abs(tr - fp.reffFar) < std::abs(tr - fp.reff)))
+            reffExplained = false;   // not a corner, nor an edge whose today's reff lies nearer the far region's blend
+      };
+      if (countEq && K > 0)
+      {
+         dDepth = std::abs(tm.delta - fa.delta);
+         dNorm = angle(tm.normal, fa.normal);
+         dGrad = std::abs(tm.grad - fa.grad);
+         CoreSurf::FeatPatch fm;
+         fm.reff = fa.reff;
+         fm.reffFar = fa.reffFar;
+         fm.deep = fa.deep;
+         reffCheck(tm.reff, fm);
+         thread_local std::vector<char> used;
+         used.assign(KF, 0);
+         for (int p = 0; p < K; p++)
+         {
+            int best = -1;
+            double ba = 1e30;
+            for (int q = 0; q < KF; q++)
+               if (!used[q] && angle(todayList[p].normal, fa.patches[q].normal) < ba)
+               {
+                  ba = angle(todayList[p].normal, fa.patches[q].normal);
+                  best = q;
+               }
+            used[best] = 1;
+            pairOf[p] = best;
+            const CoreSurf::FeatPatch &fp = fa.patches[best];
+            dDepth = std::max(dDepth, std::abs(todayList[p].delta - fp.delta));
+            dNorm = std::max(dNorm, ba);
+            if (K > 1)
+               reffCheck(todayList[p].reff, fp);
+         }
+      }
+      // the depth tolerance: the float band of the features involved (both answers' features)
+      const std::vector<double> &fBand = o.feat.links.fBand;
+      double bandRead = todayFeat >= 0 && todayFeat < (int)fBand.size() ? fBand[todayFeat] : 0.0;
+      for (const int id : fa.ids)
+         bandRead = std::max(bandRead, fBand[id]);
+      // membership (piece 2c: counted apart from the value classes): today's pieces of each patch mapped onto features (a face by the feature holding its nearest point, a shared
+      // edge by its edge feature or its region) against the feature patch's features. A today piece not in the features' patch is a RIM piece when it maps to (or is a face of a
+      // region bounding) an edge or corner feature that holds the patch's foot (the nearest point of its deepest feature; within the band) and its own depth (R - its distance
+      // from c) is at most the patch's depth plus the band; otherwise 'membership otherwise'. A feature of the patch with no today piece is 'membership otherwise' too.
+      const CoreSurf::Features &ft = o.feat;
+      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
+      const auto holds = [&](const int id, const V3 &q) {   // an edge or corner feature holds the point q (closed, within the band)
+         const char k = CoreSurf::FeatKind(o, id);
+         if (k == 'E')
+            return CoreSurf::SegDist(q, o.vtx[ft.edges[id - NR].v0], o.vtx[ft.edges[id - NR].v1]) <= bandRead;
+         return k == 'C' && (q - o.vtx[ft.corners[id - NR - NE]]).Length() <= bandRead;
+      };
+      bool membDiff = false, membRim = true;
+      int nRim = 0, nOther = 0;
+      thread_local std::vector<int> sa, sb, pieceOf;
+      thread_local std::vector<double> pieceDepth;
+      thread_local std::vector<char> pieceKind;   // 'F' + nearest-point kind (0 inside, 1 edge, 2 vertex) / 'S' a shared mesh edge
+      thread_local std::string otherNote;
+      otherNote.clear();
+      if (countEq && K > 0 && (int)todayOff.size() == K + 1)
+         for (int p = 0; p < K; p++)
+         {
+            sa.clear();
+            pieceOf.clear();
+            pieceDepth.clear();
+            pieceKind.clear();
+            for (int x = todayOff[p]; x < todayOff[p + 1]; x++)
+            {
+               const int id = todayId[x];
+               if (id == RubberContact::PatchPieceList::kNoPiece)
+                  continue;
+               if (id >= 0)
+               {
+                  int kind;
+                  const V3 q = RubberContact::ClosestOnTriangle(surf.tris[id], c, kind);
+                  sa.push_back(CoreSurf::FeatOfPoint(o, id, kind, q));
+                  pieceDepth.push_back(bs.R - (c - q).Length());
+                  pieceKind.push_back((char)('0' + kind));
+               }
+               else
+               {
+                  const int f = (-id - 1) / 3, e = (-id - 1) % 3;
+                  sa.push_back(CoreSurf::FeatOfMeshEdge(o, f, e));
+                  const CoreSurf::SurfaceTri &t = o.faces[f];
+                  const V3 *vv[3] = { &t.a, &t.b, &t.c };
+                  pieceDepth.push_back(bs.R - CoreSurf::SegDist(c, *vv[e], *vv[(e + 1) % 3]));
+                  pieceKind.push_back('S');
+               }
+               pieceOf.push_back(id);
+            }
+            const CoreSurf::FeatPatch &fp = fa.patches[pairOf[p]];
+            sb.assign(fa.ids.begin() + fp.first, fa.ids.begin() + fp.first + fp.count);
+            std::sort(sb.begin(), sb.end());
+            sb.erase(std::unique(sb.begin(), sb.end()), sb.end());
+            // the patch's foot: its deepest feature's nearest point to c
+            V3 foot = c;
+            const char dk = CoreSurf::FeatKind(o, fp.deep);
+            if (dk == 'R')
+               foot = c - ft.regions[fp.deep].n * (ft.regions[fp.deep].n.Dot(c) - ft.regions[fp.deep].d);
+            else if (dk == 'E')
+            {
+               const V3 &a = o.vtx[ft.edges[fp.deep - NR].v0], &b = o.vtx[ft.edges[fp.deep - NR].v1];
+               const V3 d = b - a;
+               const double dd = d.Dot(d);
+               foot = a + d * (dd > 0.0 ? std::clamp((c - a).Dot(d) / dd, 0.0, 1.0) : 0.0);
+            }
+            else if (dk == 'C')
+               foot = o.vtx[ft.corners[fp.deep - NR - NE]];
+            const auto note = [&](const int piece, const char pk, const double pd, const int feat) {
+               std::ostringstream m;
+               m.precision(12);
+               m << "c (" << c.x << ", " << c.y << ", " << c.z << ") m, object " << name << "; piece " << piece << " kind " << (pk == 'S' ? std::string("shared edge") : std::string("face, nearest point ") + pk)
+                 << " depth " << pd << " m maps to " << CoreSurf::FeatKind(o, feat) << feat << "; FEATURES patch delta " << fp.delta << " deep " << dk << fp.deep << " foot (" << foot.x << ", " << foot.y << ", "
+                 << foot.z << ") band " << bandRead << " features";
+               for (const int id : sb)
+                  m << " " << CoreSurf::FeatKind(o, id) << id;
+               return m.str();
+            };
+            for (size_t x = 0; x < sa.size(); x++)
+            {
+               const int m = sa[x];
+               if (std::binary_search(sb.begin(), sb.end(), m))
+                  continue;
+               membDiff = true;
+               bool rimP = false;
+               if (pieceDepth[x] <= fp.delta + bandRead)
+               {
+                  if (CoreSurf::FeatKind(o, m) == 'R')
+                  {
+                     for (int i = 0; i < NE && !rimP; i++)   // a region bounding an edge (or that edge's end corner) that holds the foot: the foot on its outline
+                        if ((ft.edges[i].ra == m || ft.edges[i].rb == m) && holds(NR + i, foot))
+                           rimP = true;
+                  }
+                  else
+                     rimP = holds(m, foot);
+               }
+               nRim += rimP;
+               nOther += !rimP;
+               if (!rimP && otherNote.empty())
+                  otherNote = note(pieceOf[x], pieceKind[x], pieceDepth[x], m);
+            }
+            for (const int id : sb)
+               if (std::find(sa.begin(), sa.end(), id) == sa.end())
+               {
+                  membDiff = true;
+                  nOther++;
+                  if (otherNote.empty())
+                     otherNote = note(-1, 'S', 0.0, id) + " (a feature of the patch with no today piece)";
+               }
+         }
+      membRim = nOther == 0;
+      const bool depthOk = dDepth <= bandRead;
+      int verdict = 0;   // 0 same, 1 corner sphere, 2 nearer-region blend, 3 otherwise
+      if (!countEq || !depthOk)
+         verdict = 3;
+      else if (dReff > 1e-12 && reffExplained)
+         verdict = anyCorner ? 1 : 2;
+      const bool reffOpen = verdict != 3 && dReff > 1e-12 && !reffExplained;
+      const auto describe = [&]() {
+         std::ostringstream m;
+         m.precision(12);
+         m << "c (" << c.x << ", " << c.y << ", " << c.z << ") m, object " << name << "; TODAY patches " << K << " peaks " << P << " delta " << tm.delta << " normal (" << tm.normal.x << ", " << tm.normal.y << ", "
+           << tm.normal.z << ") grad " << tm.grad << " reff " << tm.reff << " face " << tm.seg << " nearest feature " << CoreSurf::FeatKind(o, todayFeat) << todayFeat << " [";
+         for (int p = 0; p < K; p++)
+         {
+            m << (p ? "; " : "") << "delta " << todayList[p].delta << " n (" << todayList[p].normal.x << ", " << todayList[p].normal.y << ", " << todayList[p].normal.z << ") reff " << todayList[p].reff << " pieces";
+            if ((int)todayOff.size() == K + 1)
+               for (int x = todayOff[p]; x < todayOff[p + 1]; x++)
+                  m << " " << todayId[x];
+         }
+         m << "]; FEATURES patches " << KF << " peaks " << fa.peaks << " delta " << fa.delta << " normal (" << fa.normal.x << ", " << fa.normal.y << ", " << fa.normal.z << ") grad " << fa.grad << " reff " << fa.reff
+           << " (far " << fa.reffFar << ") [";
+         for (int q = 0; q < KF; q++)
+         {
+            const CoreSurf::FeatPatch &fp = fa.patches[q];
+            m << (q ? "; " : "") << "delta " << fp.delta << " n (" << fp.normal.x << ", " << fp.normal.y << ", " << fp.normal.z << ") reff " << fp.reff << " deep " << CoreSurf::FeatKind(o, fp.deep) << fp.deep << " features";
+            for (int x = fp.first; x < fp.first + fp.count; x++)
+               m << " " << CoreSurf::FeatKind(o, fa.ids[x]) << fa.ids[x];
+         }
+         m << "]; diffs depth " << dDepth << " m, normal " << dNorm << " rad, grad " << dGrad << ", reff rel " << dReff;
+         return m.str();
+      };
+      const std::lock_guard<std::mutex> lock(g_featCmpMu);
+      FeatCmpStats &st = g_featCmp;
+      if (list == nullptr)
+         st.noList++;
+      if (k >= 0)
+      {
+         FeatCmpStats::ObjL &ol = st.Obj(k, g_finder.objs.size());
+         ol.reads++;
+         ol.withinSum += fa.within;
+         ol.withinMax = std::max<uint64_t>(ol.withinMax, fa.within);
+      }
+      if (FeatureCompareMode() == 2 && list != nullptr)
+      {
+         st.treeReads++;
+         st.listMiss += miss;
+         st.missReads += miss > 0;
+         st.answerDiff += ansDiff;
+         if (miss > 0 && st.loggedMiss < 3)
+         {
+            st.loggedMiss++;
+            PLOGW << "Feature list miss: c (" << c.x << ", " << c.y << ", " << c.z << ") m, object " << name << ": the tree's read presses " << miss << " feature(s) not in the ball's list (first "
+                  << CoreSurf::FeatKind(o, firstMiss) << firstMiss << "); list " << list->size() << " features, within R by the list " << fa.within << ", by the tree " << ftree.within;
+         }
+         if (ansDiff && st.loggedDiff < 3)
+         {
+            st.loggedDiff++;
+            PLOGW << "Feature list read differs from the tree's: c (" << c.x << ", " << c.y << ", " << c.z << ") m, object " << name << "; list: within " << fa.within << " patches " << fa.patches.size()
+                  << " delta " << fa.delta << " deep " << fa.deep << "; tree: within " << ftree.within << " patches " << ftree.patches.size() << " delta " << ftree.delta << " deep " << ftree.deep;
+         }
+      }
+      st.reads[cls]++;
+      st.reread += reread;
+      st.ns += ns;
+      st.timed++;
+      if (verdict == 0)
+         st.same[cls]++;
+      else if (verdict == 1)
+         st.decCorner[cls]++;
+      else if (verdict == 2)
+         st.decNear[cls]++;
+      else
+      {
+         st.other[cls]++;
+         st.whyCount[cls] += !countEq;
+         st.whyDepth[cls] += countEq && !depthOk;
+         st.otherByObj[name]++;
+         if (st.logged[cls] < 3)
+         {
+            st.logged[cls]++;
+            PLOGW << "Feature compare: different otherwise (" << kFcName[cls] << (!countEq ? ", patch count" : ", depth beyond the band ") << (countEq && !depthOk ? std::to_string(bandRead) : std::string())
+                  << "): " << describe();
+         }
+      }
+      if (verdict != 3)
+      {
+         if (bandRead > 0.0)
+            st.maxDepthBand[cls] = std::max(st.maxDepthBand[cls], dDepth / bandRead);
+         if (dNorm > st.maxNormal[cls])
+         {
+            st.maxNormal[cls] = dNorm;
+            st.worstNormal[cls] = describe();
+         }
+         st.maxGrad[cls] = std::max(st.maxGrad[cls], dGrad);
+      }
+      if (reffOpen)
+      {
+         st.reffUnexpl[cls]++;
+         if (dReff > st.maxReffUnexpl[cls])
+         {
+            st.maxReffUnexpl[cls] = dReff;
+            st.worstReff[cls] = describe();
+         }
+      }
+      for (const CoreSurf::FeatPatch &fp : fa.patches)
+         if (CoreSurf::FeatKind(o, fp.deep) == 'C')
+         {
+            st.cornerPatches++;
+            st.cornerReffMin = std::min(st.cornerReffMin, fp.reff);
+            st.cornerReffMax = std::max(st.cornerReffMax, fp.reff);
+         }
+      if (membDiff)
+      {
+         st.memb[cls]++;
+         st.membRim[cls] += membRim;
+         st.membOther[cls] += !membRim;
+         st.pieceRim[cls] += nRim;
+         st.pieceOther[cls] += nOther;
+         (membRim ? st.membRimByObj : st.membOtherByObj)[name]++;
+         if (!membRim && st.loggedMemb < 5)
+         {
+            st.loggedMemb++;
+            PLOGW << "Feature compare: membership otherwise (" << kFcName[cls] << "): " << otherNote << "; the read: " << describe();
+         }
+      }
+   }
+   void FeatureCompareLog(const bool close)
+   {
+      if (!FeatureCompareOn())
+         return;
+      const std::lock_guard<std::mutex> lock(g_featCmpMu);
+      const FeatCmpStats &st = g_featCmp;
+      std::ostringstream o;
+      o << "Feature compare totals:";
+      for (int k = 0; k < kFcClasses; k++)
+         o << (k ? ";" : "") << " " << kFcName[k] << ": reads " << st.reads[k] << ", same " << st.same[k] << ", by decision corner sphere " << st.decCorner[k] << " nearer-region blend " << st.decNear[k]
+           << ", different otherwise " << st.other[k] << " (patch count " << st.whyCount[k] << ", depth beyond the band " << st.whyDepth[k] << "); not otherwise: largest depth / band "
+           << st.maxDepthBand[k] << ", normal " << st.maxNormal[k] << " rad, grad " << st.maxGrad[k] << ", reff unexplained " << st.reffUnexpl[k] << " (largest rel " << st.maxReffUnexpl[k] << "); membership mismatches "
+           << st.memb[k] << " (rim only " << st.membRim[k] << ", membership otherwise " << st.membOther[k] << "; pieces rim " << st.pieceRim[k] << ", otherwise " << st.pieceOther[k] << ")";
+      o << "; corner patches " << st.cornerPatches << " reff " << (st.cornerPatches ? st.cornerReffMin * 1e3 : 0.0) << " .. " << st.cornerReffMax * 1e3 << " mm";
+      o << "; today's second read differs " << st.reread << "; feature read " << (st.timed ? st.ns / (double)st.timed : 0.0) << " ns per read (orientation)";
+      PLOGI << o.str();
+      if (!st.otherByObj.empty())
+      {
+         std::ostringstream b;
+         b << "Feature compare totals: different otherwise by object:";
+         for (const auto &[n, v] : st.otherByObj)
+            b << " " << n << " " << v << ";";
+         PLOGI << b.str();
+      }
+      for (const auto *mp : { &st.membRimByObj, &st.membOtherByObj })
+         if (!mp->empty())
+         {
+            std::ostringstream b;
+            b << "Feature compare totals: membership " << (mp == &st.membRimByObj ? "rim only" : "otherwise") << " by object:";
+            for (const auto &[n, v] : *mp)
+               b << " " << n << " " << v << ";";
+            PLOGI << b.str();
+         }
+      for (int k = 0; k < kFcClasses; k++)
+      {
+         if (!st.worstNormal[k].empty())
+            PLOGI << "Feature compare totals: largest normal difference (" << kFcName[k] << "): " << st.worstNormal[k];
+         if (!st.worstReff[k].empty())
+            PLOGI << "Feature compare totals: largest unexplained reff difference (" << kFcName[k] << "): " << st.worstReff[k];
+      }
+      {
+         // piece 3: list builds per cycle; the 5 objects with the longest feature lists (mean per build), each with its reads and today's near-pass list
+         const FinderIndex &g = g_finder;
+         std::ostringstream b;
+         b << "Feature lists (piece 3): builds " << st.builds << " over " << g.cycle << " cycles (" << (g.cycle ? (double)st.builds / (double)g.cycle : 0.0) << " per cycle; ball queries " << g.queries
+           << ", queries without cycle bookkeeping " << g.queriesAt << ", the rest re-queries " << (st.builds >= g.queries + g.queriesAt ? st.builds - g.queries - g.queriesAt : 0) << "); reads with no list " << st.noList
+           << "; mode 2: tree reads " << st.treeReads << ", features pressed by the tree missing from the list " << st.listMiss << " (in " << st.missReads << " reads), answers not bit-equal " << st.answerDiff;
+         std::vector<std::pair<double, int>> v;
+         for (int k = 0; k < (int)st.objL.size(); k++)
+            if (st.objL[k].lists > 0)
+               v.emplace_back(-(double)st.objL[k].listSum / (double)st.objL[k].lists, k);
+         std::sort(v.begin(), v.end());
+         for (size_t i = 0; i < v.size() && i < 5; i++)
+         {
+            const FeatCmpStats::ObjL &ol = st.objL[v[i].second];
+            const auto per = [](const uint64_t a, const uint64_t n) { return n ? (double)a / (double)n : 0.0; };
+            b << "; " << (v[i].second < (int)g.objs.size() ? g.objs[v[i].second].host->Name() : std::string("?")) << ": features per list " << per(ol.listSum, ol.lists) << " (largest " << ol.listMax << ", "
+              << ol.lists << " lists), within R per read " << per(ol.withinSum, ol.reads) << " (largest " << ol.withinMax << ", " << ol.reads << " reads), today's faces per near pass "
+              << per(ol.nearFaces, ol.nearPasses) << " (" << ol.nearPasses << " passes)";
+         }
+         PLOGI << b.str();
+      }
+      if (close)
+         g_featCmp = FeatCmpStats();
    }
 
    // the totals line: running totals once a second of table time (FinderTotals; the bench ends without closing the table), and at the table's close, which clears them
@@ -451,8 +956,6 @@ namespace
       if (close)
          g_patchCheck = PatchCheckStats();
    }
-
-   inline double Comp(const RubberContact::V3 &v, const int a) { return a == 0 ? v.x : a == 1 ? v.y : v.z; }
 
    struct CheckProfScope   // P3a profile (diagnostics only, VPX_CHECK_PROFILE=1): one contact check's time, split in contactprof.h CheckData
    {
@@ -611,75 +1114,9 @@ namespace
       }
    };
 
-   inline double BoxD2(const RubberContact::V3 &lo, const RubberContact::V3 &hi, const RubberContact::V3 &c)
-   {
-      const double dx = std::max(std::max(lo.x - c.x, c.x - hi.x), 0.0), dy = std::max(std::max(lo.y - c.y, c.y - hi.y), 0.0), dz = std::max(std::max(lo.z - c.z, c.z - hi.z), 0.0);
-      return dx * dx + dy * dy + dz * dz;
-   }
-
-   // A box tree over items with boxes (box(i, lo, hi)): split at the median of the box centres along the longest side of the node's box, ties by item index; leafSize items per leaf.
-   template <class BoxOf> int BuildTree(std::vector<FinderNode> &nodes, std::vector<int> &order, const BoxOf &box, const int first, const int count, const int leafSize)
-   {
-      FinderNode n;
-      n.lo = RubberContact::V3(INFINITY, INFINITY, INFINITY);
-      n.hi = RubberContact::V3(-INFINITY, -INFINITY, -INFINITY);
-      for (int k = first; k < first + count; k++)
-      {
-         RubberContact::V3 lo, hi;
-         box(order[k], lo, hi);
-         n.lo = RubberContact::V3(std::min(n.lo.x, lo.x), std::min(n.lo.y, lo.y), std::min(n.lo.z, lo.z));
-         n.hi = RubberContact::V3(std::max(n.hi.x, hi.x), std::max(n.hi.y, hi.y), std::max(n.hi.z, hi.z));
-      }
-      const int self = (int)nodes.size();
-      nodes.push_back(n);
-      if (count <= leafSize)
-      {
-         nodes[self].first = first;
-         nodes[self].count = count;
-         return self;
-      }
-      const RubberContact::V3 ext = n.hi - n.lo;
-      const int axis = ext.x >= ext.y && ext.x >= ext.z ? 0 : ext.y >= ext.z ? 1 : 2;
-      auto key = [&](const int i) { RubberContact::V3 lo, hi; box(i, lo, hi); return Comp(lo, axis) + Comp(hi, axis); };
-      const int mid = first + count / 2;
-      std::nth_element(order.begin() + first, order.begin() + mid, order.begin() + first + count, [&](const int a, const int b) { const double ka = key(a), kb = key(b); return ka < kb || (ka == kb && a < b); });
-      const int l = BuildTree(nodes, order, box, first, mid - first, leafSize);
-      const int r = BuildTree(nodes, order, box, mid, first + count - mid, leafSize);
-      nodes[self].left = l;
-      nodes[self].right = r;
-      return self;
-   }
-
-   // The items whose box lies within r of c (r2 = r^2: an exact box distance, a true lower bound on the item's distance), appended to out in tree order
-   template <class BoxOf> void QueryTree(const std::vector<FinderNode> &nodes, const std::vector<int> &order, const BoxOf &box, const RubberContact::V3 &c, const double r2, std::vector<int> &out)
-   {
-      if (nodes.empty())
-         return;
-      int stack[128];
-      int sp = 0;
-      stack[sp++] = 0;
-      while (sp > 0)
-      {
-         const FinderNode &n = nodes[stack[--sp]];
-         if (BoxD2(n.lo, n.hi, c) > r2)
-            continue;
-         if (n.left < 0)
-         {
-            for (int k = n.first; k < n.first + n.count; k++)
-            {
-               RubberContact::V3 lo, hi;
-               box(order[k], lo, hi);
-               if (BoxD2(lo, hi, c) <= r2)
-                  out.push_back(order[k]);
-            }
-         }
-         else if (sp + 2 <= 128)
-         {
-            stack[sp++] = n.right;
-            stack[sp++] = n.left;
-         }
-      }
-   }
+   using RubberContact::BoxD2;   // the box tree (moved to rubbercontact.h for static features piece 1: one builder for the finder and coresurfaces.h)
+   using RubberContact::BuildTree;
+   using RubberContact::QueryTree;
 
    void FinderReport()
    {
@@ -733,6 +1170,7 @@ namespace
       if (meshHost && g_finder.built)
       {
          PatchCheckLog(true);   // patch check mode totals (VPX_PATCH_CHECK=1)
+         FeatureCompareLog(true);   // static features piece 2: the compare mode's totals (VPX_FEATURE_COMPARE=1)
          ContactSurfaceHost::FinderTotals(true);
          FinderReport();
          g_finder.Reset();
@@ -1815,13 +2253,20 @@ RubberContact::TubeProbe ContactSurfaceHost::Probe(const RubberContact::BallSI &
    return pr;
 }
 
+RubberContact::TubeProbe ContactSurfaceHost::ProbeNearest(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const
+{
+   if (m_surface != nullptr)   // every face of the query list measured (no table, no near pass: the near pass keeps faces within the true R only)
+      return RubberContact::ProbeTriangles(bs, m_surface->tris, it.Faces(c), m_set.edgeRadiusMm * 1e-3, c);
+   return Probe(bs, it, c);
+}
+
 RubberContact::TubeProbe ContactSurfaceHost::ProbePatch(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const
 {
    if (!PatchCheckOn())
       return ProbeList(bs, it, c, nullptr);
    thread_local std::vector<RubberContact::TubeProbe> list;   // check mode (VPX_PATCH_CHECK=1): the patch list beside today's answer, which is returned unchanged
    const RubberContact::TubeProbe pr = ProbeList(bs, it, c, &list);
-   PatchCompare(Name(), pr, list, it.gs.zero);
+   PatchCompare(Name(), pr, list);
    return pr;
 }
 
@@ -1860,15 +2305,25 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::Ball
    RubberContact::FaceTable *const ft = FinderTable(it, c);   // P3a: the ball's measurement table of this object at c (after the inside check, which may re-query)
    checkProf.Tab(ft);
    const TabCheck tabCheck(ft, this, it, c);
-   const std::vector<int> *inL = nullptr, *prL = nullptr;   // P3b: the near pass's faces (as Probe); the bars read only faces within R (kind 0 and plane distance below R - zero)
+   const std::vector<int> *inL = nullptr, *prL = nullptr;   // P3b: the near pass's faces (as Probe); the bars read only faces within R (kind 0 and plane distance below R)
    RubberContact::FaceRead frIn, frPr;
    if (m_surface != nullptr)
       NearLists(ft, it.Faces(c), true, inL, frIn, prL, frPr);
    const RubberContact::FaceRead *const pPr = ft != nullptr ? &frPr : nullptr;
    // every pressed part its own Hertz bar (rubbercontact.h BarsTube / BarsTriangles); the playfield too (its holes are in its faces: meshholes.h)
-   const double z0 = RubberContact::PatchZeros() != nullptr ? 0.0 : it.gs.zero;   // patch_zero (Z2): the group step's per-patch zeros set: raw patches, each shifted in the bars
    if (m_surface != nullptr)
-      return RubberContact::BarsTriangles(bs, m_surface->tris, m_surface->vid, m_surface->nb, *prL, m_set.edgeRadiusMm * 1e-3, c, z0, pPr, &m_surface->fold, out);   // P3b: the near pass's faces (bars only use faces within R)
+   {
+      const RubberContact::TubeProbe r = RubberContact::BarsTriangles(bs, m_surface->tris, m_surface->vid, m_surface->nb, *prL, m_set.edgeRadiusMm * 1e-3, c, pPr, &m_surface->fold, out);   // P3b: the near pass's faces (bars only use faces within R)
+      if (FeatureCompareOn() && m_coreObj >= 0 && m_coreObj < (int)CoreSurf::TheWorld().objs.size())   // static features piece 2: the compare mode (diagnostics only; r returned unchanged)
+      {
+         // piece 3: the ball's feature list of this object (the item reads the query's faces of it: the same query), else none (read by the tree, counted)
+         const FinderBallQ *const q = static_cast<const FinderBallQ *>(it.finderQ);
+         const int k = FinderObjIndex();
+         const std::vector<int> *const fl = q != nullptr && g_finder.on && k >= 0 && k < (int)q->featPer.size() && it.qFaces == &q->per[k] ? &q->featPer[k] : nullptr;
+         FeatureCompare(Name(), CoreSurf::TheWorld().objs[m_coreObj], *m_surface, bs, c, *prL, m_set.edgeRadiusMm * 1e-3, r, fl, k);
+      }
+      return r;
+   }
    RubberContact::EpProbeLap(RubberContact::kEpTube);   // (VPX_EVAL_PROF: a tube's probe)
    if (RubberContact::EpHook().in)
       RubberContact::EpHook().tube++;
@@ -1877,14 +2332,14 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::Ball
    const int n = (int)m_ptsSI.size();
    const std::vector<int> *segs = nullptr;
    RubberContact::TubeProbe pr;
-   if (SegsOn())   // P5: every bar and joint presses within S - zero of the ball's centre, so every segment holding one is in the list
+   if (SegsOn())   // P5: every bar and joint presses within S of the ball's centre, so every segment holding one is in the list
    {
-      const double need = bs.R + m_radiusSI - z0;
+      const double need = bs.R + m_radiusSI;
       const RubberContact::TubeProbe p0 = ProbeSegs(bs, it, c, need, segs);
-      pr = RubberContact::BarsTube(bs, m_ptsSI.data(), n, m_radiusSI, c, m_tubePre, z0, segs, &p0, out);
+      pr = RubberContact::BarsTube(bs, m_ptsSI.data(), n, m_radiusSI, c, m_tubePre, segs, &p0, out);
       if (FinderCheckOn())   // check mode: the whole tube's answer
       {
-         const RubberContact::TubeProbe w = RubberContact::BarsTube(bs, m_ptsSI.data(), n, m_radiusSI, c, m_tubePre, z0);
+         const RubberContact::TubeProbe w = RubberContact::BarsTube(bs, m_ptsSI.data(), n, m_radiusSI, c, m_tubePre);
          g_segStats.checks[1]++;
          if (!SameProbe(w, pr))
             g_segStats.mismatch[1]++;
@@ -1892,7 +2347,7 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::Ball
       }
    }
    else
-      pr = RubberContact::BarsTube(bs, m_ptsSI.data(), n, m_radiusSI, c, m_tubePre, z0, nullptr, nullptr, out);
+      pr = RubberContact::BarsTube(bs, m_ptsSI.data(), n, m_radiusSI, c, m_tubePre, nullptr, nullptr, out);
    if (prof)
    {
       g_segStats.calls[1]++;
@@ -1996,7 +2451,7 @@ int ContactSurfaceHost::PathReach(const SurfaceContact &it, const RubberContact:
 // bends toward ((c - joint) . dn > 0, TubePre; a bend with no horizontal direction, dnOk false, counts as inside; a straight joint joins, as a flat edge). Each piece's nearest point
 // by the probe's own measurement (the ball's table), a face skipped when its box cannot beat the piece's best so far. Not entries: the piece the probe's answer comes from (seg)
 // and a pressed piece (in the answer's patches). Then the ridges as entries (a static mesh: rs): a pass about to let go (its depth, its
-// normal turned: the depth falls at v . n) and an unpressed shared edge between two pressed patches (its gap from R - zero). A cord band moves with its cord: none.
+// normal turned: the depth falls at v . n) and an unpressed shared edge between two pressed patches (its gap from R). A cord band moves with its cord: none.
 // touchable_faces (a static mesh, runs/2026-11-23-touch-pieces/design_D.md, rule D2 runs/2026-11-23-touch-d2/brief.md): the list's faces in flat groups (joined through flat
 // shared edges only, fold 0: a chain never leaves the plane, so never goes round a corner); each group one entry at its nearest point as a piece above, except the group of a
 // pressed face (the probe's patches), of a face sharing an uncut edge with a pressed face (cut B's test as above) and of the probe's own
@@ -2039,7 +2494,6 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
          posOf[L[j]] = j;
       }
       const bool withFold = sf.fold.size() == sf.tris.size();
-      const std::vector<std::pair<int, double>> *const zl = RubberContact::PatchZeros();   // patch_zero (D3): each piece from its own patch's zero (its faces' entries; none: 0), final
       if (ContactSettings::Get().touchableFaces)   // touchable_faces (design_D.md, rule D2): one entry per flat group of the list
       {
          thread_local std::vector<char> skip;    // per list position: its group is no entry (pressed, sharing an uncut edge with a pressed face, or seg)
@@ -2075,11 +2529,9 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
          pressed.clear();
          RubberContact::FaceTable *const ft = FinderTable(it, c);   // (the probe's measurements, at the same c)
          const RubberContact::FaceRead frd { ft, nullptr };
-         for (const int q : rs.pieces.id)   // pressed: a face in the probe's patches (the per-patch zero: and pressed past its own patch's zero; one under it is still an entry)
+         for (const int q : rs.pieces.id)   // pressed: a face in the probe's patches
             if (q >= 0 && q != RubberContact::PatchPieceList::kNoPiece && q < (int)sf.tris.size())
             {
-               if (zl != nullptr && mark[q] == stamp && bs.R - std::sqrt(frd.At((size_t)posOf[q], sf.tris[q], c).d2) - RubberContact::PieceZero(*zl, q) <= 0.0)
-                  continue;
                pressed.push_back(q);
             }
          for (const int i : pressed)   // a pressed face and each face of the list sharing an uncut edge with it (the contact rolls onto it as one): no chaining
@@ -2132,25 +2584,20 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
                bestN[p] = t.n;
             }
          }
-         thread_local std::vector<double> pzG;   // patch_zero: per flat group, the largest of its faces' patch zeros (as the grouping below does per piece)
-         pzG.assign(ng, 0.0);
-         if (zl != nullptr)
-            for (int j = 0; j < nL; j++)
-               pzG[pid[j]] = std::max(pzG[pid[j]], RubberContact::PieceZero(*zl, L[j]));
          for (int p = 0; p < ng; p++)
          {
             if (skipG[p] || !(bestD2[p] < INFINITY))
                continue;
             const double d = std::sqrt(bestD2[p]);
-            const double raw = bs.R - d - pzG[p];   // (patch_zero: from its patch's zero; else before the item's zero, ZeroHit takes it off)
-            if (raw > (zl != nullptr ? 0.0 : it.gs.zero) || d <= 1e-12)
+            const double raw = bs.R - d;
+            if (raw > 0.0 || d <= 1e-12)
                continue;   // pressed (in the probe's answer), or the centre on the face (no normal)
             V3 n = bestN[p];
             if ((c - bestP[p]).Dot(n) < 0.0)
                n = n * -1.0;
             if (bestK[p] != 0)   // (nearest on an edge or a corner: toward it)
                n = (c - bestP[p]) / d;
-            out.push_back({ raw, n, zl != nullptr });
+            out.push_back({ raw, n });
          }
       }
       else
@@ -2222,31 +2669,26 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
                bestN[p] = t.n;
             }
          }
-         thread_local std::vector<double> pz;
-         pz.assign(npc, 0.0);
-         if (zl != nullptr)
-            for (int j = 0; j < nL; j++)
-               pz[pid[j]] = std::max(pz[pid[j]], RubberContact::PieceZero(*zl, L[j]));
          for (int p = 0; p < npc; p++)
          {
             if (hasSeg[p] || !(bestD2[p] < INFINITY))
                continue;
             const double d = std::sqrt(bestD2[p]);
-            const double raw = bs.R - d - pz[p];   // (patch_zero: from its patch's zero; else before the item's zero, ZeroHit takes it off)
-            if (raw > (zl != nullptr ? 0.0 : it.gs.zero) || d <= 1e-12)
+            const double raw = bs.R - d;
+            if (raw > 0.0 || d <= 1e-12)
                continue;   // pressed: in the probe's answer (its patches)
             V3 n = bestN[p];
             if ((c - bestP[p]).Dot(n) < 0.0)
                n = n * -1.0;
             if (bestK[p] != 0)
                n = (c - bestP[p]) / d;
-            out.push_back({ raw, n, zl != nullptr });
+            out.push_back({ raw, n });
          }
       }
       // the ridges (a ridge about to press, a pass about to let go)
       for (const RubberContact::PeakTerm &t : rs.passes)   // a pass about to let go: its depth falls at v . n
          if (t.s < 0.0 && t.d > 0.0)
-            out.push_back({ -t.d, t.n * -1.0, true });
+            out.push_back({ -t.d, t.n * -1.0 });
       thread_local std::vector<std::pair<int, int>> fp;   // (pressed face, its patch)
       const RubberContact::PatchPieceList &pp = rs.pieces;
       const int np = (int)pp.off.size() - 1;
@@ -2257,7 +2699,7 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
             for (int q = pp.off[p]; q < pp.off[p + 1]; q++)
                if (pp.id[q] >= 0 && pp.id[q] != RubberContact::PatchPieceList::kNoPiece)
                   fp.emplace_back(pp.id[q], p);
-         const double S = bs.R - (zl != nullptr ? 0.0 : it.gs.zero);   // (patch_zero: an edge between two patches is in neither: zero 0)
+         const double S = bs.R;
          for (const auto &f : fp)
             for (int e = 0; e < 3; e++)
             {
@@ -2279,7 +2721,7 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
                const double dist = dv.Length();
                if (dist <= 1e-12 || dist <= S)
                   continue;   // (pressed: the patches are linked by it)
-               out.push_back({ S - dist, dv / dist, true });
+               out.push_back({ S - dist, dv / dist });
             }
       }
       return;
@@ -2299,8 +2741,6 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
       segs = &allSegs;
    }
    const RubberContact::TubePre &pre = m_tubePre;
-   const std::vector<std::pair<int, double>> *const zl = RubberContact::PatchZeros();   // patch_zero (D3): each run from its own patch's zero (its segments' and joints' entries; none: 0), final
-   double zr = 0.0;
    bool open = false, holds = false;
    double b2 = INFINITY;
    V3 bp;
@@ -2309,14 +2749,13 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
       if (open && !holds && b2 < INFINITY)
       {
          const double d = std::sqrt(b2);
-         const double raw = bs.R + m_radiusSI - d - zr;
-         if (raw <= (zl != nullptr ? 0.0 : it.gs.zero) && d > 1e-12)   // (a pressed piece is in the probe's answer)
-            out.push_back({ raw, (c - bp) / d, zl != nullptr });
+         const double raw = bs.R + m_radiusSI - d;
+         if (raw <= 0.0 && d > 1e-12)   // (a pressed piece is in the probe's answer)
+            out.push_back({ raw, (c - bp) / d });
       }
       open = false;
       holds = false;
       b2 = INFINITY;
-      zr = 0.0;
    };
    for (const int i : *segs)   // (index order)
    {
@@ -2327,8 +2766,6 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
          flush();
       open = true;
       prev = i;
-      if (zl != nullptr)
-         zr = std::max(zr, std::max(RubberContact::PieceZero(*zl, i), std::max(RubberContact::PieceZero(*zl, -(i + 1)), RubberContact::PieceZero(*zl, -(i + 2)))));
       if (i == seg)
          holds = true;
       const double L2 = pre.L2[i];
@@ -2351,7 +2788,7 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
 // window. A mesh: each shared edge between two faces of the ball's list (it.Faces, the finder's list the probe uses), from its lower face, both faces with area: BarsTriangles' link
 // for MergeBars (an edge pressed joins its two faces). A tube (3 points or more, as BarsTube): each joint of the list's segments, linked to each segment that meets there (BarsTube
 // joins a pressed joint to a pressed foot of either segment; two pressed joints of one segment are joined through it: BarsTube's joint-joint link). The window: the t in [0, 1] where the
-// piece is within R - zero of the centre (a tube's R + its radius - zero; the probe's depth > 0), closed form (RubberContact::LinkWinSeg, LinkWinPt). A cord band: none.
+// piece is within R of the centre (a tube's R + its radius; the probe's depth > 0), closed form (RubberContact::LinkWinSeg, LinkWinPt). A cord band: none.
 // Scratch per thread, capacity reused
 void ContactSurfaceHost::LinkWindows(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c0, const RubberContact::V3 &c1,
                                      std::vector<RubberContact::LinkWindow> &out) const
@@ -2376,7 +2813,7 @@ void ContactSurfaceHost::LinkWindows(const RubberContact::BallSI &bs, const Surf
    if (m_surface != nullptr)
    {
       const RubberSurface &sf = *m_surface;
-      const double r = bs.R - (RubberContact::PatchZeros() != nullptr ? 0.0 : it.gs.zero);   // (patch_zero, D4: reach with no zero)
+      const double r = bs.R;
       if (r <= 0.0 || sf.nb.size() != sf.tris.size())
          return;
       const std::vector<int> &L0 = it.Faces(c0), &L1 = it.Faces(c1);
@@ -2387,8 +2824,7 @@ void ContactSurfaceHost::LinkWindows(const RubberContact::BallSI &bs, const Surf
    const int n = (int)m_ptsSI.size();
    if (n < 3)
       return;
-   const double zLw = RubberContact::PatchZeros() != nullptr ? 0.0 : it.gs.zero;   // (patch_zero, D4: reach with no zero)
-   const double r = bs.R + m_radiusSI - zLw;
+   const double r = bs.R + m_radiusSI;
    if (r <= 0.0)
       return;
    const V3 *const pts = m_ptsSI.data();
@@ -2397,7 +2833,7 @@ void ContactSurfaceHost::LinkWindows(const RubberContact::BallSI &bs, const Surf
    thread_local std::vector<int> allSegs;
    const std::vector<int> *segs;
    if (SegsOn())   // the ball's query: every segment within reach of the move (as PathReach)
-      segs = &SegsFor(it, c0 + m * 0.5, r + zLw + 0.5 * m.Length() + 1e-9);
+      segs = &SegsFor(it, c0 + m * 0.5, r + 0.5 * m.Length() + 1e-9);
    else
    {
       allSegs.resize((size_t)(n - 1));
@@ -2970,11 +3406,13 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
    if (atLoad && CoreSurf::g_on > 0)   // core piece 2 (runs/2026-12-05-core-p2): every static object's held surfaces, from today's faces and tubes as loaded (nothing in today's engine reads them)
    {
       std::vector<CoreSurf::Input> in;
+      std::vector<ContactSurfaceHost *> inHost;   // static features piece 2: per input its host (the object index stored on it below)
       for (ContactHost *const o : ContactHost::Registry())
       {
-         const ContactSurfaceHost *const h = dynamic_cast<const ContactSurfaceHost *>(o);
+         ContactSurfaceHost *const h = dynamic_cast<ContactSurfaceHost *>(o);
          if (h == nullptr)
             continue;
+         h->m_coreObj = -1;
          CoreSurf::Input x;
          x.name = h->Name();
          x.kind = h->MeshKind();
@@ -3005,9 +3443,63 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
          else
             continue;
          in.push_back(x);
+         inHost.push_back(h);
       }
       for (const std::string &line : CoreSurf::BuildAll(in))
          PLOGI << line;
+      if (FeatureCompareOn())   // static features piece 2 (compare mode): each mesh host's object (BuildAll keeps every mesh input and every tube that is not a cord band, in order) and its links
+      {
+         int k = 0, unoriented = 0, tjDropped = 0, tjMixed = 0, runSplits = 0, merges = 0;
+         for (size_t i = 0; i < in.size(); i++)
+         {
+            if (in[i].tris == nullptr && (in[i].pts == nullptr || in[i].band))
+               continue;
+            if (in[i].tris != nullptr && k < (int)CoreSurf::TheWorld().objs.size() && CoreSurf::TheWorld().objs[k].name == in[i].name)
+            {
+               inHost[i]->m_coreObj = k;
+               CoreSurf::BuildFeatLinks(CoreSurf::TheWorld().objs[k]);
+               unoriented += CoreSurf::TheWorld().objs[k].feat.links.unoriented;
+               {
+                  // piece 3 (lead decisions 3a, 3b): open runs dropped as T-junction remnants, runs with only some pieces so, chains cut at the chord test, per object
+                  const CoreSurf::Features &f3 = CoreSurf::TheWorld().objs[k].feat;
+                  tjDropped += f3.tjDropped;
+                  tjMixed += f3.tjMixed;
+                  runSplits += f3.runSplits;
+                  merges += f3.merges;
+                  if (f3.tjDropped > 0 || f3.tjMixed > 0)
+                     PLOGI << "Feature build: object " << in[i].name << ": T-junction edges dropped " << f3.tjDropped << ", runs with only some pieces across in the region (kept) " << f3.tjMixed;
+               }
+               // piece 2c: each side the link build could not orient: the object, the edge feature, its regions, and the faces with a mesh edge on its segment (within FitBand,
+               // as BuildFeatLinks) and their regions
+               const CoreSurf::Object &ob = CoreSurf::TheWorld().objs[k];
+               const CoreSurf::Features &ft = ob.feat;
+               const int NR = (int)ft.regions.size();
+               double M = 0.0;
+               for (const CoreSurf::V3 &v : ob.vtx)
+                  M = std::max({ M, std::abs(v.x), std::abs(v.y), std::abs(v.z) });
+               const double tol = CoreSurf::FitBand(M);
+               for (int e = 0; e < (int)ft.edges.size(); e++)
+               {
+                  const CoreSurf::EdgeFeat &ef = ft.edges[e];
+                  const bool noA = ft.links.tA[e].Dot(ft.links.tA[e]) == 0.0, noB = ef.rb >= 0 && ft.links.tB[e].Dot(ft.links.tB[e]) == 0.0;
+                  if (!noA && !noB)
+                     continue;
+                  std::ostringstream m;
+                  m << "Feature compare: edge side not oriented: object " << ob.name << ", edge feature E" << (NR + e) << " (parts " << ef.parts << (ef.from3 ? ", from a 3+ face edge" : "") << "), side"
+                    << (noA ? " ra" : "") << (noB ? " rb" : "") << "; regions ra R" << ef.ra << " rb R" << ef.rb << "; faces on its segment:";
+                  const CoreSurf::V3 &a = ob.vtx[ef.v0], &b = ob.vtx[ef.v1];
+                  for (int f = 0; f < (int)ob.faces.size(); f++)
+                     for (int s = 0; s < 3; s++)
+                        if (CoreSurf::SegDist(ob.vtx[ob.tri[f][s]], a, b) <= tol && CoreSurf::SegDist(ob.vtx[ob.tri[f][(s + 1) % 3]], a, b) <= tol)
+                           m << " " << f << " (region R" << ft.regionOf[f] << (ob.ok[f] ? "" : ", not ok") << ", edge " << s << ")";
+                  PLOGI << m.str();
+               }
+            }
+            k++;
+         }
+         PLOGI << "Feature compare: edge feature sides without an in-plane direction (piece 2b's pressing test passes them): " << unoriented << "; piece 3: T-junction edges dropped " << tjDropped
+               << ", runs only partly across in the region (kept) " << tjMixed << ", collinear merges " << merges << ", chains cut at the chord test " << runSplits;
+      }
    }
    if (atLoad && g.built)
    {
@@ -3288,6 +3780,16 @@ void ContactSurfaceHost::FinderCheckGather(const HitBall *ball, const std::vecto
 
 // ---- The shared finder, piece P2a: the per-cycle query (design.md sections 3 and 4), run beside today's gathers; nothing in the engine reads it yet ----
 
+// reads piece 4: the ball's query this cycle found the same faces as its last (and no re-query since); false with no query
+bool ContactSurfaceHost::FinderSame(const HitBall *const ball)
+{
+   const FinderIndex &g = g_finder;
+   if (!g.on)
+      return false;
+   const auto f = g.balls.find(ball);
+   return f != g.balls.end() && f->second.same && f->second.runs == f->second.sameRuns;
+}
+
 void ContactSurfaceHost::FinderRun(void *const qv, const double r, const bool cand)
 {
    FinderIndex &g = g_finder;
@@ -3295,9 +3797,15 @@ void ContactSurfaceHost::FinderRun(void *const qv, const double r, const bool ca
    const double r2 = r * r;
    if (q.per.size() != g.objs.size())
       q.per.assign(g.objs.size(), std::vector<int>());
+   if (q.featPer.size() != g.objs.size())
+      q.featPer.assign(g.objs.size(), std::vector<int>());
    for (const int k : q.objs)
+   {
       q.per[k].clear();   // the last result's
+      q.featPer[k].clear();
+   }
    q.ver++;   // P3a: the lists change: every table of the ball starts anew
+   q.runs++;   // (reads piece 4)
    q.objs.clear();
    q.first.clear();
    q.faces.clear();
@@ -3328,8 +3836,28 @@ void ContactSurfaceHost::FinderRun(void *const qv, const double r, const bool ca
       q.objs.push_back(k);
       q.first.push_back((int)b);
       q.per[k].assign(q.faces.begin() + b, q.faces.end());
+      if (h->m_coreObj >= 0 && h->m_coreObj < (int)CoreSurf::TheWorld().objs.size())   // static features piece 3 (lead decision 1): beside its faces, its features within the same volume
+      {
+         const CoreSurf::Object &o = CoreSurf::TheWorld().objs[h->m_coreObj];
+         std::vector<int> &fl = q.featPer[k];
+         QueryTree(o.feat.nodes, o.feat.order, [&o](const int i, RubberContact::V3 &lo, RubberContact::V3 &hi) { CoreSurf::FeatureBox(o, i, lo, hi); }, q.c0, r2, fl);
+         std::sort(fl.begin(), fl.end());   // (id order: the read's order, R9)
+      }
    }
    q.first.push_back((int)q.faces.size());
+   if (FeatureCompareOn())   // piece 3's counts: each build, each object's list length
+   {
+      const std::lock_guard<std::mutex> lock(g_featCmpMu);
+      g_featCmp.builds++;
+      for (const int k : q.objs)
+         if (g.objs[k].host->m_coreObj >= 0)
+         {
+            FeatCmpStats::ObjL &ol = g_featCmp.Obj(k, g.objs.size());
+            ol.lists++;
+            ol.listSum += q.featPer[k].size();
+            ol.listMax = std::max<uint64_t>(ol.listMax, q.featPer[k].size());
+         }
+   }
 }
 
 // P5 counters (VPX_CHECK_PROFILE=1 or VPX_FINDER_CHECK=1; diagnostics only): once a second of table time
@@ -3408,7 +3936,14 @@ void ContactSurfaceHost::FinderQuery(const HitBall *const ball, const RubberCont
    }
    q.reqThis = 0;
    q.items = nullptr;
+   thread_local std::vector<int> prevObjs, prevFirst, prevFaces;   // reads piece 4: the last result, to compare by content
+   const bool hadPrev = q.runs > 0;
+   prevObjs = q.objs;
+   prevFirst = q.first;
+   prevFaces = q.faces;
    FinderRun(&q, ballR + q.reach, q.candCycle == g.cycle && !q.candAll);   // (contact table: the candidates of the ball's query this cycle)
+   q.same = hadPrev && prevObjs == q.objs && prevFirst == q.first && prevFaces == q.faces;
+   q.sameRuns = q.runs;
    const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
    g.queries++;
    g.objsFound += q.objs.size();
@@ -3648,6 +4183,13 @@ RubberContact::FaceTable *ContactSurfaceHost::FinderTable(const SurfaceContact &
       const uint32_t w0 = t.nearGen;
       const uint64_t tw0 = t.count ? __rdtsc() : 0;
       t.NearPass(m_surface->tris, m_surface->nb, q->per[k], c, q->R * q->R);
+      if (FeatureCompareOn() && t.nearGen != w0)   // static features piece 3: today's query list per near pass, beside the feature lists
+      {
+         const std::lock_guard<std::mutex> lock(g_featCmpMu);
+         FeatCmpStats::ObjL &ol = g_featCmp.Obj(k, g_finder.objs.size());
+         ol.nearPasses++;
+         ol.nearFaces += q->per[k].size();
+      }
       if (t.count && t.nearGen != w0)   // the near pass's counters: check or profile mode only
       {
          const uint64_t tw1 = __rdtsc();
@@ -3694,6 +4236,17 @@ void ContactSurfaceHost::FinderTotals(const bool force)
    if (!force)
       g.cycle++;
    FinderP5Log(g.cycle);   // P5 counters (profile or check mode)
+   if (FeatureCompareOn())   // static features piece 2: the compare mode's running totals once a second of table time (the bench ends without closing the table)
+   {
+      static uint32_t nextFc = 0;
+      const uint32_t nowFc = g_pplayer != nullptr ? g_pplayer->m_time_msec : 0;
+      if (force || nowFc >= nextFc)
+      {
+         nextFc = nowFc + 1000;
+         if (!force)
+            FeatureCompareLog(false);
+      }
+   }
    if (!g.on)
       return;
    const uint32_t now = g_pplayer != nullptr ? g_pplayer->m_time_msec : 0;
@@ -4039,7 +4592,7 @@ void ContactProf::CheckDump(const uint64_t cycles, const double nsPerTick)
      << ", table begin " << (double)d.begin * k / cyc * 1e-3 << ", face loops in checks " << (double)d.loop * k / cyc * 1e-3 << " (" << (double)d.loops / cyc << " loops, " << (double)d.loopFaces / cyc
      << " faces looped per cycle), loops outside checks " << (double)d.loopOut * k / cyc * 1e-3 << " (" << (double)d.loopFacesOut / cyc << " faces); fills " << (double)d.fills / cyc << ", reads "
      << (double)d.reads / cyc << " per cycle; fit whole ns = " << ta << " + " << tb << " fills + " << tc << " reads; fit loops ns = " << la << " + " << lb << " fills + " << lc << " reads; by stage (probe/patch/arrival checks per cycle, us/cycle):";
-   static const char *const nm[StCount] = { "other", "ContactHolds", "GroupShape", "RingHandIn", "LoadState", "EngageNear", "EngageImpl", "WriteBack", "ReleaseTest" };
+   static const char *const nm[StCount] = { "other", "GroupShape", "LoadState", "EngageNear", "EngageImpl", "WriteBack", "ReleaseTest" };
    for (int st = 0; st < StCount; st++)
       if (d.st[st][0] + d.st[st][1] + d.st[st][2] > 0)
          o << " " << nm[st] << " " << (double)d.st[st][0] / cyc << "/" << (double)d.st[st][1] / cyc << "/" << (double)d.st[st][2] / cyc << " "

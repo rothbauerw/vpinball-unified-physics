@@ -69,9 +69,6 @@ struct SlideMesh
    // The per-patch friction (P3b piece 2): a pressed probe also writes its patch list (Hit::npat, pat, pc, pd), so the group step takes the target's friction per patch group. Its
    // geometry (HitPatch ga, gb; PieceData's points) is in the mesh's rest frame, as the probe's centre cr = c - s a: the group step hands its consumers (FrictionGroups' plane,
    // BLinGroup's piece depths, the link windows) the ball's centres in the same frame (GroupStep::Shape::RestCentre).
-   // The per-patch zero (P3b piece 4): the mesh's probe takes per-patch zeros (RubberContact::PatchZeros, read by BarsTriangles) only on the patch path: the links built. The face
-   // ids are rest-frame ids, fixed in the mesh under its translation (report.md: patch depths at (c, s) = the static mesh's at c - s a)
-   bool PatchZeroOn() const { return nb.size() == tris.size(); }
    std::vector<RubberContact::SurfaceTri> tris;    // the mesh at its rest pose (world, m)
    std::vector<std::array<int, 3>> vid;            // per face: its welded vertex ids (the static weld rule, RubberSurface::Add)
    std::vector<std::array<int, 3>> nb;             // per face: the face across each edge, -1 none (LinkFaces)
@@ -129,14 +126,11 @@ struct SlideMesh
             RubberContact::PeakTerms().clear();
             thread_local std::vector<RubberContact::TubeProbe> plist;   // (the patch list; capacity reused)
             RubberContact::PatchPieces().Clear();   // (as the static ProbePatches: a path that writes no pieces leaves the list short; HitPatches checks)
-            // (zero 0: no scalar zero in the probe, ZeroHit takes it off after. per-patch zero: PatchZeros() set, BarsTriangles shifts each raw patch by its own zero; a place
-            // raw-pressed with nothing past its zero still returns overlap with its shifted depth (<= 0) and its patches, so the answer below is the static ProbeSeg's; Nearest
-            // only when nothing is raw-pressed)
-            const RubberContact::TubeProbe pr = RubberContact::BarsTriangles(b, tris, vid, nb, cand, edgeRho, cr, 0.0, nullptr, &fold, &plist);
+            const RubberContact::TubeProbe pr = RubberContact::BarsTriangles(b, tris, vid, nb, cand, edgeRho, cr, nullptr, &fold, &plist);
             if (pr.seg >= 0 && pr.overlap)
             {
                h.nc = 1;
-               HitPatches(plist, h);   // (rest-frame geometry: see PatchZeroOn's note)
+               HitPatches(plist, h);   // (rest-frame geometry)
                h.delta = pr.delta;
                h.n = pr.normal;
                h.grad = pr.grad;
@@ -148,7 +142,7 @@ struct SlideMesh
                h.pk.Fit(h.np);
                for (int j = 0; j < h.np; j++)
                   h.pk[j] = pt[j];
-               if (h.np <= 1 && GroupStep::PeakSlopeCheckEnv() && RubberContact::PatchZeros() == nullptr)   // (raw answers only: Nearest takes no zeros)
+               if (h.np <= 1 && GroupStep::PeakSlopeCheckEnv())
                   CheckOnePeak(cr, R, h);
                return;
             }
@@ -270,6 +264,7 @@ public:
    virtual double Reach() const = 0;                           // the swept reach about it (m)
    virtual double MotionRange() const { return 2.0 * Reach(); }   // the farthest any point of its surface can move from where it is, over its whole range of motion (m); every moving point is within Reach of Origin
    virtual RubberContact::TubeProbe Probe(const V3 &c) const = 0;
+   virtual bool ProbeOff() const { return false; }   // reads piece 4: Probe answers 'no surface' (a part off or not solid: an infinite gap) without reading
    virtual void SurfaceVelocity(const V3 &point, V3 &v, V3 &w) const = 0;
    virtual int AdvanceAlone(double dt) = 0;
    // Save the dynamic state / put it back exactly: its records and its group part's, copied whole (one shared code for every part). Restoring cuts each event queue back to what it held at the save
@@ -323,6 +318,10 @@ public:
    virtual double CullDist(const V3 &c) const { return CycleRegionDist(c, cullT, cullE); }
    virtual std::string RegionNote(double /*E*/, double /*T*/) const { return std::string(); }   // (the log, once per table start: how its region is built; empty = nothing to tell)
    double cullT = 0.0, cullE = 0.0;   // (the cycle and the table's energy CullCycle was set for, s and J; not part of the state: set every cycle)
+   // the energy bound's per-part terms of this contact cycle (ReadsDesign 6): its EnergyCap (J), aLin (J^0.5) and aHertz (J^0.6), computed once in the cull's bound (ContactSystem CullPrepare,
+   // an enabled, contact-on part) and read by every round of the grouping's (ReachEnergy) in the same cycle; capCycle: the contact cycle they belong to (0 = none). Not part of the state
+   uint64_t capCycle = 0;
+   double capJ = 0.0, capA = 0.0, capH = 0.0;
    // the part's state as a short text for the log (an engagement of a ball with a part that is moving is the case to look at)
    virtual std::string StateNote() const { return std::string(); }
    // A part on the group step (docs/unified-physics/GroupStepDesign.txt 18): the engine moves it with the balls in one solve and holds its shapes. Null: the part is on the old loop until it moves over. No part implements these yet.
@@ -334,9 +333,6 @@ public:
    // no rest frame (the surface turns, or the part has none): its patches and windows stay world. And the link windows on the rest-frame segment c0r -> c1r (SlideMesh::LinkWindows)
    virtual bool GroupRestCentre(int, const V3 &, const double *, V3 &) const { return false; }
    virtual void GroupLinkWindows(int, const V3 &, const V3 &, double, std::vector<RubberContact::LinkWindow> &out) const { out.clear(); }
-   // The per-patch zero on a translating mesh (P3b piece 4, SlideMesh::PatchZeroOn): true = the surface keeps its found-inside zero per patch, keyed by face id in its rest frame (the
-   // patches move with the mesh); false = one scalar zero (every other part)
-   virtual bool GroupPatchZero(int) const { return false; }
    virtual bool GroupCycleNear(int, const V3 &, double, double, std::vector<int> &, int &) const { return false; }              // the part finder: the cycle's list (GroupStep::Shape::CycleNear)
    virtual int GroupCycleMisses(int, const V3 &, double, double, const std::vector<int> &) const { return 0; }                // (GroupStep::Shape::CycleMisses, check mode)
    // the part finder, the overlap check of free balls (ContactSystem CheckOverlaps): a lower bound on the distance from c to the part where it is now; each part its bounding

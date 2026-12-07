@@ -9,17 +9,17 @@ statements in JetBumperDesign.txt and GateSpinnerDesign.txt.
 A. CORD (bands and slings)
 --------------------------
 Status: DRAFT = proposed, not agreed; AGREED = the user has reviewed it.
-Typical, throughout: rubber at about 35 U, 1 m/s typical, 3 m/s extreme, angles of the existing shot grid.
+Typical, throughout: rubber at 31 - 32 U (user 2026-12-02: 35 U too high, 28 U too low; Gorgar's rubbers already fixed; PartData: centre 5/8 - 11/16 in, Bally lowest), 1 m/s typical, 3 m/s extreme, angles of the existing shot grid.
 
 1. The band sends the ball back (AGREED 2026-11-01)
 User's wording 2026-11-01: a typically placed rubber will not allow a ball with typical speeds and angles to slip past the band or get stuck.
-Proposed test values: typical placement = cord at about 35 U (70 % of the ball's height); speeds = 1 m/s typical, 3 m/s extreme, over 3 unlikely (user's data 2026-10-20, ModelStandards 5c); angles = the existing shot grid.
+Proposed test values: typical placement = cord at 31 - 32 U (16.7 - 17.3 mm, about 62 - 64 % of the ball's height; user 2026-12-02); speeds = 1 m/s typical, 3 m/s extreme, over 3 unlikely (user's data 2026-10-20, ModelStandards 5c); angles = the existing shot grid.
 Stuck is tested at typical placement only. User: a ball stuck because someone sets the rubber at 45 U is real physical behaviour, and that table needs redesigning.
 Reference: user 2026-10-29 and 2026-11-01. A real ball might do it; you'd never want it on a machine. The one report the user has seen of a ball sliding under a rubber: a new machine with oiled balls, both ball and rubber with almost no friction.
 Limit: 0 shots.
 
-2. The cord's height on the ball (NICE TO HAVE, user 2026-11-01)
-Vertical movement of the band and the behaviour it brings is a nice to have, not a requirement. It's one thing we may give up to meet performance. If it is kept, the wording below is what we'd check.
+2. The cord's height on the ball (NICE TO HAVE again 2026-12-02; was AGREED 2026-12-01, NICE TO HAVE 2026-11-01)
+User 2026-12-02: free height dropped (too complex); the band stays at its posts' height and pushes along the line between centres (runs/2026-12-02-band-round/design.md 1). The push a fixed round band gives a raised ball is accepted (requirement 3).
 
 Behaviour, proposed 2026-11-01, mechanism left out of the requirement: on a typically placed rubber, at typical speeds and angles, the rubber mostly stays at its own height; some hits pull it down towards the ball's mid point; it doesn't go below the mid point or ride up over the ball. A test result, not a limit built into the model. The force balance below is one candidate way to get it, for the paper check.
 
@@ -32,9 +32,9 @@ Gap: this doesn't by itself stop a ball going under. Near the line between the p
 Risk to handle: on 2026-10-29 a fixed-height cord launched a ball once friction had lifted it above the cord (GroupStepDesign 10.4, 11).
 
 3. Lift (AGREED 2026-11-01)
-A typically placed rubber at typical speeds and angles doesn't throw the ball up: at most one ball diameter (27 mm), and a band with a post mid-span hardly jumps.
-Reference: user 2026-10-29 (limit), 2026-10-30 (60 - 90 mm at 2 m/s too high, mid-post band should hardly jump; slings throwing balls over the other sling is a fault); sling video 1.4 m/s, coil off, about 13 mm hop.
-Includes a ball already lifted above the cord: it must not launch (a fixed-height cord did, 2026-10-29).
+A band throws a ball up only through its own stretch and grip. A typically placed rubber at typical speeds and angles doesn't throw the ball up noticeably, a band with a post mid-span hardly jumps, and a sling doesn't throw a ball over the other sling.
+Benchmarks (to judge results, not pass/fail limits; user 2026-12-02): one ball diameter (27 mm, user 2026-10-29); 60 - 90 mm at 2 m/s too high (user 2026-10-30); sling video 1.4 m/s, coil ON (user 2026-12-02; was recorded as off), about 13 mm hop.
+Includes a ball already lifted above the cord: the band may push it up only through its own stretch and grip, never through a support a real band doesn't have (user 2026-12-01, replacing "it must not launch": bands can launch a ball under the right conditions; the 2026-10-29 launch came from a cord held at its height).
 User 2026-11-01: rubbers can cause lift; excessive lift indicates a design flaw in the test or a flaw in the model. So a shot over the limit gets looked into, test first.
 
 4. Rebound (AGREED 2026-11-01, one of the most important, user)
@@ -44,7 +44,7 @@ A typically placed rubber at typical speeds and angles gives a lively, consisten
 Reference: user 2026-10-30 (ring is the reference, post and ring should match, 1 mm shouldn't matter; dead strip beside the post is a fault); ring out/in in VPX at 35 U, 0.81 at 1 m/s, 0.69 at 3 m/s (2026-10-30 build, rubber law changed since). Sling video 1.4 m/s, coil off, out about 1.18 m/s. No measured target for a free span.
 
 5. Sling kick (AGREED 2026-11-01)
-A ball pressing a sling's band closes the switch, and the plate kicks it away fast through the band, lift at most 27 mm (requirement 3; "low" dropped, no measured height). A kick while the ball still presses leaves less lift; a late kick misses or catches it clear of the band. Energy comes only from the coil. A ball on the band, straight down included, fires it at about the speed a real one does.
+A ball pressing a sling's band closes the switch, and the plate kicks it away fast through the band, lift as requirement 3. A kick while the ball still presses leaves less lift; a late kick misses or catches it clear of the band. Energy comes only from the coil. A ball on the band, straight down included, fires it at about the speed a real one does.
 Reference: videos 2026-10-30: plate moves 33 - 39 ms after touch (1.4 m/s); plate fires while the ball presses, about 20 ms if 50 x slow (assumed), ball leaves low and fast; real plate catches a ball 15 - 20 mm clear (GroupStepDesign 11.29). User: slings not firing on straight-down hits is a fault. Old band: fires from about 0.2 m/s into the band. No measured kick speed yet.
 
 Observed by the user 2026-11-01, 1.4 m/s video: the ball has mostly cleared the rubber, the sling catches up to it as it extends out, and adds only a very small amount of energy. Bench at 1.5 m/s (results/kick15.txt): the plate never reaches the ball again, coil adds nothing. Earlier note, GroupStepDesign 11.30: the real plate catches a ball 15 - 20 mm clear, the model's plate is slower.
@@ -61,6 +61,7 @@ Reference: user 2026-10-30 (stacked rubbers, GroupStepDesign 11.20); old two-bal
 Energy enters only through drives (coil, gravity, nudge). The band's stored energy is one function of positions, and its length never changes without matching work. No energy gain on any step, no EnergyStep or other recovery patch, no failed steps left unhandled, no hand-back to stock. It runs on the shared contact path.
 Reference: CLAUDE.md (energy by construction, never hand back to stock, one shared contact path); user 2026-10-31 (length rule); ModelStandards 2d (one rubber code).
 Limit: rise within 1 uJ at every step (GroupStepDesign's proof limit, the only figure found; the user recalled about 0.1 uJ, not found in GroupStepDesign or ModelStandards), EnergyStep 0, stock 0. The real rise is reported on every run.
+Restated (user 2026-12-03, runs/2026-12-03-newtontol): no step gains more than 1 uJ, and no energy gain shows in the balls' behaviour (judged by effect, R3); a trace gain over a run (Newton stopped at 1 uJ: +3.3 mJ over a 12-ball 19 s run, 10.7 J of drive work) is accepted for ~30 % fewer Newton rounds.
 
 9. Cost (AGREED 2026-11-01; an exception to DevelopmentRules 5's 30 us, kept by the user 2026-11-07, re-evaluated during the stress tests)
 Goal: 30 us per 1 ms of contact on a 3 m/s sling hit with one ball. A model at up to 100 us isn't killed for it. The complete model counts, every agreed requirement in and the group step included. Higher is fine while testing, as long as the path to 100 is clear. Two and six balls are reported.
@@ -75,7 +76,7 @@ Reference: user 2026-10-30 (GroupStepDesign 11.20: span post notch, shorter span
 Thickness, user 2026-11-01: when this goes in for use, physics and drawing both use the rubber's thickness set in the editor, unless the ini overrides it. Eventually the editor value only.
 
 The drawn band follows the ball: it visibly deflects on a hit and returns.
-Nice to have, may be given up for performance like requirement 2: real ringing after a hit (a drawn effect may stand in) and twist. User 2026-11-01: twist was needed to stop the rubber being pulled too far down the face of the ball, and it affects the ball's spin on the rebound; nice to have, can be sacrificed the same as vertical movement. Giving up vertical movement removes that first need. Twist might also stop balls climbing the rubber and launching (user 2026-11-01): a model without it must show it meets requirement 3 on that case. Ringing: a visual stand-in is acceptable.
+Nice to have, may be given up for performance like requirement 2: real ringing after a hit (a drawn effect may stand in) and twist. User 2026-11-01: twist was needed to stop the rubber being pulled too far down the face of the ball, and it affects the ball's spin on the rebound; nice to have, can be sacrificed the same as vertical movement. Giving up vertical movement removed that first need; with requirement 2 agreed (2026-12-01) it is back, and twist stays. Twist might also stop balls climbing the rubber and launching (user 2026-11-01): a model without it must show it meets requirement 3 on that case. Ringing: a visual stand-in is acceptable.
 Reference: to-do 3.9 (animation broken; can't see rubbers deflect), user 2026-10-31 (band vibration looked cool, real videos show it), 2026-10-30 (rubber visibly twists in the video).
 
 B. BALL PILES
@@ -161,13 +162,13 @@ Lifted from JetBumperDesign.txt (user, 2026-10-26 unless dated). Part sizes: Par
 6. Hit fires first, when the switch closes, with no speed threshold.
 7. Coil drive: on while the switch is closed, a timed pulse (15 ms to start), or an external signal (ROM-based games); supply voltage set per table.
 8. The script can read the skirt's tilt about x and y (to animate a skirt primitive) and the ring's drop.
-Skirt motion (user 2026-11-23, replaces the lip-seat items of 2026-11-22; geometry and statics: runs/2026-11-23-lead19/skirt):
-9. The skirt turns about its top centre. The centre cannot move up (an up-stop) and can be pushed down against the centre spring. The centre body is not a stop.
-10. A push on one side never moves the opposite side down. One ball, the ring's kick included, never drops the centre; two balls on opposite sides drop both sides and the centre.
+Skirt motion (user 2026-11-23; 9, 10, 12, 14 rewritten 2026-12-04 for the massless skirt, JetBumperDesign 2.2R):
+9. The skirt turns about its top centre, which does not move. The centre body is not a stop. (A real centre can be pushed down by two balls: very stiff, unlikely.)
+10. The skirt is massless: its tilt follows the balance of the ball pushes and its resistance (a threshold and a stiffness, ini settings); it never chatters against a ball. A second ball on the opposite side meets a stiff skirt; two balls never press it down.
 11. A change of state happens between steps as an event, never inside a solve.
-12. The centre returning to its up-stop, and the rim on the playfield, take the stop impact law and the rest rule; a settling skirt never chatters without end.
+12. The rim on the playfield is a stiff contact, with no bounce or rest rule; leaving flat and returning to flat are events between steps.
 13. Two balls on one skirt at any directions, and a ball rolling round the skirt, are covered (replaces the stated limit 'two balls never work one bumper').
-14. A skirt at rest on its up-stop adds no unknowns and no step limit to its group; energy enters only through the spring preload, the coil and gravity.
+14. A skirt at rest (flat) adds no unknowns and no step limit; energy reaches the skirt only from the balls.
 
 E. GATES AND SPINNERS
 ---------------------
@@ -321,3 +322,26 @@ J. TOUCH PREDICTION (to-do 1.52; all items AGREED with the user 2026-11-23; draf
 6. Moving surfaces: the prediction uses the surface point's own speed and acceleration.
 7. A settling ball (ever smaller bounces) comes to rest and never turns into an endless chain of touches.
 8. Accuracy: the ball's path after a touch stays within the accuracy bench's limit (750 real hits, under 1 mm at the next contact).
+
+K. LONG STEPS THROUGH CONTACTS (to-do 1.55; all items AGREED with the user 2026-11-30; draft and discussion runs/2026-11-23-long-step/requirements.md, notes.md)
+1. Worst cycle: a ball hitting, pushed by or resting on anything costs at most about 2 group steps per 1 ms cycle, whatever the contact's stiffness or the part's mass.
+2. Many balls: a cycle's cost grows with the balls that touch each other or a part, not with the balls that could reach them; a ball touching nothing is never slowed by a busy group nearby.
+3. Accuracy: after a hit the ball's speed, direction and spin keep it within the accuracy bench's limit (750 real hits, under 1 mm at the next contact); moving-part hits have no reference yet (to-do 8.11).
+   Sensitive events (user 2026-12-02, after paper 15: a 0.01 change in playfield elasticity moved a pinched ball ~1 mm): a long-step result passes if it lies inside the spread
+   of 1 us reference runs over the measured range of the material values, not within 1 mm of a single reference run.
+4. Momentum: what the ball loses or gains in a hit, the part gains or loses; a gate, bat or ring moves after a hit as it does today.
+5. Energy: a hit or a held contact never adds energy; energy enters only through drives.
+6. Events: the script's hit event fires once per hit, in the cycle the hit happens; switches close and open as today.
+7. One law: rebound, contact time and friction come from each material's own contact law at the hit's speed and the mass it meets, not a fixed value; every object that touches a ball takes the same path.
+8. Long contacts: a ball pushed, carried or resting moves with what holds it, smoothly, and leaves when the push stops; the contact's own vibration is not resolved.
+9. Settling: a bouncing ball comes to rest; never an endless chain of ever smaller bounces.
+10. Several contacts at once (a corner, a pinched ball, a hit into a pile, a part on its stop): taken together; no stuck ball, no energy gained, no ball inside another.
+
+L. STATIC SURFACES (to-do 1.64; all items AGREED with the user 2026-12-07; design StaticSurfaceDesign.md)
+1. Built once: a static mesh's contact geometry (its flat regions, their real edges and corners, any exact curved surface) is made at load.
+2. Read by feature: in play a read measures the ball against features, not triangles; its cost does not grow with how finely a flat region is triangulated.
+3. One feature, one contact: a feature has a stable identity from step to step and cycle to cycle; its friction stretch and roll angles belong to it.
+4. Same law and solver: ContactCore and the group step are unchanged; only the geometry they are given changes.
+5. Exact shapes the engine makes: playfield cuts (groove, kicker holes, slots) keep their exact curved surfaces.
+6. Same physics: flat faces, convex edges and corners give today's law (paper check); the groove gets its true one-point contact.
+7. Nothing per step that can be read: a ball's feature list is kept until it moves past its margin.

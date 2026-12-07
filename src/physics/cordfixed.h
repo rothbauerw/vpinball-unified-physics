@@ -92,7 +92,6 @@ struct Touch
    bool on = false;     // touching at the state now
    V3 nh;               // the side the ball came from (+- yh)
    bool top = false;    // it came down onto the cord: the cord under it holds it up (the sphere's own circle); otherwise it came from the side, and the tension never lifts it
-   double d0 = 0.0;     // the depth it counts from: nothing stored without the work (the Item's zero)
    double xiT = 0.0, xiB = 0.0, kT = 0.0, kB = 0.0;   // the grip: along the cord, and round it (the twist's spring)
 };
 
@@ -189,42 +188,40 @@ public:
       farS.assign(ns, 0);
       L0S.assign(ns, 0.0);
    }
-   // With the ball off the cord (or joining): which way it comes, and where it counts from so that nothing is stored. V is zero before and after: the label can't alter it
-   // Returns how far the ball's sphere is inside the cord there (0: clear): a ball first seen that deep took it as its zero (found inside, rule 8)
-   double Label(const Span &sp, Touch &u, const Ball &b) const
+   // With the ball off the cord (or joining): which way it comes. V is zero before and after: the label can't alter it
+   // Returns how far the ball's sphere is inside the cord there (0: clear): a ball first seen that deep is found inside (rule 8; no zero: reads piece 5). j: sp's index in span.
+   // band_path: 0 here; the depth needs the other balls on the cord (InsideNow, read by FirstSight)
+   double Label(const int j, const Span &sp, Touch &u, const Ball &b) const
    {
+      (void)j;
       const V3 w0 = b.c - sp.A;
       phiQ = phi;
       const double aL = std::min(std::max(w0.Dot(sp.t), 0.0), sp.len);
       const double y = w0.Dot(sp.yh) - BaseY(sp, aL).y, dz = w0.Dot(sp.up), Rc = b.R + rc;
       u.nh = sp.yh * (y >= 0.0 ? 1.0 : -1.0);
-      if (bandPath)   // (Part D4: no top label; the zero is the dent of the straight line, D3 decision 4)
+      if (bandPath)   // (Part D4: no top label)
       {
          u.top = false;
          u.on = false;
-         u.d0 = 0.0;
-         Dent d;
-         DentFill(sp, u, b.c, b.R, phi, d);
-         u.d0 = std::max(d.D, 0.0);
-         return u.d0;
+         return 0.0;
       }
       u.top = dz > 0.0 && -b.v.Dot(sp.up) > std::fabs(b.v.Dot(sp.yh));
       u.on = false;
-      u.d0 = 0.0;
       Out o;
       Length(sp, u, b.c, b.R, false, o);
       // from the side above the plane the circle in the plane is smaller than Rc: it touches where the sphere does
       const double dPhys = !u.top && dz > 0.0 ? Rc - std::sqrt(std::max(Rc * Rc - dz * dz, 0.0)) : 0.0;
-      u.d0 = std::max({ dPhys, o.D, 0.0 });
       return std::max(o.D - dPhys, 0.0);
    }
-   // a ball seen for the first time (it joins, or it was off the cord and is now deeper than its zero): already inside, its stretch from there is its zero (Label); noted for the
-   // found-inside warning (rule 8): ball index, depth (m). The contact system reads and clears it (contactsystem.cpp CordIsland)
+   // a ball seen for the first time (it joins, or it was off the cord): already inside is noted for the found-inside warning (rule 8): ball index, depth (m). The contact
+   // system reads and clears it (contactsystem.cpp CordIsland)
    std::vector<std::pair<int, double>> found;
-   void FirstSight(const Span &sp, Touch &u, const Ball &b, const int i)
+   // b: the cord's nb balls (band_path reads the ones on the cord; every touch must be in place before the first call of a pass, nowUsed cleared at the pass's start)
+   void FirstSight(const int j, Touch &u, const Ball *b, const int i)
    {
-      const double was = u.d0, in = Label(sp, u, b);
-      if (in > 1e-6 && u.d0 > was + 1e-6)
+      const double lab = Label(j, span[j], u, b[i]);
+      const double in = bandPath ? InsideNow(j, b, i) : lab;
+      if (in > 1e-6)
          found.emplace_back(i, in);
    }
    // a ball that joins: its side, and if it is found on the cord, nothing stored
@@ -232,11 +229,11 @@ public:
    {
       for (int i = 0; i < nb; i++)
          for (int j = 0; j < ns; j++)
-         {
-            Touch &u = tch[(size_t)i * ns + j];
-            u = Touch();
-            FirstSight(span[j], u, b[i], i);
-         }
+            tch[(size_t)i * ns + j] = Touch();
+      std::fill(nowUsed.begin(), nowUsed.end(), (char)0);
+      for (int i = 0; i < nb; i++)
+         for (int j = 0; j < ns; j++)
+            FirstSight(j, tch[(size_t)i * ns + j], b, i);
    }
 
    // GroupStep::Part
@@ -876,7 +873,6 @@ public:
          kp.xi = it.xi;
          kp.ra = it.ra;
          kp.lasting = it.lasting;
-         kp.zero = it.dZero;
       }
       for (int i = 0; i < nb; i++)
       {
@@ -943,7 +939,7 @@ public:
                Touch &u = tch[(size_t)i * ns + j];
                u.on = ok && P.in[i];
                if (!u.on)
-                  Label(sp, u, g.ball[i]);
+                  Label(j, sp, u, g.ball[i]);
             }
          }
          return;
@@ -969,7 +965,7 @@ public:
             if (o.pastLine)
                nFar++;
             if (!u.on)
-               Label(span[j], u, g.ball[i]);
+               Label(j, span[j], u, g.ball[i]);
          }
    }
    void AfterRestore() override { phiQ = phi; }
@@ -1016,17 +1012,16 @@ public:
          lastC[i] = b[i].c;
          lastR[i] = b[i].R;
          const int o = oldOfNew[i];
-         for (int j = 0; j < ns; j++)
-         {
-            Touch &u = tch[(size_t)i * ns + j];
-            if (o >= 0 && o < ob)
-               u = oldT[(size_t)o * ns + j];
-            else
-               FirstSight(span[j], u, b[i], i);
-         }
+         for (int j = 0; j < ns && o >= 0 && o < ob; j++)
+            tch[(size_t)i * ns + j] = oldT[(size_t)o * ns + j];
          for (int s = 0; s < nShapes && o >= 0 && o < ob; s++)
             keep[(size_t)i * nShapes + s] = oldK[(size_t)o * nShapes + s];
       }
+      std::fill(nowUsed.begin(), nowUsed.end(), (char)0);
+      for (int i = 0; i < n; i++)   // the new balls, with every touch in place
+         if (!(oldOfNew[i] >= 0 && oldOfNew[i] < ob))
+            for (int j = 0; j < ns; j++)
+               FirstSight(j, tch[(size_t)i * ns + j], b, i);
    }
    // the start of a cycle with its balls: what was worked out for the last cycle's end isn't kept; a ball off the cord may have moved since, its side and zero are read again (V doesn't read them)
    void BeginGroupCycle(const Ball *b)
@@ -1039,13 +1034,15 @@ public:
       {
          lastC[i] = b[i].c;
          lastR[i] = b[i].R;
+      }
+      std::fill(nowUsed.begin(), nowUsed.end(), (char)0);
+      for (int i = 0; i < nb; i++)
          for (int j = 0; j < ns; j++)
          {
             Touch &u = tch[(size_t)i * ns + j];
             if (!u.on)
-               FirstSight(span[j], u, b[i], i);
+               FirstSight(j, u, b, i);
          }
-      }
    }
    class PostShape : public GroupStep::Shape
    {
@@ -1117,7 +1114,7 @@ public:
          g.AddShape(&tube);
       }
    }
-   // After its Configure: what each ball kept on each. One not touching that is found inside has stored nothing (the shared law's rule, SetShapeItem): added to found (rule 8)
+   // After its Configure: what each ball kept on each
    void RestorePostItems(GroupStep::Group &g)
    {
       for (int k = 0; k < g.ni; k++)
@@ -1126,10 +1123,8 @@ public:
          if (it.b >= 0 || it.s < postFirst || it.s >= postFirst + nShapes)
             continue;
          const Keep &kp = keep[(size_t)it.a * nShapes + (it.s - postFirst)];
-         g.SetShapeItem(k, kp.touching, kp.zero, kp.xi, kp.ra);
+         g.SetShapeItem(k, kp.xi, kp.ra);
          g.item[k].lasting = g.item[k].touching && kp.touching && kp.lasting;   // (lasting_rule: kept with the stretch)
-         if (!kp.touching && kp.zero <= 0.0 && g.item[k].dZero > 0.0)
-            found.emplace_back(it.a, g.item[k].dZero);
       }
    }
    bool OnCord(const int i) const
@@ -1182,7 +1177,7 @@ public:
          GroupStep::Hit hp;
          postShape.empty() ? (void)0 : postShape[k].Probe(lastC[i], lastR[i], hp);
          if (!postShape.empty())
-            gap = std::min(gap, keep[(size_t)i * nShapes + k].touching ? 0.0 : -(hp.delta - keep[(size_t)i * nShapes + k].zero));
+            gap = std::min(gap, keep[(size_t)i * nShapes + k].touching ? 0.0 : -hp.delta);
       }
       return gap;
    }
@@ -1519,7 +1514,7 @@ public:
    }
    std::vector<RubberContact::PathRevolve> postCover;   // the path test: the posts' chords, by circle (PostShape::PathReach)
    int postFirst = 0, nShapes = 0;
-   struct Keep { bool touching = false; double zero = 0.0; V3 xi; RubberContact::RollAngle ra; bool lasting = false; };
+   struct Keep { bool touching = false; V3 xi; RubberContact::RollAngle ra; bool lasting = false; };
    std::vector<Keep> keep;
    std::vector<PostShape> postShape;
    std::vector<V3> lastC;
@@ -1760,7 +1755,7 @@ public:
          o.pastLine = u.on && ys < 0.0 && over == 0.0;
       }
       o.D = Rr - cen;
-      o.Deff = o.D - u.d0;
+      o.Deff = o.D;
       o.gap = -o.Deff;
       // the cord's place from the ball's centre
       // behind an end the cord lies toward the end point, the way the distance is taken
@@ -1777,7 +1772,7 @@ public:
          o.Gfree = 0.0;
          return;
       }
-      const double dt = cen + u.d0, b = sp.len - a, gradA = (aRaw > 0.0 && aRaw < sp.len) ? 1.0 : 0.0;
+      const double dt = cen, b = sp.len - a, gradA = (aRaw > 0.0 && aRaw < sp.len) ? 1.0 : 0.0;
       o.Rr = Rr;
       o.dt = dt;
       o.gradA = gradA;
@@ -2307,6 +2302,9 @@ public:
       double arc[bandpd::MAXSEQ][6];   // cx, cy, r, side, heading in, turn of each arc read
    };
    mutable std::vector<DistGeo> dg;
+   // the found-inside check's cord as it is (InsideNow): per span, its straight runs (nowG: run, nr; ok) and whether they were made in this pass (nowUsed, cleared at each pass's start)
+   mutable std::vector<DistGeo> nowG;
+   mutable std::vector<char> nowUsed;
    // The ball-free span (D7 REVISED; brief runs/2026-12-06-band-eval): a kept path with no ball circle on it, and every ball clear of its pieces by keptPath's own ball tests, is
    // the ball-free kept path: L and its phi slopes made once per (kept path, R + rc, phi on the plate span) and reused bitwise, the balls' slopes zero. Exact (bandpath.h Free):
    // a pure cache, not in the snapshot
@@ -2370,6 +2368,8 @@ public:
       kp.assign((size_t)ns, bandpd::Kept());
       memo.assign((size_t)ns, SpanMemo());
       dg.assign((size_t)ns, DistGeo());
+      nowG.assign((size_t)ns, DistGeo());
+      nowUsed.assign((size_t)ns, 0);
       fr.assign((size_t)ns, FreeE());
       nb0.assign((size_t)ns, NoBallE());
       pathSolFull = 0;
@@ -2670,6 +2670,106 @@ public:
       dist = std::sqrt(d * d + dz * dz);
       return true;
    }
+   // band_path, the found-inside depth (rule 8; TODO 3.10): ball i (off the cord) against the cord as it is: span j's path through the balls on it now (u.on) at their places now,
+   // R + rc less the centre's 3-D distance from its STRAIGHT RUNS (height off the band's plane as PathDist takes it). The post arcs are left to the post's own contact (a ball
+   // pressing the band on a post is a rubber on a post, ModelStandards 2d). No ball on the span: its no-ball path (PathDist's runs). The path: the span's kept path where it passes
+   // keptPath's tests with the balls off the cord left out (then it is the path PathAt holds), else the full search; read only, the kept path is not changed. Made once per span
+   // per pass (nowUsed), only for a ball within the cord's reach: within R + rc + kFarM of every element the path can wrap (the straight line A B, its posts, stop posts and bend, the balls
+   // on it); the runs lie in their hull. No path: 0 (counted as a fail)
+   double InsideNow(const int j, const Ball *b, const int i) const
+   {
+      if (j >= (int)spP.size() || j >= (int)nowG.size())
+         return 0.0;
+      const Span &sp = span[j];
+      const SpanPath &P = spP[j];
+      const auto off = [&](const V3 &c) {   // in-plane distance from the straight line A B
+         const V3 w0 = c - sp.A;
+         const double aRaw = w0.Dot(sp.t), a = std::min(std::max(aRaw, 0.0), sp.len), over = aRaw - a, y = w0.Dot(sp.yh);
+         return std::sqrt(y * y + over * over);
+      };
+      const double Rc = b[i].R + rc;
+      double most = std::max(sp.bendMost, 2.0 * std::max(P.s.post[0][2], P.s.post[1][2]));
+      for (int k = 0; k < P.s.nsol; k++)   // the stop posts in the span's range
+      {
+         const double over = P.s.sol[k][0] - std::min(std::max(P.s.sol[k][0], 0.0), sp.len);
+         most = std::max(most, std::hypot(over, P.s.sol[k][1]) + P.s.sol[k][2]);
+      }
+      int non = 0;
+      for (int k = 0; k < nb; k++)
+         if (tch[(size_t)k * ns + j].on)
+         {
+            non++;
+            most = std::max(most, off(b[k].c) + b[k].R + rc);
+         }
+      if (!P.s.plate && off(b[i].c) > Rc + kFarM + most)   // (the plate's span: no gate, its corners move)
+         return 0.0;
+      DistGeo &q = nowG[j];
+      if (!nowUsed[j])
+      {
+         nowUsed[j] = 1;
+         q.nr = 0;
+         if (non == 0)   // the no-ball path, as today (PathDist counts its own fail)
+         {
+            double pd = 0.0;
+            q.ok = PathDist(j, b[i].c, b[i].R, phi, pd);
+            if (q.ok)
+            {
+               const DistGeo &z = dg[j];
+               q.nr = z.nr;
+               for (int k = 0; k < z.nr; k++)
+                  for (int c = 0; c < 4; c++)
+                     q.run[k][c] = z.run[k][c];
+            }
+         }
+         else
+         {
+            q.ok = nb <= bandpd::MAXBALL;
+            if (q.ok)
+            {
+               bandpd::Span s = P.s;
+               s.Rc = b[0].R + rc;   // as PathAt
+               bandpd::Ball bb[bandpd::MAXBALL];
+               for (int k = 0; k < nb; k++)   // as PathAt
+               {
+                  const V3 w0 = b[k].c - sp.A;
+                  bb[k].x = w0.Dot(sp.t);
+                  bb[k].y = P.sj * w0.Dot(sp.yh);
+                  bb[k].z = w0.Dot(sp.up);
+                  bb[k].side = (tch[(size_t)k * ns + j].nh.Dot(sp.yh) >= 0.0 ? 1 : -1) * (P.sj > 0.0 ? 1 : -1);
+               }
+               bandpd::Path &p = ws[j];
+               p.setup(s, bb, nb, phi);
+               for (int k = 0; k < nb; k++)   // the balls off the cord are not in its path
+                  if (!tch[(size_t)k * ns + j].on)
+                     p.has[k] = false;
+               int settled = 0;
+               q.ok = bandpd::keptPath(p, kp[j]) || p.search(settled) == 0;
+               for (int k = 0; q.ok && k + 1 < p.seqn; k++)
+                  if (!p.run[k].zero)
+                  {
+                     double *const rq = q.run[q.nr++];
+                     rq[0] = p.run[k].p1[0];
+                     rq[1] = p.run[k].p1[1];
+                     rq[2] = p.run[k].p2[0];
+                     rq[3] = p.run[k].p2[1];
+                  }
+            }
+            if (!q.ok)
+               pathFail++;
+         }
+      }
+      if (!q.ok)
+         return 0.0;
+      const V3 w0 = b[i].c - sp.A;
+      const double px = w0.Dot(sp.t), py = P.sj * w0.Dot(sp.yh), dz = w0.Dot(sp.up);
+      double d = 1e30;
+      for (int k = 0; k < q.nr; k++)
+      {
+         const double p1[2] = { q.run[k][0], q.run[k][1] }, p2[2] = { q.run[k][2], q.run[k][3] };
+         d = std::min(d, bandpd::Path::segdist(px, py, p1, p2));
+      }
+      return std::max(Rc - std::sqrt(d * d + dz * dz), 0.0);
+   }
    // BaseY with its second slopes: y, d/da, d2/da2, d/dphi, d2/da dphi, d2/dphi2 (the same formulas, the plate at angle ph)
    struct Base2 { double y = 0.0, ya = 0.0, yaa = 0.0, yp = 0.0, yap = 0.0, ypp = 0.0; };
    static void SoftMin2(const double a, const double len, const double x0, const double x1, const double w, double &s2, double &d1, double &d2)
@@ -2773,7 +2873,7 @@ public:
          }
          d.D = d.Rs - yy;
       }
-      d.Deff = d.D - u.d0;
+      d.Deff = d.D;
    }
    // what the rest of the part reads of a ball on a span (Out), from the path and the dent
    void FillOut(Out &o, const Dent &d, const POut &P, const int i, const double R, const Span &sp) const

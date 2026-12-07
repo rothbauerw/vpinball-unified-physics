@@ -256,10 +256,11 @@ namespace DropSimple
       void SetGravity(const V3 &) override {}   // (no mass: gravity does not load it)
       V3 Origin() const override { return gp.origin; }
       double Reach() const override { return gp.meshR + gp.zDown; }
+      bool ProbeOff() const override { return !collidable || !gp.Solid(); }   // (reads piece 4: Probe's 'no surface' rule, read by Probe and ReachLinks)
       RubberContact::TubeProbe Probe(const V3 &c) const override
       {
          RubberContact::TubeProbe pr;
-         if (!collidable || !gp.Solid())
+         if (ProbeOff())   // (the one rule, ReachLinks reads it too)
          {
             pr.dist = INFINITY;
             pr.delta = -INFINITY;
@@ -350,7 +351,6 @@ namespace DropSimple
          return true;
       }
       void GroupLinkWindows(int, const V3 &c0r, const V3 &c1r, const double R, std::vector<RubberContact::LinkWindow> &out) const override { gp.mesh.LinkWindows(c0r, c1r, R, out); }
-      bool GroupPatchZero(int) const override { return gp.mesh.PatchZeroOn(); }   // (the per-patch zero: keyed by face id, P3b piece 4)
       void CycleBegin() override { idle = false; }
       // Hit: a touch begins on the front (the touch's normal, toward the ball, against the back: drop-axis's test) while it is solid; the event carries the ball's own id.
       // The threshold and the drop are the adapter's, after the step

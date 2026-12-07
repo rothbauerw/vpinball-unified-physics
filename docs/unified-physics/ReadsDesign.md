@@ -25,7 +25,16 @@ Sections: 1 zero point out, push-out in; 2 cycle start; 3 between steps; 4 cycle
 - Side (user 2026-12-07): the shortest move, always (a ball centred past a thin wall's middle goes out the far side; on a low wall it may lift onto the
   top: runs/2026-12-07-pushout-gaps g2). A ball cannot get into a surface on its own: only a placement puts it there (script, new ball, animation). Found
   inside with no placement = an engine fault (the energy reach and touch prediction must catch every contact): the net alerts; no rule for it.
-- Bands: rule 10b stays. Whether CordFixed's d0 is a stored zero or the cord's geometry is to be checked before the brief.
+- BUILT as reads piece 5 (2026-12-07, runs/2026-12-07-reads-p5, build 6 = reads_p5c.patch): every stored zero deleted; the push-out (PushOut, Hildreth's
+  dual coordinate ascent on C7's linearised QP; ends when the violation is under 1e-9 m and the last move under 1e-10 m; 200 reads) runs once per cycle
+  after the gather. Every contact within the reach (2 R) is a constraint, slack ones too (C7): a pressed one by its patch read, a clear static one by a
+  nearest-point read (ContactSurface::ProbeNearest at R + reach). Not ProbePatches there: its depth is the Hertz energy sum of every pressed peak, not a
+  distance (build 5: 5.8 mm false overlaps, balls lifted or frozen). LIMIT: a moving part is a constraint only when pressed (its probe sums peaks too).
+  Bands are not in the push-out (rule 10b); their found-inside check reads the taut path (PathDist). hit_law_end / local_hit off with a WARN (to-do 1.63).
+  Measured: C1 / Gorgar MB identical up to the first push-out (the driver respawn, 4412 / 4414 ms), every push-out a ball pair, kinetic energy unchanged,
+  none frozen; snapshot 0 of 15001; overlap drive: a ball 1.7 mm out of a ring, pairs split equally, three coincident balls to touching; stress: the
+  start push-outs equal the old start seats. Not measured: reads removed per cycle, timing. Open: a ball found inside a band (to-do 3.10).
+- Bands: rule 10b stays. CordFixed's d0 was a stored zero: deleted with the rest (piece 5).
 
 ## 2. Cycle start: no read when nothing changed (AGREED by the user 2026-12-06)
 - Each contact row keeps its last accepted read of the previous cycle (with its step pieces). The rebuilt group (until groups are kept) and the energy
@@ -36,6 +45,11 @@ Sections: 1 zero point out, push-out in; 2 cycle start; 3 between steps; 4 cycle
   inside that group). A row outside the group (the part may have moved alone, PartAdvance contactparthost.cpp:53-56) has no kept read: section 6's gap
   bound decides whether it is read at all. Script or animation moves are section 1's non-physical events.
 - Proof: a kept read equals a fresh read on the same faces (byte-identical ball paths).
+BUILT as reads piece 4 with section 6's grouping part read (2026-12-07, runs/2026-12-07-reads-p4): a read keeps its raw reff / kb / ktb and the shape's
+held values are applied at use by one function (SurfaceShape::Held), so a kept read equals a fresh one (the held radius is set per cycle from touching:
+the first cause found); face check by a per-ball count of query runs; a parked part row's gap lowered each cycle by the ball's move and the part's move
+bound stored at that cycle's start (check mode: 0 skip misses); ProbeOff is each part probe's own first test. Byte-identical on C1, Gorgar MB, stress v2;
+snapshot 0 of 15001. C1 per cycle: step start 14.3 -> 4.9 reads; cycle-start group setup 2.2 read / 9.4 kept; energy check 0.9 read / 9.2 kept.
 
 ## 3. Between steps: the accepted round's result is written, not read again (AGREED by the user 2026-12-06)
 - The solver's last round reads every in-reach contact at the accepted position (that is how it converged). Accept WRITES that result to each contact
@@ -76,6 +90,31 @@ section 1.
   default), the multi-piece grip (pmEs) and moving parts, clamps the depth at 0.999 hL, and has the old loop's layer term; its endStored feeds the next
   cycle's energy bound, which therefore misses those terms (ModelStandards trap: a bound built term by term).
 - Ball paths may change (the bound sizes the search and grouping): judged on the 750-hit bench and the stress table, not by byte identity.
+- PLAN (lead 23, 2026-12-07, for review; facts: runs/2026-12-07-reads-s5/facts.md at 4b7480ce1; the band-island pair law fixed first, 4e40872b0):
+  Today the check runs outside the group: EnergyCheckStart before the islands (kept value or ContactHolds), EnergyCheckEnd after each island, every
+  row read fresh (CS:2485), pairs by PairHolds from the centres. ContactHolds lacks rolling + twist, the multi-piece and level grip (pmEs, pmLev),
+  clamps at 0.999 hL, counts overlapped rows that are not touching; its old-loop branch (groupLoop false: a new ball's first start, a ball only ever
+  in band islands) has a layer term of its own and a shear always 0 (st is never written).
+  Piece 1, one formula: the check's start and end per ball are taken inside CordIsland from the group: start from each item's start read (the kept
+  read or a fresh probe, StartRead, piece 4), end from each item's written result (ItemHeldJ), touching items only, as Group::Energy counts them.
+  The end writes what the bound and the push-out read today: each row's endHeld / endDepth, the ball's endStored (its static rows only: part items stay
+  in the part's squashJ, band posts and plate in heldJ, so nothing counts twice), each pair's endHeld / endDepth (half to each ball as today); the
+  bound reads ps->endHeld instead of PairHolds. Rows not made items (no faces, part out) hold 0; a ball not stepped (asleep, held) keeps its values.
+  Deleted: ContactHolds, PairHolds, the check's own reads (about 26 per C1 cycle). Paths may change (the bound gains the missing terms).
+  Piece 2, the old loop's hand-in: groupLoop, RingHandIn (it resets a band ball's kept stretch at its first ring island, CS:2718-2729) and the row's
+  RubberState st (written only by Reset) deleted. Paths may change for band balls entering a ring island.
+  Each piece: stress, Gorgar C1 and MB against the piece before (first difference and its cause), fault counts, snapshot 0, reads per cycle by kind;
+  piece 1 also the 750-hit bench (cmp_replay). (How short the old bound was is not measured: no decision depends on it.)
+  Not covered (rule 7): magnets enter the bound as a force (each ball's magReach in its acceleration, CS:939, 1564), not as field energy: adding the
+  group's FieldEnergy / FormEnergy too would count the pull twice; the pull taken at the ball's place is to-do 1.41; a ball asleep for long keeps its last end values (an upper bound, its
+  stretch unchanged); an energy step's contacts read fresh by ItemHeldJ (as today).
+- BUILT as section 5 piece 1 (2026-12-07, runs/2026-12-07-reads-s5): the check inside CordIsland (ItemStartJ / ItemHeldJ, one ItemJ), ContactHolds,
+  PairHolds, EnergyCheckStart / End deleted; the bound reads ps.endHeld. Ball paths byte-identical on stress, C1, Gorgar MB and the 750-hit bench;
+  snapshot 0 of 15001; C1 start-check probes 1.58 -> 0.22 per cycle, end books from written results (ContactHolds' every-row end probes gone).
+  A moving part with no group part now counts as a fixed shape in endStored (it is in no part's squashJ).
+- BUILT as section 5 piece 2 (2026-12-07): groupLoop, RingHandIn and the row's RubberState st deleted. Stress, C1, Gorgar MB, stress bench
+  byte-identical; snapshot 0. Gorgar bench: two balls starting beside a band keep their carried grip (first sample ~2 um apart, 3-7 mm at the end);
+  15 others differ in spin last digits only (RingHandIn wrote defaults for them: /fp:fast codegen, trap 112, INFERRED). Section 5 done.
 
 ## 6. Small repeats (AGREED by the user 2026-12-06)
 - Once per cycle, reused: a part's distance bound (CullDist at posStart, CS:964 and TablePart1 812/829), ball-pair gaps (CS:1415, 1553, 2204), the energy

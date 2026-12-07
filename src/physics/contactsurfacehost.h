@@ -106,12 +106,7 @@ struct RubberSurface
    int offNx = 0, offNy = 0;
    // shared_finder (to-do 1.34, piece P1; runs/2026-11-11-finder/design.md sections 1-2): the finder's index over these faces, built once before the first cycle (ContactSurfaceHost::FinderBuild).
    // Each face's tight box is SurfaceTri lo / hi (the triangle's corners; rounding zero for a mesh). In P1 only check mode (VPX_FINDER_CHECK=1) reads the index.
-   struct FinderNode
-   {
-      RubberContact::V3 lo, hi;     // the box over its items' boxes, m
-      int left = -1, right = -1;    // children (inner node); left < 0 = a leaf
-      int first = 0, count = 0;     // a leaf's items: order[first .. first + count)
-   };
+   using FinderNode = RubberContact::FinderNode;   // (rubbercontact.h: the box tree, shared with coresurfaces.h)
    std::vector<FinderNode> fnodes;  // the box tree over the faces (median split on the longest side, 4 faces per leaf, ties by face index); fnodes[0] is the root
    std::vector<int> forder;         // face indices in the tree's leaf order
    std::vector<int> piece;          // per face: its mesh piece (faces joined through shared edges, nb), numbered by each piece's first face in load order
@@ -138,7 +133,6 @@ struct BallContact
    double reachS = -1.0;                 // one entry per ball: the ball's energy reach (m) its query used, and the table time it was set (the stock net's log: why a surface was not kept); -1 = never set
    uint32_t reachMs = 0;
    double endStored = -1.0;              // the energy check: what its contacts held at the end of the last cycle, J (< 0 = no cycle yet)
-   bool groupLoop = false;               // ring_model: the last cycle went through the group step, so the touches' state is in SurfaceContact::gs (GroupStepDesign 14.4)
    std::vector<const void *> lastHosts;  // one entry per ball counters: the items' hosts before this cycle's gather (diagnostics only)
    // contact table (KeepDesign 2.8a): items are fixed slots (r == nullptr: free). slotUse[i]: slot i's reuse counter (+1 each time it is freed). A new row takes the lowest free slot,
    // else appends; rows are never moved or sorted. slotOf: per host (ContactHost::m_tableIdx) its slot, -1 none; rebuilt from the rows when the hosts are numbered again
@@ -189,8 +183,8 @@ struct BallPairState
    RubberContact::RubberState st;
    bool inContact = false;
    bool used = false;
-   double zero = 0.0;                    // the depth the squash counts from: a pair found inside with no work done has stored nothing (only ever down, as a surface's gs.zero)
-   double endDepth = -1.0, endHeld = 0.0;   // at the last cycle's end: how far inside (zero not taken off), and what the pair held
+   double endDepth = -1.0, endHeld = 0.0;   // at the last cycle's end: how far inside, and what the pair held
+   KeptRead kr;                          // reads piece 4: the pair item's last written read of the cycle, for the next cycle's start
 };
 extern std::vector<BallPairState> g_ballPairs;
 class Primitive;
@@ -230,6 +224,7 @@ public:
    double QueryRoom(const SurfaceContact &it, const RubberContact::V3 &c) const override;   // compact_contact: a static mesh's room in the ball's face query (-1 none)
    bool OnePlane(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, double reach, const RubberContact::V3 &n) const override;   // local_hit build 2: the faces in reach one plane
    RubberContact::TubeProbe Probe(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;   // the nearest point of one surface contact (tube or faces)
+   RubberContact::TubeProbe ProbeNearest(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;   // the same over the whole query list (push-out)
    double LayerM() const override;
    // shared_finder (to-do 1.34, piece P1): builds the index over every static mesh host once. atLoad: the call at the end of the table's load (PhysicsEngine), which drops
    // any index left from a previous table first; the call at each cycle's gather is a no-op once built (it builds only if the load call did not run)
@@ -368,9 +363,11 @@ private:
    // the inside check itself (q: a FinderBallQ), one rule for FinderInside and FinderInsideBall: every point they check is a solver trial (a probe, a path test, an attempt's end), not a
    // ball state: outside the query it is re-queried and, for an energy query, counted (trial re-queries); a fault is only an accepted position outside the bound (FinderAccepted)
    static void FinderInsideQ(void *q, const RubberContact::V3 &c, const RubberContact::V3 &move);
+   static bool FinderSame(const HitBall *ball);   // reads piece 4: the ball's query this cycle found the same objects and faces as its last one (no re-query since)
    static void FinderRun(void *q, double r, bool cand = false);   // cand (contact table): walk only the ball's candidate mesh objects of this cycle's TableQuery, not the tree   // the query itself (q: a FinderBallQ), radius r around its centre
    std::shared_ptr<RubberSurface> m_surface;   // a wall / primitive host: its faces (m_pts is then empty)
    int m_linkOver = 0;                         // edges on more than two faces, counted when the faces' shared edges are built at load (Link)
+   int m_coreObj = -1;                         // static features piece 2: this mesh's object in CoreSurf::TheWorld().objs, set at FinderBuild (the compare mode's read; -1 none)
    mutable bool m_linkNoticed = false;        // that count reported (log and screen) at the first ball near the surface, once
    HitObject *m_eventCarrier = nullptr;        // see SetEventCarrier
    std::vector<Vertex3Ds> m_pts; // closed loop, last = first

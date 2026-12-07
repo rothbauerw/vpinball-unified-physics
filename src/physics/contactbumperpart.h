@@ -341,11 +341,12 @@ namespace JetBumper
       }
 
       // the nearest surface as the engine's probe: dist = the ball centre's distance from the surface, rho 0 (the surface is a sheet, its thickness is in the profile)
+      bool ProbeOff() const override { return !collidable; }   // (reads piece 4: Probe's 'no surface' rule, read by Probe and ReachLinks)
       RubberContact::TubeProbe Probe(const V3 &c) const override
       {
          RubberContact::TubeProbe pr;
          const V3 rel = c - origin;
-         if (!collidable)
+         if (ProbeOff())   // (the one rule, ReachLinks reads it too)
          {
             pr.dist = INFINITY;
             pr.delta = -INFINITY;

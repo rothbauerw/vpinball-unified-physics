@@ -32,10 +32,10 @@ namespace CoreSurf
    using RubberContact::V3;
    using RubberContact::SurfaceTri;
 
-   // [Contact] core_surfaces (default 0 = off: nothing is built and nothing noted, today's results unchanged; a load-time setting, read at StartPlay in
-   // contactsettings.cpp): 1 = at load every static object's held surfaces are built and counted in the log; 2 = also the geometry check (diagnostics only):
-   // sample points over each object, today's face distance against the held surface's closed-form distance
-   inline int g_on = 0;
+   // [Contact] core_surfaces (a load-time setting, read at StartPlay in contactsettings.cpp): 0 = off, nothing is built and nothing noted; 1 (default) = at load every
+   // static object's held surfaces and every mesh's features (regions, edges, corners, their box tree) are built and counted in the log (nothing in the engine reads them);
+   // 2 = also the geometry and feature checks (diagnostics only): sample points over each object, today's face distance against the held surface's and the features'
+   inline int g_on = 1;
    inline bool g_built = false;   // the load's build ran (profiles noted after it are ignored)
 
    // the float32 storage band of a fit through several stored vertices of largest coordinate size M (m): each vertex off by sqrt(3) 2^-24 M (FlatHeight's dv,
@@ -205,6 +205,65 @@ namespace CoreSurf
       std::vector<double> turnDeg;            // per inner vertex: the turn of the ball-side surface (sweep taper included), + toward the ball
       int side = 0, concave = 0, degenerate = 0;
    };
+   // ---- static features piece 1 (StaticSurfaceDesign 7.3 piece 1; runs/2026-12-07-surface-p1/brief.md): per mesh object, from every face with area as today holds it (also
+   // the faces a hole's exact wall replaces: exact shapes are piece 5), its flat regions, their outline edges and corners, and a box tree over them. Nothing outside this file
+   // reads them. Feature ids per object: regions 0 .. R-1, then edges R .. R+E-1, then corners; all from the load order of faces ----
+   // a flat region: a Flat as built (plane through all its vertices, regrown within FitBand; flat its id) or, for the faces a hole's wall replaces, one grown the same way
+   // (flat -1). Its outline: closed loops of welded vertex ids (holes allowed), so a point's projection is inside by an even-odd test over the loops' edges in (e1, e2)
+   struct Region
+   {
+      V3 n, e1, e2;                            // the plane n.x = d as stored (n on its seed face's side), and its 2-D frame (Basis)
+      double d = 0.0;
+      int flat = -1;
+      std::vector<int> faces;
+      std::vector<std::vector<int>> loops;
+      int outlineEdges = 0;                    // its outline's mesh edges (before the collinear merge)
+      V3 lo, hi;                               // its faces' box
+   };
+   // an edge feature: one or more outline edges on one straight line between the same regions (ra, rb; rb -1 open: one region), merged where a vertex lies within FitBand of
+   // the line through its neighbours (gaps.md 4a). Its segment v0 - v1 (welded ids), both regions' normals as stored (no convex / concave label: the read decides from the ball's side)
+   struct EdgeFeat
+   {
+      int v0 = -1, v1 = -1, ra = -1, rb = -1;
+      V3 na, nb;
+      int parts = 1;          // outline edges merged into it
+      bool from3 = false;     // from an edge on 3+ faces (LinkFaces' pairing)
+   };
+   // static features piece 2 (compare mode only, VPX_FEATURE_COMPARE=1; built at load by BuildFeatLinks when it is on, else empty): each corner's edges, each outline mesh edge's
+   // edge feature (for today's piece ids), each welded vertex's corner or (inside a merged edge) its edge feature, and the object's float band
+   struct FeatLinks
+   {
+      bool built = false;
+      std::vector<int> vCorner, vEdge;          // per welded vertex: its corner's feature id / the edge feature it lies inside (-1 none)
+      std::vector<int> cOff, cEdge;             // corner k (0-based among corners): its edge features cEdge[cOff[k] .. cOff[k + 1])
+      std::unordered_map<uint64_t, int> edgeOf; // outline mesh edge (EKey of welded ids) -> its edge feature id
+      double band = 0.0;                        // the float band at the object's size (CheckFeatures' band)
+      std::vector<V3> tA, tB;                   // piece 2b, per edge feature: the unit vector in region ra's (rb's) plane, normal to the edge, pointing into that region (zero: not
+                                                // oriented, no face of the region on the edge found)
+      std::vector<double> fBand;                // piece 2b, per feature: the float band FitBand at its region's size (an edge: the larger of its regions'; a corner: of its edges')
+      int unoriented = 0;                       // edge feature sides left without t (counted at build; the read then treats that side as passed)
+   };
+   struct Features
+   {
+      FeatLinks links;
+      std::vector<Region> regions;
+      std::vector<EdgeFeat> edges;
+      std::vector<int> corners;                // welded vertex ids: each edge feature's ends, once
+      std::vector<int> regionOf;               // per face: its region (-1: a face without area)
+      std::vector<RubberContact::FinderNode> nodes;   // the box tree over the features (region: its faces' box; edge: its segment's; corner: its point)
+      std::vector<int> order;
+      int fromFlats = 0, twoRegion = 0, open = 0, pair3 = 0, merges = 0, maxOutline = 0, unclosed = 0, inner3 = 0, degPartner = 0, noRegion = 0;
+      int tjDropped = 0, tjMixed = 0, runSplits = 0;   // piece 3: open runs dropped as T-junction remnants / with only some pieces so; chains cut where a vertex left the run's chord
+      double meanOutline = 0.0, buildMs = 0.0;
+      size_t bytes = 0;
+      int Count() const { return (int)(regions.size() + edges.size() + corners.size()); }
+      // the check (core_surfaces 2)
+      long samples = 0, kindMism = 0, idxMiss = 0, idxDiff = 0;
+      double worst = 0.0, worstBand = 0.0;
+      std::map<std::string, long> mism;          // "today kind -> feature kind" -> count
+      std::map<std::string, std::string> mismNote;   // its first sample, for the log
+      std::string noteWorst;
+   };
    struct Object
    {
       std::string name, kind;
@@ -228,12 +287,13 @@ namespace CoreSurf
       long samples = 0, nFlat = 0, nRing = 0, nCyl = 0;
       double maxFlat = 0.0, maxFlatOverBand = 0.0, maxRing = 0.0, maxRingRel = 0.0, maxCyl = 0.0, maxCylRel = 0.0;
       std::string noteFlat, noteShape, noteRing;   // the worst sample past its bound (flat: the band; shape and rim: corner-to-side), for the log
+      Features feat;
    };
    struct World
    {
       std::vector<Object> objs;
       std::vector<Profile> profiles;
-      double buildMs = 0.0, checkMs = 0.0;
+      double buildMs = 0.0, checkMs = 0.0, featMs = 0.0, featCheckMs = 0.0;   // featMs: the features' part of buildMs; featCheckMs: the feature check
    };
    inline World &TheWorld() { static World w; return w; }
 
@@ -315,6 +375,120 @@ namespace CoreSurf
    // ---- one mesh object ----
    inline uint64_t EKey(int a, int b) { return ((uint64_t)(uint32_t)std::min(a, b) << 32) | (uint32_t)std::max(a, b); }
 
+   // the flats over the candidate faces (cand; flatOf -1 for the others), grown from seeds largest face first through edges on exactly two faces (edges: (lower id, higher id)
+   // -> faces on it). First growth: a face joins when every vertex of it lies on the SEED's
+   // plane within FlatHeight's band (that band widens with the distance from the seed). Then the plane is fitted to ALL the flat's vertices (least squares,
+   // FitPlane) and the flat regrown from its seed with every vertex of a joining face on that plane within the fit band FitBand, and refitted, until its faces
+   // stay the same (at most 4 regrowths; runs/2026-12-05-core-p2/piece2.md 6: a small seed's plane extrapolated 43 mm let a face 0.75 um off join)
+   using EdgeMap = std::unordered_map<uint64_t, std::vector<std::pair<int, int>>>;
+   inline void GrowFlats(const std::vector<SurfaceTri> &tris, const std::vector<std::array<int, 3>> &vid, const std::vector<V3> &vtx, const EdgeMap &edges, const std::vector<char> &cand,
+                         std::vector<int> &flatOf, std::vector<Flat> &flats)
+   {
+      const int F = (int)tris.size(), nv = (int)vtx.size();
+      flatOf.assign(F, -1);
+      for (int f = 0; f < F; f++)
+         if (!cand[f])
+            flatOf[f] = -2;   // not a candidate (restored to -1 below)
+      std::vector<int> byArea;
+      std::vector<double> area(F, 0.0);
+      for (int f = 0; f < F; f++)
+         if (cand[f])
+         {
+            byArea.push_back(f);
+            area[f] = (tris[f].b - tris[f].a).Cross(tris[f].c - tris[f].a).Length();
+         }
+      std::stable_sort(byArea.begin(), byArea.end(), [&area](int x, int y) { return area[x] > area[y]; });
+      std::vector<int> stack, members, before, stamp(nv, -1);
+      std::vector<V3> pts;
+      int stampN = 0;
+      const auto grow = [&](const int seed, const int fi, const auto &onPlane) {
+         members.clear();
+         flatOf[seed] = fi;
+         stack.assign(1, seed);
+         while (!stack.empty())
+         {
+            const int f = stack.back();
+            stack.pop_back();
+            members.push_back(f);
+            for (int e = 0; e < 3; e++)
+            {
+               const auto it = edges.find(EKey(vid[f][e], vid[f][(e + 1) % 3]));
+               if (it == edges.end() || it->second.size() != 2)
+                  continue;
+               const int g = it->second[0].first == f ? it->second[1].first : it->second[0].first;
+               if (flatOf[g] != -1 || !onPlane(g))
+                  continue;
+               flatOf[g] = fi;
+               stack.push_back(g);
+            }
+         }
+      };
+      V3 n;
+      double d = 0.0, M = 0.0;
+      const auto fitMembers = [&](const int seed) {   // the plane through every (welded) vertex of the members; M: their largest coordinate size
+         pts.clear();
+         M = 0.0;
+         stampN++;
+         for (const int f : members)
+            for (int k = 0; k < 3; k++)
+               if (stamp[vid[f][k]] != stampN)
+               {
+                  stamp[vid[f][k]] = stampN;
+                  pts.push_back(vtx[vid[f][k]]);
+                  M = std::max(M, MaxAbs(vtx[vid[f][k]]));
+               }
+         if (!FitPlane(pts, tris[seed].n, n, d))
+         {
+            n = tris[seed].n;
+            d = n.Dot(tris[seed].a);
+         }
+      };
+      for (const int seed : byArea)
+      {
+         if (flatOf[seed] >= 0)
+            continue;
+         const int fi = (int)flats.size();
+         flats.emplace_back();
+         grow(seed, fi, [&](const int g) {
+            bool on = true;
+            for (const V3 *q : { &tris[g].a, &tris[g].b, &tris[g].c })
+            {
+               double band;
+               on &= std::abs(RubberContact::FlatHeight(tris[seed], *q, band)) <= band;
+            }
+            return on;
+         });
+         for (int round = 0;; round++)
+         {
+            fitMembers(seed);
+            if (round == 4)
+               break;
+            before = members;
+            std::sort(before.begin(), before.end());
+            for (const int f : members)
+               flatOf[f] = -1;
+            grow(seed, fi, [&](const int g) {
+               bool on = true;
+               for (const V3 *q : { &tris[g].a, &tris[g].b, &tris[g].c })
+                  on &= std::abs(n.Dot(*q) - d) <= FitBand(std::max(M, MaxAbs(*q)));
+               return on;
+            });
+            std::sort(members.begin(), members.end());
+            if (members == before)
+               break;   // (the plane is already the fit of these faces)
+         }
+         Flat &fl = flats[fi];
+         fl.faces = members;
+         fl.n = n;
+         fl.d = d;
+         for (const V3 &q : pts)
+            fl.devBand = std::max(fl.devBand, std::abs(n.Dot(q) - d) / FitBand(M));
+      }
+      for (int &x : flatOf)
+         if (x == -2)
+            x = -1;
+   }
+
    inline void BuildMesh(Object &o, const std::vector<SurfaceTri> &tris, const std::vector<std::array<int, 3>> &vid, const std::vector<Hole> &holes)
    {
       o.holes = holes;
@@ -376,108 +550,14 @@ namespace CoreSurf
          o.openEdges += fs.size() == 1;
          o.multiEdges += fs.size() > 2;
       }
-      // the flats, grown from seeds largest face first through edges on exactly two faces. First growth: a face joins when every vertex of it lies on the SEED's
-      // plane within FlatHeight's band (that band widens with the distance from the seed). Then the plane is fitted to ALL the flat's vertices (least squares,
-      // FitPlane) and the flat regrown from its seed with every vertex of a joining face on that plane within the fit band FitBand, and refitted, until its faces
-      // stay the same (at most 4 regrowths; runs/2026-12-05-core-p2/piece2.md 6: a small seed's plane extrapolated 43 mm let a face 0.75 um off join)
-      o.flatOf.assign(F, -1);
+      // the flats (GrowFlats) over the faces with area that no exact wall replaces
       {
-         std::vector<int> byArea;
-         std::vector<double> area(F, 0.0);
+         std::vector<char> cand(F, 0);
          for (int f = 0; f < F; f++)
-            if (o.ok[f] && o.cylOf[f] < 0)
-            {
-               byArea.push_back(f);
-               area[f] = (tris[f].b - tris[f].a).Cross(tris[f].c - tris[f].a).Length();
-            }
-         std::stable_sort(byArea.begin(), byArea.end(), [&area](int x, int y) { return area[x] > area[y]; });
-         std::vector<int> stack, members, before, stamp(nv, -1);
-         std::vector<V3> pts;
-         int stampN = 0;
-         const auto grow = [&](const int seed, const int fi, const auto &onPlane) {
-            members.clear();
-            o.flatOf[seed] = fi;
-            stack.assign(1, seed);
-            while (!stack.empty())
-            {
-               const int f = stack.back();
-               stack.pop_back();
-               members.push_back(f);
-               for (int e = 0; e < 3; e++)
-               {
-                  const auto it = edges.find(EKey(vid[f][e], vid[f][(e + 1) % 3]));
-                  if (it == edges.end() || it->second.size() != 2)
-                     continue;
-                  const int g = it->second[0].first == f ? it->second[1].first : it->second[0].first;
-                  if (o.flatOf[g] >= 0 || !onPlane(g))
-                     continue;
-                  o.flatOf[g] = fi;
-                  stack.push_back(g);
-               }
-            }
-         };
-         V3 n;
-         double d = 0.0, M = 0.0;
-         const auto fitMembers = [&](const int seed) {   // the plane through every (welded) vertex of the members; M: their largest coordinate size
-            pts.clear();
-            M = 0.0;
-            stampN++;
-            for (const int f : members)
-               for (int k = 0; k < 3; k++)
-                  if (stamp[vid[f][k]] != stampN)
-                  {
-                     stamp[vid[f][k]] = stampN;
-                     pts.push_back(o.vtx[vid[f][k]]);
-                     M = std::max(M, MaxAbs(o.vtx[vid[f][k]]));
-                  }
-            if (!FitPlane(pts, tris[seed].n, n, d))
-            {
-               n = tris[seed].n;
-               d = n.Dot(tris[seed].a);
-            }
-         };
-         for (const int seed : byArea)
-         {
-            if (o.flatOf[seed] >= 0)
-               continue;
-            const int fi = (int)o.flats.size();
-            o.flats.emplace_back();
-            grow(seed, fi, [&](const int g) {
-               bool on = true;
-               for (const V3 *q : { &tris[g].a, &tris[g].b, &tris[g].c })
-               {
-                  double band;
-                  on &= std::abs(RubberContact::FlatHeight(tris[seed], *q, band)) <= band;
-               }
-               return on;
-            });
-            for (int round = 0;; round++)
-            {
-               fitMembers(seed);
-               if (round == 4)
-                  break;
-               before = members;
-               std::sort(before.begin(), before.end());
-               for (const int f : members)
-                  o.flatOf[f] = -1;
-               grow(seed, fi, [&](const int g) {
-                  bool on = true;
-                  for (const V3 *q : { &tris[g].a, &tris[g].b, &tris[g].c })
-                     on &= std::abs(n.Dot(*q) - d) <= FitBand(std::max(M, MaxAbs(*q)));
-                  return on;
-               });
-               std::sort(members.begin(), members.end());
-               if (members == before)
-                  break;   // (the plane is already the fit of these faces)
-            }
-            Flat &fl = o.flats[fi];
-            fl.faces = members;
-            fl.n = n;
-            fl.d = d;
-            for (const V3 &q : pts)
-               fl.devBand = std::max(fl.devBand, std::abs(n.Dot(q) - d) / FitBand(M));
+            cand[f] = o.ok[f] && o.cylOf[f] < 0;
+         GrowFlats(tris, vid, o.vtx, edges, cand, o.flatOf, o.flats);
+         for (const Flat &fl : o.flats)
             o.maxDevBand = std::max(o.maxDevBand, fl.devBand);
-         }
       }
       // outlines and creases (crease angle from the two faces' normals, the second turned to the first's orientation: an edge run the same way in both is a flipped face)
       struct CE { int fa, fb; V3 a, b; float deg; };
@@ -654,6 +734,361 @@ namespace CoreSurf
          o.left.push_back({ leftNear([&C](const V3 &q) { const V3 w = q - C.c; const double t = w.Dot(C.u); return t < C.t0 || t > C.t1 ? 1.0 : std::abs(std::hypot(w.Dot(C.e1), w.Dot(C.e2)) - C.a); }), 1 });
    }
 
+   // ---- static features piece 1: the features of one mesh object (after BuildMesh), at load ----
+   inline void FeatureBox(const Object &o, const int id, V3 &lo, V3 &hi)
+   {
+      const Features &ft = o.feat;
+      const int R = (int)ft.regions.size(), E = (int)ft.edges.size();
+      if (id < R)
+      {
+         lo = ft.regions[id].lo;
+         hi = ft.regions[id].hi;
+         return;
+      }
+      if (id < R + E)
+      {
+         const V3 &a = o.vtx[ft.edges[id - R].v0], &b = o.vtx[ft.edges[id - R].v1];
+         lo = V3(std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z));
+         hi = V3(std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z));
+         return;
+      }
+      lo = hi = o.vtx[ft.corners[id - R - E]];
+   }
+   inline void BuildFeatures(Object &o)
+   {
+      Features &ft = o.feat;
+      const std::vector<SurfaceTri> &tris = o.faces;
+      const auto &vid = o.tri;
+      const int F = (int)tris.size(), nv = (int)o.vtx.size();
+      // every face with area, every edge: (lower id, higher id) -> faces on it, in face order
+      EdgeMap all;
+      all.reserve((size_t)F * 2);
+      for (int f = 0; f < F; f++)
+         if (o.ok[f])
+            for (int e = 0; e < 3; e++)
+               all[EKey(vid[f][e], vid[f][(e + 1) % 3])].push_back({ f, e });
+      // regions: the flats as built, then the faces a hole's exact wall replaces grown the same way (GrowFlats over the whole mesh's edges, those faces the candidates)
+      ft.regionOf.assign(F, -1);
+      const auto addRegion = [&](const Flat &fl, const int flat) {
+         Region r;
+         r.n = fl.n;
+         r.d = fl.d;
+         Basis(r.n, r.e1, r.e2);
+         r.flat = flat;
+         r.faces = fl.faces;
+         r.lo = V3(INFINITY, INFINITY, INFINITY);
+         r.hi = V3(-INFINITY, -INFINITY, -INFINITY);
+         for (const int f : r.faces)
+         {
+            ft.regionOf[f] = (int)ft.regions.size();
+            r.lo = V3(std::min(r.lo.x, tris[f].lo.x), std::min(r.lo.y, tris[f].lo.y), std::min(r.lo.z, tris[f].lo.z));
+            r.hi = V3(std::max(r.hi.x, tris[f].hi.x), std::max(r.hi.y, tris[f].hi.y), std::max(r.hi.z, tris[f].hi.z));
+         }
+         ft.regions.push_back(std::move(r));
+      };
+      for (int fi = 0; fi < (int)o.flats.size(); fi++)
+         addRegion(o.flats[fi], fi);
+      ft.fromFlats = (int)ft.regions.size();
+      if (o.replaced > 0)
+      {
+         std::vector<char> cand(F, 0);
+         for (int f = 0; f < F; f++)
+            cand[f] = o.ok[f] && o.cylOf[f] >= 0;
+         std::vector<int> flatOf2;
+         std::vector<Flat> extra;
+         GrowFlats(tris, vid, o.vtx, all, cand, flatOf2, extra);
+         for (const Flat &fl : extra)
+            addRegion(fl, -1);
+      }
+      for (int f = 0; f < F; f++)
+         ft.noRegion += o.ok[f] && ft.regionOf[f] < 0;   // (none expected)
+      // outline edges: each mesh edge between two regions (LinkFaces' pairing, also on edges of 3+ faces) or open (no partner), each once, in face order
+      std::vector<std::array<int, 3>> nb;
+      std::vector<std::array<int8_t, 3>> fold;
+      RubberContact::LinkFaces(tris, vid, nb, fold);
+      struct Piece { int a, b, ra, rb; bool from3; int f; };   // (f: the face it was made from)
+      std::vector<Piece> pc;
+      for (int f = 0; f < F; f++)
+         if (o.ok[f])
+            for (int e = 0; e < 3; e++)
+            {
+               const int a = vid[f][e], b = vid[f][(e + 1) % 3], ra = ft.regionOf[f];
+               const auto &list = all.at(EKey(a, b));
+               int g = nb[f][e];
+               if (g >= 0 && !o.ok[g])
+               {
+                  ft.degPartner++;   // paired with a face without area: open here
+                  g = -1;
+               }
+               if (g >= 0)
+               {
+                  const int rb = ft.regionOf[g];
+                  if (rb == ra || g < f)
+                     continue;   // inside the region, or made from the lower face g
+                  pc.push_back({ a, b, ra, rb, list.size() > 2, f });
+                  continue;
+               }
+               bool inner = false;   // another face of this region on the edge (an edge of 3+ faces): not on its outline
+               for (const auto &[h, k] : list)
+                  inner |= h != f && ft.regionOf[h] == ra;
+               if (inner)
+               {
+                  ft.inner3++;
+                  continue;
+               }
+               pc.push_back({ a, b, ra, -1, list.size() > 2, f });
+            }
+      // each region's outline: its pieces chained into closed loops (at a vertex the lowest unused piece next)
+      {
+         std::vector<std::vector<int>> per(ft.regions.size());
+         for (int i = 0; i < (int)pc.size(); i++)
+         {
+            per[pc[i].ra].push_back(i);
+            if (pc[i].rb >= 0)
+               per[pc[i].rb].push_back(i);
+         }
+         std::unordered_map<int, std::vector<int>> at;
+         std::vector<char> used(pc.size(), 0);
+         long total = 0;
+         for (int r = 0; r < (int)ft.regions.size(); r++)
+         {
+            Region &rg = ft.regions[r];
+            rg.outlineEdges = (int)per[r].size();
+            total += rg.outlineEdges;
+            ft.maxOutline = std::max(ft.maxOutline, rg.outlineEdges);
+            at.clear();
+            for (const int i : per[r])
+            {
+               at[pc[i].a].push_back(i);
+               at[pc[i].b].push_back(i);
+               used[i] = 0;
+            }
+            for (const int i0 : per[r])
+            {
+               if (used[i0])
+                  continue;
+               used[i0] = 1;
+               std::vector<int> loop(1, pc[i0].a);
+               int cur = pc[i0].b;
+               while (cur != pc[i0].a)
+               {
+                  loop.push_back(cur);
+                  int nx = -1;
+                  for (const int j : at[cur])
+                     if (!used[j])
+                     {
+                        nx = j;
+                        break;
+                     }
+                  if (nx < 0)
+                  {
+                     ft.unclosed++;   // an outline vertex on an odd number of its edges (none expected)
+                     break;
+                  }
+                  used[nx] = 1;
+                  cur = pc[nx].a == cur ? pc[nx].b : pc[nx].a;
+               }
+               rg.loops.push_back(std::move(loop));
+            }
+         }
+         ft.meanOutline = ft.regions.empty() ? 0.0 : (double)total / (double)ft.regions.size();
+      }
+      // edge features (static features piece 3, lead decision 3b): the pieces between the same regions chain through each vertex where exactly two pieces of that pair meet;
+      // a chain is cut into runs from its first end: a run grows while EVERY inner vertex lies within FitBand of the segment from the run's first to its last vertex (gaps.md
+      // 4a: a point inside a side, not a corner), not of its neighbours' line, so a long run cannot drift off its chord
+      const auto pairKey = [&pc](const int i) { return std::make_pair(std::min(pc[i].ra, pc[i].rb), std::max(pc[i].ra, pc[i].rb)); };
+      const auto otherEnd = [&pc](const int i, const int v) { return pc[i].a == v ? pc[i].b : pc[i].a; };
+      std::vector<std::vector<int>> runs;   // each run's pieces
+      {
+         std::vector<std::vector<int>> inc(nv);
+         for (int i = 0; i < (int)pc.size(); i++)
+         {
+            inc[pc[i].a].push_back(i);
+            inc[pc[i].b].push_back(i);
+         }
+         const auto nextPiece = [&](const int v, const int P) {   // the other piece of P's pair at v when exactly two meet there (and they are not the same mesh edge), else -1
+            int same = 0, Q = -1;
+            for (const int y : inc[v])
+               if (y != P && pairKey(y) == pairKey(P))
+               {
+                  same++;
+                  Q = y;
+               }
+            return same == 1 && otherEnd(P, v) != otherEnd(Q, v) ? Q : -1;
+         };
+         std::vector<char> seen(pc.size(), 0);
+         std::vector<int> cv, cp;   // a chain's vertices (cv.size() = cp.size() + 1) and pieces, in order
+         for (int i = 0; i < (int)pc.size(); i++)
+         {
+            if (seen[i])
+               continue;
+            // the chain's start: back from piece i through its end a (i is the chain's lowest piece: pieces are visited in index order, a chain all at once)
+            int P = i, v = pc[i].a;
+            for (;;)
+            {
+               const int Q = nextPiece(v, P);
+               if (Q < 0 || Q == i)
+                  break;   // an end, or back at i (a closed chain: it starts at i's end a)
+               P = Q;
+               v = otherEnd(Q, v);
+            }
+            if (P != i && nextPiece(v, P) == i)
+            {
+               P = i;   // (closed: start at piece i, end a)
+               v = pc[i].a;
+            }
+            cv.assign(1, v);
+            cp.clear();
+            for (;;)
+            {
+               seen[P] = 1;
+               cp.push_back(P);
+               v = otherEnd(P, v);
+               cv.push_back(v);
+               const int Q = nextPiece(v, P);
+               if (Q < 0 || seen[Q])
+                  break;
+               P = Q;
+            }
+            // the runs: greedy from the chain's first vertex
+            size_t s = 0;
+            while (s + 1 < cv.size())
+            {
+               size_t e = s + 1;   // the run cv[s .. e] (pieces cp[s .. e - 1])
+               while (e + 1 < cv.size())
+               {
+                  const V3 &A = o.vtx[cv[s]], &B = o.vtx[cv[e + 1]], d = B - A;
+                  bool fits = d.Dot(d) > 0.0;
+                  for (size_t k = s + 1; k <= e && fits; k++)
+                  {
+                     const V3 &V = o.vtx[cv[k]];
+                     fits = SegDist(V, A, B) <= FitBand(std::max({ MaxAbs(A), MaxAbs(V), MaxAbs(B) }));
+                  }
+                  if (!fits)
+                     break;
+                  e++;
+               }
+               runs.emplace_back(cp.begin() + (std::ptrdiff_t)s, cp.begin() + (std::ptrdiff_t)e);
+               ft.runSplits += e + 1 < cv.size();   // (a chain cut here: the next vertex left the run's chord)
+               s = e;
+            }
+         }
+      }
+      {
+         for (std::vector<int> &g : runs)
+            std::sort(g.begin(), g.end());
+         std::sort(runs.begin(), runs.end(), [](const std::vector<int> &x, const std::vector<int> &y) { return x[0] < y[0]; });   // by each run's first piece (as before)
+         std::vector<std::vector<int>> &groups = runs;
+         // static features piece 3 (lead decision 3a): an open run whose every piece has its own region again just across it, in its plane (a point beyond its midpoint, 2 FitBand
+         // from the piece on the side away from its face, lies within FitBand of another face of that region: a T-junction remnant, the mesh edge paired inside the region) is not
+         // a feature: dropped, counted (a run with only some such pieces kept, counted apart)
+         const auto acrossInRegion = [&](const int i) {
+            const Piece &p = pc[i];
+            const V3 &A = o.vtx[p.a], &B = o.vtx[p.b];
+            const double band = FitBand(std::max(MaxAbs(A), MaxAbs(B)));
+            V3 t = ft.regions[p.ra].n.Cross(B - A);
+            const double tl = t.Length();
+            if (!(tl > 0.0))
+               return false;
+            t = t / tl;
+            const int third = vid[p.f][0] != p.a && vid[p.f][0] != p.b ? vid[p.f][0] : vid[p.f][1] != p.a && vid[p.f][1] != p.b ? vid[p.f][1] : vid[p.f][2];
+            if (t.Dot(o.vtx[third] - A) > 0.0)
+               t = t * -1.0;   // (away from its face)
+            const V3 q = (A + B) * 0.5 + t * (2.0 * band);
+            for (const int g : ft.regions[p.ra].faces)
+            {
+               if (g == p.f || q.x < tris[g].lo.x - band || q.x > tris[g].hi.x + band || q.y < tris[g].lo.y - band || q.y > tris[g].hi.y + band || q.z < tris[g].lo.z - band
+                   || q.z > tris[g].hi.z + band)
+                  continue;
+               int kind;
+               if ((q - RubberContact::ClosestOnTriangle(tris[g], q, kind)).Length() <= band)
+                  return true;
+            }
+            return false;
+         };
+         const auto addEdge = [&](const int v0, const int v1, const int first, const int parts, const bool from3) {
+            EdgeFeat ef;
+            ef.v0 = v0;
+            ef.v1 = v1;
+            ef.ra = pc[first].ra;
+            ef.rb = pc[first].rb;
+            ef.na = ft.regions[ef.ra].n;
+            if (ef.rb >= 0)
+               ef.nb = ft.regions[ef.rb].n;
+            ef.parts = parts;
+            ef.from3 = from3;
+            ft.edges.push_back(ef);
+            ft.twoRegion += ef.rb >= 0;
+            ft.open += ef.rb < 0;
+            ft.pair3 += from3;
+         };
+         std::map<int, int> deg;
+         for (const std::vector<int> &g : groups)
+         {
+            if (pc[g[0]].rb < 0)
+            {
+               int across = 0;
+               for (const int i : g)
+                  across += acrossInRegion(i);
+               if (across == (int)g.size())
+               {
+                  ft.tjDropped++;
+                  continue;
+               }
+               ft.tjMixed += across > 0;
+            }
+            bool from3 = false;
+            deg.clear();
+            for (const int i : g)
+            {
+               deg[pc[i].a]++;
+               deg[pc[i].b]++;
+               from3 |= pc[i].from3;
+            }
+            std::vector<int> ends;
+            for (const int i : g)   // the ends in piece order (deterministic)
+               for (const int v : { pc[i].a, pc[i].b })
+                  if (deg[v] == 1 && std::find(ends.begin(), ends.end(), v) == ends.end())
+                     ends.push_back(v);
+            if (g.size() > 1 && ends.size() == 2)
+            {
+               addEdge(ends[0], ends[1], g[0], (int)g.size(), from3);
+               ft.merges += (int)g.size() - 1;
+            }
+            else
+               for (const int i : g)   // (one piece)
+                  addEdge(pc[i].a, pc[i].b, i, 1, pc[i].from3);
+         }
+      }
+      // corners: every edge feature's ends, once (two or more non-collinear edges meet there, or an open chain ends)
+      {
+         std::vector<char> seen(nv, 0);
+         for (const EdgeFeat &e : ft.edges)
+            for (const int v : { e.v0, e.v1 })
+               if (!seen[v])
+               {
+                  seen[v] = 1;
+                  ft.corners.push_back(v);
+               }
+      }
+      // the box tree over the features (the finder's builder, 4 per leaf)
+      const int N = ft.Count();
+      ft.order.resize(N);
+      for (int i = 0; i < N; i++)
+         ft.order[i] = i;
+      if (N > 0)
+         RubberContact::BuildTree(ft.nodes, ft.order, [&o](const int i, V3 &lo, V3 &hi) { FeatureBox(o, i, lo, hi); }, 0, N, 4);
+      size_t bytes = sizeof(Features) + ft.regions.size() * sizeof(Region) + ft.edges.size() * sizeof(EdgeFeat) + ft.corners.size() * sizeof(int) + ft.regionOf.size() * sizeof(int)
+         + ft.nodes.size() * sizeof(RubberContact::FinderNode) + ft.order.size() * sizeof(int);
+      for (const Region &r : ft.regions)
+      {
+         bytes += r.faces.size() * sizeof(int);
+         for (const auto &l : r.loops)
+            bytes += sizeof(l) + l.size() * sizeof(int);
+      }
+      ft.bytes = bytes;
+   }
+
    // ---- one tube (a rubber's centreline, closed): an exact torus where every point lies on one circle in one plane within the fit band ----
    inline void BuildTube(Object &o, std::vector<V3> pts, const double r)
    {
@@ -702,7 +1137,7 @@ namespace CoreSurf
    }
 
    // ---- the check (core_surfaces 2): distances of a point to the object as today holds it (its faces) and as held here (closed forms) ----
-   inline double TodayDist(const Object &o, const V3 &p, int &face)
+   inline double TodayDist(const Object &o, const V3 &p, int &face, int *kindOut = nullptr, V3 *qOut = nullptr)   // (kind: ClosestOnTriangle's, q: the nearest point)
    {
       double best = 1e30;
       face = -1;
@@ -710,10 +1145,15 @@ namespace CoreSurf
          if (o.ok[f])
          {
             int kind;
-            if (const double d = (p - RubberContact::ClosestOnTriangle(o.faces[f], p, kind)).Length(); d < best)
+            const V3 q = RubberContact::ClosestOnTriangle(o.faces[f], p, kind);
+            if (const double d = (p - q).Length(); d < best)
             {
                best = d;
                face = (int)f;
+               if (kindOut != nullptr)
+                  *kindOut = kind;
+               if (qOut != nullptr)
+                  *qOut = q;
             }
          }
       return best;
@@ -774,6 +1214,37 @@ namespace CoreSurf
       const double dt = t < c.t0 ? c.t0 - t : t > c.t1 ? t - c.t1 : 0.0;
       return std::hypot(rho - c.a, dt);
    }
+   // the check's sample points over an object: about 300 of its faces (every F / 300-th), at each 5 mm off its centre on both sides, and near each edge
+   template <class Fn> inline void ForSamples(const Object &o, const Fn &one)
+   {
+      const int F = (int)o.faces.size();
+      const int stride = std::max(1, F / 300);
+      for (int f = 0; f < F; f += stride)
+      {
+         if (!o.ok[f])
+            continue;
+         const SurfaceTri &t = o.faces[f];
+         const V3 cen = (t.a + t.b + t.c) / 3.0;
+         for (const double s : { 1.0, -1.0 })
+            one(cen + t.n * (5e-3 * s));
+         const V3 *v[3] = { &t.a, &t.b, &t.c };
+         for (int e = 0; e < 3; e++)   // near each edge: 1 mm outside and inside it in the face's plane, 3 mm off the plane on both sides; and over its first vertex
+         {
+            const V3 &A = *v[e], &B = *v[(e + 1) % 3], &C = *v[(e + 2) % 3];
+            const V3 m = (A + B) * 0.5, d = B - A;
+            V3 w = (C - m) - d * ((C - m).Dot(d) / d.Dot(d));
+            if (!(w.Length() > 0.0))
+               continue;
+            w = w / w.Length();
+            for (const double s : { 1.0, -1.0 })
+            {
+               one(m - w * 1e-3 + t.n * (3e-3 * s));
+               one(m + w * 1e-3 + t.n * (3e-3 * s));
+               one(A - w * 1e-3 + t.n * (2e-3 * s));
+            }
+         }
+      }
+   }
    inline void Check(Object &o)
    {
       if (!o.mesh || o.faces.empty())
@@ -783,8 +1254,6 @@ namespace CoreSurf
          M = std::max(M, MaxAbs(v));
       const double band = std::sqrt(3.0) * std::ldexp(M, -24) * 4.0;   // FlatHeight's band at the object's size, l summing to at most 3 (a point near its face)
       const double fitB = FitBand(M);   // a shape's or ring's vertices lie on its fitted circle within this band (so its bound is corner-to-side plus it)
-      const int F = (int)o.faces.size();
-      const int stride = std::max(1, F / 300);
       // each sample is judged by what it is near: an exact cylinder (today's nearest face is one of its facets, or the held answer is it): bound its corner-to-side
       // rc - a + fitB; a ring (the held answer is its circle, or the sample's foot lies between its circle and its corners on today's or the held flat): rc - a + fitB;
       // else a flat: within the float band
@@ -899,32 +1368,582 @@ namespace CoreSurf
             o.maxFlatOverBand = std::max(o.maxFlatOverBand, rel);
          }
       };
-      for (int f = 0; f < F; f += stride)
-      {
-         if (!o.ok[f])
-            continue;
-         const SurfaceTri &t = o.faces[f];
-         const V3 cen = (t.a + t.b + t.c) / 3.0;
-         for (const double s : { 1.0, -1.0 })
-            one(cen + t.n * (5e-3 * s));
-         const V3 *v[3] = { &t.a, &t.b, &t.c };
-         for (int e = 0; e < 3; e++)   // near each edge: 1 mm outside and inside it in the face's plane, 3 mm off the plane on both sides; and over its first vertex
+      ForSamples(o, one);
+   }
+
+   // ---- the feature check (core_surfaces 2, static features piece 1) at the same sample points p: (a) the nearest distance over the features (region: plane distance where
+   // p's projection is inside its outline; edge: to its segment where the foot lies inside it; corner: to its point) against today's (ClosestOnTriangle over the faces), over
+   // the float band; (b) the nearest feature's kind against today's closest kind (a face edge or vertex inside a region read as the region; a vertex on an outline that is not
+   // a corner as an edge); (c) the features the index finds within the standard ball's radius + 2 mm of p against a full scan of their boxes, and every feature truly within
+   // that distance found ----
+   inline double RegionInsideDist(const Object &o, const Region &rg, const V3 &p)   // |height| when p's projection is inside the outline (even-odd), else 1e30
+   {
+      const double qx = p.Dot(rg.e1), qy = p.Dot(rg.e2);
+      bool in = false;
+      for (const auto &L : rg.loops)
+         for (size_t i = 0, j = L.size() - 1; i < L.size(); j = i++)
          {
-            const V3 &A = *v[e], &B = *v[(e + 1) % 3], &C = *v[(e + 2) % 3];
-            const V3 m = (A + B) * 0.5, d = B - A;
-            V3 w = (C - m) - d * ((C - m).Dot(d) / d.Dot(d));
-            if (!(w.Length() > 0.0))
-               continue;
-            w = w / w.Length();
-            for (const double s : { 1.0, -1.0 })
+            const V3 &A = o.vtx[L[j]], &B = o.vtx[L[i]];
+            const double ax = A.Dot(rg.e1), ay = A.Dot(rg.e2), bx = B.Dot(rg.e1), by = B.Dot(rg.e2);
+            if ((ay > qy) != (by > qy) && qx < ax + (qy - ay) * (bx - ax) / (by - ay))
+               in = !in;
+         }
+      return in ? std::abs(rg.n.Dot(p) - rg.d) : 1e30;
+   }
+   inline double EdgeInsideDist(const V3 &p, const V3 &a, const V3 &b)   // to the segment's line where the foot lies strictly inside it, else 1e30 (its ends are corners)
+   {
+      const V3 d = b - a;
+      const double dd = d.Dot(d);
+      if (!(dd > 0.0))
+         return 1e30;
+      const double t = (p - a).Dot(d) / dd;
+      return t > 0.0 && t < 1.0 ? (p - (a + d * t)).Length() : 1e30;
+   }
+   inline void CheckFeatures(Object &o)
+   {
+      Features &ft = o.feat;
+      if (!o.mesh || o.faces.empty())
+         return;
+      constexpr double kBallR = 0.5 * 1.0625 * 0.0254;   // the standard ball (1 1/16 in), m: (c)'s reach is kBallR + 2 mm
+      double M = 0.0;
+      for (const V3 &v : o.vtx)
+         M = std::max(M, MaxAbs(v));
+      const double band = std::sqrt(3.0) * std::ldexp(M, -24) * 4.0;   // as Check: FlatHeight's band at the object's size
+      const int R = (int)ft.regions.size(), E = (int)ft.edges.size(), N = ft.Count(), F = (int)o.faces.size();
+      // today's kinds read on the features: each region's outline edges and vertices, the corners
+      std::unordered_map<uint64_t, std::vector<int>> outE;
+      std::vector<std::vector<int>> outV(o.vtx.size());
+      for (int r = 0; r < R; r++)
+         for (const auto &L : ft.regions[r].loops)
+            for (size_t i = 0, j = L.size() - 1; i < L.size(); j = i++)
             {
-               one(m - w * 1e-3 + t.n * (3e-3 * s));
-               one(m + w * 1e-3 + t.n * (3e-3 * s));
-               one(A - w * 1e-3 + t.n * (2e-3 * s));
+               outE[EKey(L[j], L[i])].push_back(r);
+               outV[L[i]].push_back(r);
+            }
+      std::vector<char> isCorner(o.vtx.size(), 0);
+      for (const int v : ft.corners)
+         isCorner[v] = 1;
+      const auto has = [](const std::vector<int> &l, const int r) { return std::find(l.begin(), l.end(), r) != l.end(); };
+      static const char *const kName[3] = { "region", "edge", "corner" };
+      std::vector<int> found, scan;
+      std::vector<double> regMin(R);
+      char note[512];
+      const auto one = [&](const V3 &p) {
+         int tf = -1, tk = 0;
+         V3 tq;
+         const double today = TodayDist(o, p, tf, &tk, &tq);
+         if (tf < 0)
+            return;
+         ft.samples++;
+         // the features, full scan: the nearest and its kind
+         double best = 1e30;
+         int bid = -1;
+         for (int i = 0; i < N; i++)
+         {
+            const double d = i < R ? RegionInsideDist(o, ft.regions[i], p)
+               : i < R + E ? EdgeInsideDist(p, o.vtx[ft.edges[i - R].v0], o.vtx[ft.edges[i - R].v1]) : (p - o.vtx[ft.corners[i - R - E]]).Length();
+            if (d < best)
+            {
+               best = d;
+               bid = i;
             }
          }
+         const double diff = std::abs(best - today), rel = diff / band;
+         ft.worst = std::max(ft.worst, diff);
+         if (rel > ft.worstBand)
+         {
+            ft.worstBand = rel;
+            std::snprintf(note, sizeof(note), "worst at (%.6f, %.6f, %.6f) m: today %.6g m (face %d, kind %d), features %.6g m (feature %d)", p.x, p.y, p.z, today, tf, tk, best, bid);
+            ft.noteWorst = note;
+         }
+         // (b) the kinds
+         const SurfaceTri &t = o.faces[tf];
+         const int tr = ft.regionOf[tf];
+         int tkind = 0;
+         if (tk == 2)
+         {
+            const auto same = [&tq](const V3 &q) { return tq.x == q.x && tq.y == q.y && tq.z == q.z; };   // (ClosestOnTriangle returns the vertex itself)
+            const int v = same(t.a) ? o.tri[tf][0] : same(t.b) ? o.tri[tf][1] : o.tri[tf][2];
+            tkind = isCorner[v] ? 2 : has(outV[v], tr) ? 1 : 0;
+         }
+         else if (tk == 1)
+         {
+            const V3 *vv[3] = { &t.a, &t.b, &t.c };
+            int e = 0;
+            double de = 1e30;
+            for (int k = 0; k < 3; k++)
+               if (const double d = SegDist(tq, *vv[k], *vv[(k + 1) % 3]); d < de)
+               {
+                  de = d;
+                  e = k;
+               }
+            const auto it = outE.find(EKey(o.tri[tf][e], o.tri[tf][(e + 1) % 3]));
+            tkind = it != outE.end() && has(it->second, tr) ? 1 : 0;
+         }
+         const int fkind = bid < 0 ? -1 : bid < R ? 0 : bid < R + E ? 1 : 2;
+         if (fkind != tkind)
+         {
+            ft.kindMism++;
+            // a tie: the nearest feature of today's kind lies within the float band of the nearest feature (the point is as near to both); else real
+            double dk = 1e30;
+            const int k0 = tkind == 0 ? 0 : tkind == 1 ? R : R + E, k1 = tkind == 0 ? R : tkind == 1 ? R + E : N;
+            for (int i = k0; i < k1; i++)
+               dk = std::min(dk, i < R ? RegionInsideDist(o, ft.regions[i], p)
+                                       : i < R + E ? EdgeInsideDist(p, o.vtx[ft.edges[i - R].v0], o.vtx[ft.edges[i - R].v1]) : (p - o.vtx[ft.corners[i - R - E]]).Length());
+            const std::string key = std::string(kName[tkind]) + " -> " + (fkind < 0 ? "none" : kName[fkind]) + (std::abs(dk - best) <= band ? " tie" : " REAL");
+            if (ft.mism[key]++ == 0)
+            {
+               std::snprintf(note, sizeof(note), "(%.6f, %.6f, %.6f) m: today %.6g m (face %d, region %d, kind %d), features %.6g m (feature %d), nearest of today's kind %.6g m", p.x, p.y, p.z, today, tf, tr, tk, best, bid, dk);
+               ft.mismNote[key] = note;
+            }
+         }
+         // (c) the index against a full scan of the boxes, and every feature truly within reach found
+         const double r = kBallR + 2e-3, r2 = r * r;
+         found.clear();
+         RubberContact::QueryTree(ft.nodes, ft.order, [&o](const int i, V3 &lo, V3 &hi) { FeatureBox(o, i, lo, hi); }, p, r2, found);
+         std::sort(found.begin(), found.end());
+         scan.clear();
+         for (int i = 0; i < N; i++)
+         {
+            V3 lo, hi;
+            FeatureBox(o, i, lo, hi);
+            if (RubberContact::BoxD2(lo, hi, p) <= r2)
+               scan.push_back(i);
+         }
+         if (found != scan)
+         {
+            size_t i = 0, j = 0;
+            while (i < found.size() || j < scan.size())
+               if (j == scan.size() || (i < found.size() && found[i] < scan[j]))
+                  i++, ft.idxDiff++;
+               else if (i == found.size() || scan[j] < found[i])
+                  j++, ft.idxDiff++;
+               else
+                  i++, j++;
+         }
+         std::fill(regMin.begin(), regMin.end(), 1e30);
+         for (int f = 0; f < F; f++)
+            if (o.ok[f] && ft.regionOf[f] >= 0)
+            {
+               int k;
+               regMin[ft.regionOf[f]] = std::min(regMin[ft.regionOf[f]], (p - RubberContact::ClosestOnTriangle(o.faces[f], p, k)).Length());
+            }
+         for (int i = 0; i < N; i++)
+         {
+            const double d = i < R ? regMin[i] : i < R + E ? SegDist(p, o.vtx[ft.edges[i - R].v0], o.vtx[ft.edges[i - R].v1]) : (p - o.vtx[ft.corners[i - R - E]]).Length();
+            if (d <= r && !std::binary_search(found.begin(), found.end(), i))
+               ft.idxMiss++;
+         }
+      };
+      ForSamples(o, one);
+   }
+
+   // ---- static features piece 2 (StaticSurfaceDesign 7.3 piece 2; runs/2026-12-07-surface-p2/brief.md): the feature read, plain SI. Read only by the compare mode
+   // (VPX_FEATURE_COMPARE=1, contactsurfacehost.cpp FeatureCompare); nothing in the engine's path reads it ----
+   // the links the read and the compare need, built once at load when the compare is on
+   inline void BuildFeatLinks(Object &o)
+   {
+      Features &ft = o.feat;
+      FeatLinks &L = ft.links;
+      if (L.built || !o.mesh || o.faces.empty())
+         return;
+      L.built = true;
+      const int R = (int)ft.regions.size(), E = (int)ft.edges.size(), nv = (int)o.vtx.size(), F = (int)o.faces.size(), NC = (int)ft.corners.size();
+      L.vCorner.assign(nv, -1);
+      L.vEdge.assign(nv, -1);
+      for (int k = 0; k < NC; k++)
+         L.vCorner[ft.corners[k]] = R + E + k;
+      L.cOff.assign(NC + 1, 0);
+      for (const EdgeFeat &e : ft.edges)
+         for (const int v : { e.v0, e.v1 })
+            L.cOff[L.vCorner[v] - R - E + 1]++;
+      for (int k = 0; k < NC; k++)
+         L.cOff[k + 1] += L.cOff[k];
+      L.cEdge.assign(L.cOff[NC], -1);
+      {
+         std::vector<int> fill(L.cOff.begin(), L.cOff.end() - 1);
+         for (int i = 0; i < E; i++)
+            for (const int v : { ft.edges[i].v0, ft.edges[i].v1 })
+               L.cEdge[fill[L.vCorner[v] - R - E]++] = R + i;
+      }
+      double M = 0.0;
+      for (const V3 &v : o.vtx)
+         M = std::max(M, MaxAbs(v));
+      L.band = std::sqrt(3.0) * std::ldexp(M, -24) * 4.0;
+      const double tol = FitBand(M);   // (a merged edge's inner vertices lie within FitBand of its line: BuildFeatures)
+      // each outline mesh edge (LinkFaces' pairing, as BuildFeatures) -> the edge feature of its region pair whose segment holds both its ends
+      std::map<std::pair<int, int>, std::vector<int>> byPair;
+      for (int i = 0; i < E; i++)
+         byPair[std::make_pair(std::min(ft.edges[i].ra, ft.edges[i].rb), std::max(ft.edges[i].ra, ft.edges[i].rb))].push_back(R + i);
+      L.tA.assign(E, V3());
+      L.tB.assign(E, V3());
+      std::vector<std::array<int, 3>> nb;
+      std::vector<std::array<int8_t, 3>> fold;
+      RubberContact::LinkFaces(o.faces, o.tri, nb, fold);
+      for (int f = 0; f < F; f++)
+         if (o.ok[f] && ft.regionOf[f] >= 0)
+            for (int e = 0; e < 3; e++)
+            {
+               const int a = o.tri[f][e], b = o.tri[f][(e + 1) % 3], ra = ft.regionOf[f];
+               int g = nb[f][e];
+               if (g >= 0 && !o.ok[g])
+                  g = -1;
+               const int rb = g >= 0 ? ft.regionOf[g] : -1;
+               if (g >= 0 && rb == ra)
+                  continue;
+               const auto it = byPair.find(std::make_pair(std::min(ra, rb), std::max(ra, rb)));
+               if (it == byPair.end())
+                  continue;
+               for (const int id : it->second)
+               {
+                  const EdgeFeat &ef = ft.edges[id - R];
+                  if (SegDist(o.vtx[a], o.vtx[ef.v0], o.vtx[ef.v1]) <= tol && SegDist(o.vtx[b], o.vtx[ef.v0], o.vtx[ef.v1]) <= tol)
+                  {
+                     // piece 2b: this face's side of the edge (its region ra or rb): t in that region's plane, normal to the edge, toward the face's third vertex
+                     const int side = ra == ef.ra ? 0 : ra == ef.rb ? 1 : -1;
+                     V3 &ts = side == 0 ? L.tA[id - R] : L.tB[id - R];
+                     if (side >= 0 && ts.Dot(ts) == 0.0)
+                     {
+                        V3 t = (side == 0 ? ef.na : ef.nb).Cross(o.vtx[ef.v1] - o.vtx[ef.v0]);
+                        const double tl = t.Length();
+                        if (tl > 0.0)
+                        {
+                           t = t / tl;
+                           ts = t.Dot(o.vtx[o.tri[f][(e + 2) % 3]] - o.vtx[a]) < 0.0 ? t * -1.0 : t;
+                        }
+                     }
+                     L.edgeOf[EKey(a, b)] = id;
+                     for (const int v : { a, b })
+                        if (L.vCorner[v] < 0)
+                           L.vEdge[v] = id;
+                     break;
+                  }
+               }
+            }
+      L.unoriented = 0;
+      for (int i = 0; i < E; i++)
+         L.unoriented += (L.tA[i].Dot(L.tA[i]) == 0.0) + (ft.edges[i].rb >= 0 && L.tB[i].Dot(L.tB[i]) == 0.0);
+      // piece 2b: each feature's float band (the compare's depth tolerance): a region FitBand at its faces' size, an edge the larger of its regions', a corner of its edges'
+      L.fBand.assign(ft.Count(), 0.0);
+      for (int r = 0; r < R; r++)
+         L.fBand[r] = FitBand(std::max(MaxAbs(ft.regions[r].lo), MaxAbs(ft.regions[r].hi)));
+      for (int i = 0; i < E; i++)
+         L.fBand[R + i] = std::max(L.fBand[ft.edges[i].ra], ft.edges[i].rb >= 0 ? L.fBand[ft.edges[i].rb] : 0.0);
+      for (int k = 0; k < NC; k++)
+         for (int x = L.cOff[k]; x < L.cOff[k + 1]; x++)
+            L.fBand[R + E + k] = std::max(L.fBand[R + E + k], L.fBand[L.cEdge[x]]);
+   }
+   // a region holds the point c (closed: on its outline counts as inside, 1e-12 m in its plane): c's projection lies inside its loops (even-odd)
+   inline bool RegionHolds(const Object &o, const Region &rg, const V3 &c)
+   {
+      const double qx = c.Dot(rg.e1), qy = c.Dot(rg.e2);
+      bool in = false;
+      for (const auto &Lp : rg.loops)
+         for (size_t i = 0, j = Lp.size() - 1; i < Lp.size(); j = i++)
+         {
+            const V3 &A = o.vtx[Lp[j]], &B = o.vtx[Lp[i]];
+            const double ax = A.Dot(rg.e1), ay = A.Dot(rg.e2), bx = B.Dot(rg.e1), by = B.Dot(rg.e2);
+            const double dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+            const double s = l2 > 0.0 ? std::clamp(((qx - ax) * dx + (qy - ay) * dy) / l2, 0.0, 1.0) : 0.0;
+            if (std::hypot(qx - (ax + dx * s), qy - (ay + dy * s)) <= 1e-12)
+               return true;   // on the outline
+            if ((ay > qy) != (by > qy) && qx < ax + (qy - ay) * dx / dy)
+               in = !in;
+         }
+      return in;
+   }
+   // today's blend (rubbercontact.h ProbeTriangles: edgeW 0 within 5 deg of the face's normal nf .. 1 beyond 15 deg, R1, sqrt(R1 R)) for a normal n
+   inline double BlendReff(const double R, const double rho, const V3 &n, const V3 &nf)
+   {
+      const double ang = std::acos(std::min(1.0, std::max(-1.0, n.Dot(nf))));
+      const double w = std::min(1.0, std::max(0.0, (ang - 5.0 * M_PI / 180.0) / (10.0 * M_PI / 180.0)));
+      const double R1 = 1.0 / ((1.0 - w) / R + w * (1.0 / R + 1.0 / rho));
+      return std::sqrt(R1 * R);
+   }
+   // a pressing feature's effective radius (brief 3): a region R; an edge the blend against the NEARER of its regions (reffFar: against the farther, the compare's check of
+   // today's load-order face); a corner a sphere with the same blend against its nearest incident region (piece 2b)
+   inline double FeatReff(const Object &o, const int id, const V3 &c, const V3 &q, const V3 &n, const double R, const double rho, double &reffFar)
+   {
+      const Features &ft = o.feat;
+      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
+      reffFar = 0.0;
+      if (id < NR)
+         return reffFar = R;
+      if (id < NR + NE)
+      {
+         const EdgeFeat &ef = ft.edges[id - NR];
+         V3 na = ef.na;
+         if ((c - q).Dot(na) < 0.0)
+            na = na * -1.0;
+         const double ra = BlendReff(R, rho, n, na);
+         if (ef.rb < 0)
+            return reffFar = ra;
+         V3 nb = ef.nb;
+         if ((c - q).Dot(nb) < 0.0)
+            nb = nb * -1.0;
+         const double rb = BlendReff(R, rho, n, nb);
+         const double angA = std::acos(std::min(1.0, std::max(-1.0, n.Dot(na)))), angB = std::acos(std::min(1.0, std::max(-1.0, n.Dot(nb))));
+         reffFar = angA <= angB ? rb : ra;
+         return angA <= angB ? ra : rb;
+      }
+      // piece 2b (lead decision): a corner is a sphere with the edge blend, 1/reff = 1/R + w / rho, w today's edgeW from the angle between n and the NEAREST incident region's
+      // normal (its regions on the ball's side): w = 1 gives R rho / (R + rho), w = 0 gives R
+      const FeatLinks &L = ft.links;
+      const int k = id - NR - NE;
+      double ang = M_PI;
+      for (int x = L.cOff[k]; x < L.cOff[k + 1]; x++)
+      {
+         const EdgeFeat &ef = ft.edges[L.cEdge[x] - NR];
+         for (const V3 *nr : { &ef.na, &ef.nb })
+         {
+            if (nr == &ef.nb && ef.rb < 0)
+               continue;
+            const V3 m = (c - q).Dot(*nr) < 0.0 ? *nr * -1.0 : *nr;
+            ang = std::min(ang, std::acos(std::min(1.0, std::max(-1.0, n.Dot(m)))));
+         }
+      }
+      const double w = std::min(1.0, std::max(0.0, (ang - 5.0 * M_PI / 180.0) / (10.0 * M_PI / 180.0)));
+      return reffFar = 1.0 / (1.0 / R + w / rho);
+   }
+   struct FeatPatch
+   {
+      double delta = 0.0, grad = 1.0, reff = 0.0, reffFar = 0.0;
+      V3 normal;
+      int deep = -1;            // its deepest feature's id
+      int first = 0, count = 0; // its features: FeatAnswer::ids[first .. first + count)
+   };
+   struct FeatAnswer
+   {
+      bool overlap = false;
+      int peaks = 0;
+      double delta = 0.0, grad = 1.0, reff = 0.0, reffFar = 0.0;
+      V3 normal;
+      int deep = -1;
+      int within = 0;   // piece 3: the features within R of c this read took (from the ball's list or the tree)
+      std::vector<FeatPatch> patches;
+      std::vector<int> ids;
+   };
+   // the feature read at ball centre c (radius R, the object's edge radius rho): every feature within R from the box tree; a region presses where it holds c's foot; piece 2b, the
+   // nearest-point (normal cone) rule: an edge where its foot p lies on its segment (ends included) and (c - p) . t <= 0 for each of its regions (t in that region's plane, normal to
+   // the edge, into it), a corner v where (c - v) . d <= 0 for every incident edge (d from v along it) and no incident region holds c's foot (one contact per pressing direction);
+   // a concave crease between two pressing regions is their hump at the crease segment's depth when pressed (today's MergeBars and level form, FoldSum). The caller keeps today's
+   // thread-local merge outputs (MergeBars writes PeakTerms, OnePeak, NodePatch). Scratch thread-local, no allocation once grown. Piece 3: list (the ball's query list of this
+   // object's features, every feature whose box lies within R + ext of the query's centre, c within ext of it) read in place of the tree: the features whose box lies within R of
+   // c, by one linear pass with the tree's own box test (the same set: a box within R of c lies within R + ext of the centre)
+   inline void FeatureRead(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, const std::vector<int> *const list = nullptr)
+   {
+      using RubberContact::BarNode;
+      const Features &ft = o.feat;
+      const FeatLinks &L = ft.links;
+      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
+      out.overlap = false;
+      out.peaks = 0;
+      out.delta = 0.0;   // piece 2b: no stale merged answer on a read that presses nothing
+      out.grad = 1.0;
+      out.reff = out.reffFar = 0.0;
+      out.normal = V3();
+      out.deep = -1;
+      out.patches.clear();
+      out.ids.clear();
+      thread_local std::vector<int> found, regNode, nodeFeat;
+      thread_local std::vector<BarNode> nodes;
+      thread_local std::vector<std::pair<int, int>> adj;
+      thread_local std::vector<RubberContact::PatchSum> patches;
+      found.clear();
+      nodes.clear();
+      adj.clear();
+      nodeFeat.clear();
+      if (list != nullptr)
+      {
+         for (const int i : *list)
+         {
+            V3 lo, hi;
+            FeatureBox(o, i, lo, hi);
+            if (RubberContact::BoxD2(lo, hi, c) <= R * R)
+               found.push_back(i);
+         }
+      }
+      else
+         RubberContact::QueryTree(ft.nodes, ft.order, [&o](const int i, V3 &lo, V3 &hi) { FeatureBox(o, i, lo, hi); }, c, R * R, found);
+      out.within = (int)found.size();
+      if (regNode.size() < (size_t)NR)
+         regNode.resize(NR, -1);
+      const auto add = [&](const int id, const double dist, const V3 &n, const int order, const double r, const V3 &t) {
+         nodes.push_back({ R - dist, n, order, r, t });
+         nodeFeat.push_back(id);
+      };
+      for (const int i : found)   // regions
+         if (i < NR)
+         {
+            const Region &rg = ft.regions[i];
+            const double h = rg.n.Dot(c) - rg.d, dist = std::abs(h);
+            if (dist >= R || dist <= 1e-12 || !RegionHolds(o, rg, c))
+               continue;
+            regNode[i] = (int)nodes.size();
+            add(i, dist, h < 0.0 ? rg.n * -1.0 : rg.n, 0, 0.0, V3());
+         }
+      const auto edgeT = [&o, &c](const EdgeFeat &ef) {
+         const V3 &a = o.vtx[ef.v0], d = o.vtx[ef.v1] - a;
+         const double dd = d.Dot(d);
+         return dd > 0.0 ? (c - a).Dot(d) / dd : -1.0;
+      };
+      const auto regionHolds = [&](const int r) { return r >= 0 && RegionHolds(o, ft.regions[r], c); };
+      for (const int i : found)   // edges
+         if (i >= NR && i < NR + NE)
+         {
+            const EdgeFeat &ef = ft.edges[i - NR];
+            const double t = edgeT(ef);
+            if (t < 0.0 || t > 1.0)
+               continue;
+            const V3 &a = o.vtx[ef.v0], &b = o.vtx[ef.v1];
+            const V3 q = RubberContact::SegNearest(a, b, c), dv = c - q;
+            const double dist = dv.Length();
+            if (dist >= R || dist <= 1e-12 || dv.Dot(L.tA[i - NR]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[i - NR]) > 0.0))
+               continue;   // (piece 2b: c outside the edge's normal cone)
+            const V3 ax = b - a;
+            add(i, dist, dv / dist, 0, dist, ax / ax.Length());
+         }
+      for (const int i : found)   // corners
+         if (i >= NR + NE)
+         {
+            const V3 &v = o.vtx[ft.corners[i - NR - NE]], dv = c - v;
+            const double dist = dv.Length();
+            if (dist >= R || dist <= 1e-12)
+               continue;
+            bool held = false;
+            const int k = i - NR - NE;
+            for (int x = L.cOff[k]; x < L.cOff[k + 1] && !held; x++)   // piece 2b: c beyond an incident edge's end (outside the corner's normal cone) or an incident region holds
+            {
+               const EdgeFeat &ef = ft.edges[L.cEdge[x] - NR];
+               const V3 d = ef.v0 == ft.corners[k] ? o.vtx[ef.v1] - o.vtx[ef.v0] : o.vtx[ef.v0] - o.vtx[ef.v1];
+               held = dv.Dot(d) > 0.0 || regionHolds(ef.ra) || regionHolds(ef.rb);
+            }
+            if (!held)
+               add(i, dist, dv / dist, 0, dist, V3());
+         }
+      for (const int i : found)   // humps: a crease edge between two pressing regions, at its segment's depth when pressed
+         if (i >= NR && i < NR + NE)
+         {
+            const EdgeFeat &ef = ft.edges[i - NR];
+            if (ef.rb < 0 || regNode[ef.ra] < 0 || regNode[ef.rb] < 0)
+               continue;
+            const V3 &a = o.vtx[ef.v0], &b = o.vtx[ef.v1];
+            const V3 q = RubberContact::SegNearest(a, b, c), dv = c - q;
+            const double dist = dv.Length();
+            if (dist <= 1e-12 || R - dist <= 0.0)
+               continue;
+            const double t = edgeT(ef);
+            const V3 ax = b - a;
+            const int k = (int)nodes.size();
+            add(i, dist, dv / dist, 1, dist, t > 0.0 && t < 1.0 ? ax / ax.Length() : V3());
+            adj.emplace_back(k, regNode[ef.ra]);
+            adj.emplace_back(k, regNode[ef.rb]);
+         }
+      for (const int i : found)
+         if (i < NR)
+            regNode[i] = -1;
+      if (nodes.empty())
+         return;
+      out.overlap = true;
+      const int top = RubberContact::DeepestNode(nodes);
+      const auto probeOf = [&](const int x, double &delta, V3 &n, double &reff, double &reffFar) {
+         delta = nodes[x].d;
+         n = nodes[x].n;
+         reff = FeatReff(o, nodeFeat[x], c, c - n * (R - delta), n, R, rho, reffFar);
+      };
+      probeOf(top, out.delta, out.normal, out.reff, out.reffFar);
+      out.grad = 1.0;
+      out.deep = nodeFeat[top];
+      const auto onePatch = [&]() {
+         FeatPatch p;
+         p.delta = out.delta;
+         p.normal = out.normal;
+         p.grad = out.grad;
+         p.reff = out.reff;
+         p.reffFar = out.reffFar;
+         p.deep = out.deep;
+         p.first = 0;
+         p.count = (int)nodeFeat.size();
+         out.ids.assign(nodeFeat.begin(), nodeFeat.end());
+         out.patches.push_back(p);
+      };
+      if (nodes.size() < 2)
+      {
+         out.peaks = 1;
+         onePatch();
+         return;
+      }
+      RubberContact::FoldSum sum;
+      out.peaks = RubberContact::MergeBars(nodes, adj, sum, &patches);
+      if (out.peaks <= 1)
+      {
+         onePatch();
+         return;
+      }
+      RubberContact::TubeProbe m;
+      m.delta = out.delta;
+      m.normal = out.normal;
+      sum.Finish(m);
+      out.delta = m.delta;
+      out.normal = m.normal;
+      out.grad = m.grad;
+      if (patches.size() <= 1)
+      {
+         onePatch();
+         return;
+      }
+      const std::vector<int> &np = RubberContact::NodePatch();
+      for (int p = 0; p < (int)patches.size(); p++)
+      {
+         FeatPatch fp;
+         RubberContact::TubeProbe q;
+         probeOf(patches[p].deep, q.delta, q.normal, fp.reff, fp.reffFar);
+         patches[p].sum.Finish(q);
+         fp.delta = q.delta;
+         fp.normal = q.normal;
+         fp.grad = q.grad;
+         fp.deep = nodeFeat[patches[p].deep];
+         fp.first = (int)out.ids.size();
+         for (int x = 0; x < (int)nodes.size(); x++)
+            if (np[x] == p)
+               out.ids.push_back(nodeFeat[x]);
+         fp.count = (int)out.ids.size() - fp.first;
+         out.patches.push_back(fp);
       }
    }
+   inline int FeatOfMeshEdge(const Object &o, const int f, const int e)   // a mesh edge (face f, edge e): its edge feature if on an outline, else f's region
+   {
+      const auto it = o.feat.links.edgeOf.find(EKey(o.tri[f][e], o.tri[f][(e + 1) % 3]));
+      return it != o.feat.links.edgeOf.end() ? it->second : o.feat.regionOf[f];
+   }
+   // the feature that holds a point q of face f (ClosestOnTriangle's kind: 0 its inside, 1 an edge, 2 a vertex; q its own bits): a face's inside or an edge or vertex inside a region
+   // -> the region; an outline edge -> its edge feature; a corner vertex -> the corner; another outline vertex -> the edge feature it lies inside (needs BuildFeatLinks)
+   inline int FeatOfPoint(const Object &o, const int f, const int kind, const V3 &q)
+   {
+      const Features &ft = o.feat;
+      const FeatLinks &L = ft.links;
+      const int reg = ft.regionOf[f];
+      if (kind == 0)
+         return reg;
+      const SurfaceTri &t = o.faces[f];
+      if (kind == 2)
+      {
+         const auto same = [&q](const V3 &p) { return q.x == p.x && q.y == p.y && q.z == p.z; };
+         const int v = same(t.a) ? o.tri[f][0] : same(t.b) ? o.tri[f][1] : o.tri[f][2];
+         return L.vCorner[v] >= 0 ? L.vCorner[v] : L.vEdge[v] >= 0 ? L.vEdge[v] : reg;
+      }
+      const V3 *vv[3] = { &t.a, &t.b, &t.c };
+      int e = 0;
+      double de = 1e30;
+      for (int k = 0; k < 3; k++)
+         if (const double d = SegDist(q, *vv[k], *vv[(k + 1) % 3]); d < de)
+         {
+            de = d;
+            e = k;
+         }
+      return FeatOfMeshEdge(o, f, e);
+   }
+   inline char FeatKind(const Object &o, const int id) { return id < 0 ? '-' : id < (int)o.feat.regions.size() ? 'R' : id < (int)(o.feat.regions.size() + o.feat.edges.size()) ? 'E' : 'C'; }
 
    // ---- the load's build: one call with every static object (the adapter), the report lines for the log ----
    struct Input
@@ -950,7 +1969,13 @@ namespace CoreSurf
          o.name = x.name;
          o.kind = x.kind;
          if (x.tris != nullptr)
+         {
             BuildMesh(o, *x.tris, *x.vid, x.holes);
+            const auto fa = std::chrono::steady_clock::now();
+            BuildFeatures(o);
+            o.feat.buildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fa).count();
+            w.featMs += o.feat.buildMs;
+         }
          else if (x.pts != nullptr && !x.band)
             BuildTube(o, *x.pts, x.tubeR);
          else
@@ -968,9 +1993,18 @@ namespace CoreSurf
          for (Object &o : w.objs)
             Check(o);
          w.checkMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
+         const auto c1 = std::chrono::steady_clock::now();
+         for (Object &o : w.objs)
+            CheckFeatures(o);
+         w.featCheckMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c1).count();
       }
       long faces = 0, flats = 0, multi = 0, cyl = 0, rings = 0, replaced = 0, left = 0, pieces = 0, tj = 0, tubes = 0, tori = 0, samples = 0, concave = 0;
       double worstFlat = 0.0, worstFlatBand = 0.0, worstCylRel = 0.0, worstRingRel = 0.0, worstDev = 0.0;
+      long fRegions = 0, fEdges = 0, fTwo = 0, fOpen = 0, fPair3 = 0, fCorners = 0, fMerges = 0, fUnclosed = 0, fSamples = 0, fMism = 0, fMiss = 0;   // the features' totals
+      int fMaxOut = 0;
+      double fOutSum = 0.0, fWorst = 0.0, fWorstBand = 0.0;
+      size_t fBytes = 0;
+      std::map<std::string, long> fMismBy;
       for (const Object &o : w.objs)
       {
          if (o.mesh)
@@ -1005,6 +2039,45 @@ namespace CoreSurf
                for (const std::string *n : { &o.noteFlat, &o.noteShape, &o.noteRing })
                   if (!n->empty())
                      rep.push_back("Core surfaces check: " + o.name + ": " + *n);
+            }
+            {
+               const Features &ft = o.feat;   // static features piece 1 (one line per object, may be cut at 1,023 chars)
+               std::snprintf(buf, sizeof(buf), "Core features: %s (%s): regions %d (flats %d, of faces a hole wall replaces %d; faces without region %d), edge features %d (two-region %d, open %d, from 3+ face pairings %d), "
+                             "corners %d, collinear merges %d, outline edges per region largest %d mean %.2f, unclosed loops %d, 3+ face edges inside a region %d, partners without area %d, feature bytes %zu, tree nodes %d, build %.2f ms",
+                             o.name.c_str(), o.kind.c_str(), (int)ft.regions.size(), ft.fromFlats, (int)ft.regions.size() - ft.fromFlats, ft.noRegion, (int)ft.edges.size(), ft.twoRegion, ft.open, ft.pair3, (int)ft.corners.size(),
+                             ft.merges, ft.maxOutline, ft.meanOutline, ft.unclosed, ft.inner3, ft.degPartner, ft.bytes, (int)ft.nodes.size(), ft.buildMs);
+               rep.push_back(buf);
+               if (g_on >= 2)
+               {
+                  std::string ms;
+                  for (const auto &[k, n] : ft.mism)
+                     ms += (ms.empty() ? "" : ", ") + k + " " + std::to_string(n);
+                  std::snprintf(buf, sizeof(buf), "Core features check: %s: %ld samples; (a) largest |features - today| %.3g m (%.3g of the float band); (b) kind mismatches %ld [%s]; (c) index misses %ld, index vs box scan differences %ld",
+                                o.name.c_str(), ft.samples, ft.worst, ft.worstBand, ft.kindMism, ms.c_str(), ft.idxMiss, ft.idxDiff);
+                  rep.push_back(buf);
+                  if (!ft.noteWorst.empty())
+                     rep.push_back("Core features check: " + o.name + ": (a) " + ft.noteWorst);
+                  for (const auto &[k, n] : ft.mismNote)
+                     rep.push_back("Core features check: " + o.name + ": (b) first " + k + " at " + n);
+               }
+               fRegions += (long)ft.regions.size();
+               fEdges += (long)ft.edges.size();
+               fTwo += ft.twoRegion;
+               fOpen += ft.open;
+               fPair3 += ft.pair3;
+               fCorners += (long)ft.corners.size();
+               fMerges += ft.merges;
+               fMaxOut = std::max(fMaxOut, ft.maxOutline);
+               fOutSum += ft.meanOutline * (double)ft.regions.size();
+               fBytes += ft.bytes;
+               fUnclosed += ft.unclosed + ft.noRegion;
+               fSamples += ft.samples;
+               fMism += ft.kindMism;
+               fMiss += ft.idxMiss + ft.idxDiff;
+               fWorst = std::max(fWorst, ft.worst);
+               fWorstBand = std::max(fWorstBand, ft.worstBand);
+               for (const auto &[k, n] : ft.mism)
+                  fMismBy[k] += n;
             }
             faces += o.facesIn;
             flats += o.flatSurfaces;
@@ -1051,6 +2124,24 @@ namespace CoreSurf
                     "T-junction faces %ld; flat dev/band max %.3g; profiles %d (non-convex turns %ld); build %.1f ms%s",
                     g_on, (int)w.objs.size(), faces, flats, multi, rings, cyl, replaced, left, pieces, tubes, tori, tj, worstDev, (int)w.profiles.size(), concave, w.buildMs, chk);
       rep.push_back(buf);
+      {
+         std::string tot;   // the features' totals line, whole
+         std::snprintf(buf, sizeof(buf), "Core features (core_surfaces %d): regions %ld, edge features %ld (two-region %ld, open %ld, from 3+ face pairings %ld), corners %ld, collinear merges %ld, "
+                       "outline edges per region largest %d mean %.2f, unclosed loops + faces without region %ld, feature bytes %zu, build %.1f ms (of the %.1f above)",
+                       g_on, fRegions, fEdges, fTwo, fOpen, fPair3, fCorners, fMerges, fMaxOut, fRegions > 0 ? fOutSum / (double)fRegions : 0.0, fUnclosed, fBytes, w.featMs, w.buildMs);
+         tot = buf;
+         if (g_on >= 2)
+         {
+            std::snprintf(buf, sizeof(buf), "; check %.1f ms, %ld samples: (a) largest |features - today| %.3g m (%.3g of the band), (b) kind mismatches %ld", w.featCheckMs, fSamples, fWorst, fWorstBand, fMism);
+            tot += buf;
+            for (const auto &[k, n] : fMismBy)
+               tot += (fMismBy.begin()->first == k ? " [" : ", ") + k + " " + std::to_string(n);
+            if (!fMismBy.empty())
+               tot += "]";
+            tot += ", (c) index misses + differences " + std::to_string(fMiss);
+         }
+         rep.push_back(tot);
+      }
       return rep;
    }
 }
