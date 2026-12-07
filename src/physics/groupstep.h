@@ -263,6 +263,27 @@ namespace GroupStep
       long lookups = 0, entries = 0, set = 0;
    };
    inline PieceStats pieceStats;
+   // reads piece 1 counters (ReadsDesign 3, 4; always on, cheap; logged every 1000 contact cycles and at the table's end, ContactSystem): each caller's reads probed or taken
+   // from the written result of the last Accept, and why a read had none to take (one count per read)
+   struct ReadStats
+   {
+      enum Caller { kStepStart, kAttempt, kEndBooks, kRing, kCallers };
+      enum Why { kOk, kNoAccept, kEnergy, kJoinStamp, kNotRead, kEvent, kCompact, kLocalHit, kNearList, kPose, kLineSearch, kNoiseStop, kOtherExit, kJoined, kZero, kWhys };
+      long long cycles = 0, probed[kCallers] = {}, taken[kCallers] = {}, why[kWhys] = {};
+      static const char *CallerName(const int c)
+      {
+         static const char *const n[kCallers] = { "step start", "attempt", "end books", "ringStep" };
+         return n[c];
+      }
+      static const char *WhyName(const int w)
+      {
+         static const char *const n[kWhys] = { "ok", "no Accept at this stamp (cycle's first step, a rebuild)", "energy step", "stamp of a mid-step join", "far or not read in the accepted Eval",
+                                               "event freeze", "compact read", "local_hit", "cycle near list (part)", "part pose (button cap moved, bat pulse, drop target phase)",
+                                               "line search, nothing in range", "noise stop", "other exit (x not the last Eval's)", "contact joined mid-step", "item zero set" };
+         return n[w];
+      }
+   };
+   inline ReadStats readStats;
    // patch_zero counters (running totals logged at 1, 2, 4, ...): items on the per-patch path at a cycle's start, first-sight patches, rule-5 joins at Accept, start merges
    // (F4), nets (a probe's raw patch with different zeros, F2)
    inline void PzCount(std::atomic<long long> &n, const char *what)
@@ -375,10 +396,12 @@ namespace GroupStep
       InList<RubberContact::PieceData, 16> pd;   // level_stiffness: each piece's depth (from the object's zero, as pat's), normal, geometry and neighbours (parallel to pc)
       int ne = 0;              // step pieces: the step-start probe's entries (en): the object's other convex pieces and ridges for the step rule; 0 from every other probe
       InList<HitEntry, 8> en;
+      int seg = -1;            // a static surface's probe: the face or segment its answer comes from (-1 none), so its step-start entries can be built from a written result (Shape::StartEntries)
       Hit() {}
       Hit(const Hit &o) { *this = o; }
       Hit &operator=(const Hit &o)
       {
+         seg = o.seg;
          ne = o.ne;
          en.Fit(ne);
          for (int j = 0; j < ne; j++)
@@ -456,6 +479,8 @@ namespace GroupStep
       virtual void Probe(const V3 &c, double R, Hit &h) const = 0;
       // the step-start probe (ChooseStep's, only): Probe, and a static surface also lists its other convex pieces and ridges in reach as entries (Hit::en; shared_step_only)
       virtual void ProbeStart(const V3 &c, const double R, Hit &h) const { Probe(c, R, h); }
+      // ProbeStart's entries from a probe already made at c (h: Probe's answer there, its seg kept): the step-start read from a written result (reads piece 1); none here
+      virtual void StartEntries(const V3 &, const double, Hit &) const {}
       virtual std::string Name() const { return std::string(); }   // diagnostics (VPX_GROUP_CLAMP_TRACE): its owner's name
       // link_windows (rule T, to-do 1.33): a static surface's links pressed on the step's straight move c0 -> c1, each with its window (ContactSurface::LinkWindows); none by default
       virtual void LinkWindows(const V3 & /*c0*/, const V3 & /*c1*/, std::vector<RubberContact::LinkWindow> &out) const { out.clear(); }
@@ -1164,6 +1189,9 @@ namespace GroupStep
       // step, and whether a ball went through it
       virtual void Accept(const double *x, int off, double h, bool onStop, double &driveJ, double &lossJ, bool &through) = 0;
       virtual void AfterStep(const Group &) {}   // the step taken and the balls moved: what the part keeps of its own shapes' contacts
+      // reads piece 1, after Accept: whether a probe of its surfaces now equals the accepted Eval's trial probe (its pose taken the same way); moved: a coordinate of it
+      // moved in the step. False keeps its contacts' written results unused (probed as before)
+      virtual bool ReadKept(const bool /*moved*/) const { return true; }
       // an energy step (Group::EnergyStep): the state kept and put back (its state records, the same the engine's snapshot copies); its bodies' kinetic energy and all their speeds times s; what a step's forces left for the next one is put back
       void SaveState()
       {
@@ -2716,17 +2744,21 @@ namespace GroupStep
          WipeEachUse(&item);
          for (Buf<Item> *b : { &law, &esI0 })
             WipeEachUse(b);
-         for (Buf<Hit> *b : { &hNow, &h1c, &hmc, &h0s })
+         for (Buf<Hit> *b : { &hNow, &h1c, &hmc, &h0s, &hW, &hL })
             WipeEachUse(b);
-         for (Buf<double> *b : { &d0s, &x, &resS, &stpS, &xPrevS, &stpPrevS, &trialS, &zeroS, &esRes, &xpS, &rpS, &rmS, &qEnd, &qMid, &qF, &fieldE0, &mlJii, &mlWork, &mlGm, &mlDq, &mlIm, &mlOut, &mlWg, &mlSnap, &mlDmis })
+         for (Buf<double> *b : { &d0s, &x, &resS, &stpS, &xPrevS, &stpPrevS, &trialS, &zeroS, &esRes, &xpS, &rpS, &rmS, &qEnd, &qMid, &qF, &fieldE0, &mlJii, &mlWork, &mlGm, &mlDq, &mlIm, &mlOut, &mlWg, &mlSnap, &mlDmis, &evX })
             WipeEachUse(b);
          WipeEachUse(&mlCt);
          for (Buf<Ball> *b : { &b1r, &bmr, &evB1, &evBm, &farB1, &farBm, &esB0 })
             WipeEachUse(b);
          for (Buf<V3> *b : { &aLast, &alphaLast, &fNetS, &evF, &evM, &evDc, &evDw, &evWm, &esA0, &esAl0, &warmA, &warmAl, &loadF })
             WipeEachUse(b);
-         for (Buf<char> *b : { &prevSlipS, &prevOnS, &farNow })
+         for (Buf<char> *b : { &prevSlipS, &prevOnS, &farNow, &wOk, &rdWhy, &rdKind })
             WipeEachUse(b);
+         for (Buf<long> *b : { &wSt, &lSt, &lVer, &lawSt })   // (reads piece 1)
+            WipeEachUse(b);
+         WipeEachUse(&wEv);
+         WipeEachUse(&lawK);
          for (Buf<int> *b : { &idxS, &partOff, &coordOff, &cUnk })
             WipeEachUse(b);
          WipeEachUse(&ie);
@@ -3071,6 +3103,7 @@ namespace GroupStep
                b[k] = std::decay_t<decltype(b[0])>();
          };
          grow(item); grow(law); grow(hNow); grow(h1c); grow(hmc); grow(d0s); grow(h0s); grow(ie); grow(farNow); grow(prevSlipS); grow(prevOnS); grow(szRec); grow(esI0);
+         grow(hW); grow(wSt); grow(wOk); grow(wEv); grow(rdWhy); grow(rdKind); grow(hL); grow(lSt); grow(lVer); grow(lawK); grow(lawSt);   // (reads piece 1)
          for (int a = 0; a < nb; a++)
          {
             if (s->onlyBall >= 0 && s->onlyBall != a)
@@ -3083,6 +3116,7 @@ namespace GroupStep
             it.s = sIdx;
          }
          stamp++;   // (every cached probe of the step's start is taken again)
+         joinStamp = stamp;   // (reads piece 1: the counters' reason)
          return k0;
       }
       // the owner's mid-step join, after each attempt: the number of shapes it added (> 0: the attempt runs again); allow false (past kJoinRounds): add none, -1 if one is waiting.
@@ -3103,6 +3137,7 @@ namespace GroupStep
          part.b.Grow((size_t)np + 1);
          partOff.Grow((size_t)np + 1);
          part.b[np++] = p;
+         pKept.resize((size_t)np, 1);   // (reads piece 1)
       }
 
       // After the balls and shapes are in: the contact list (every ball on every shape, every ball pair), with the touches already present
@@ -3126,6 +3161,15 @@ namespace GroupStep
             prevOnS.Grow(n);
             szRec.Grow(n);
             esI0.Grow(n);
+            for (Buf<long> *b : { &wSt, &lSt, &lVer, &lawSt })   // (reads piece 1)
+               b->Grow(n);
+            hW.Grow(n);
+            hL.Grow(n);
+            wOk.Grow(n);
+            wEv.Grow(n);
+            rdWhy.Grow(n);
+            rdKind.Grow(n);
+            lawK.Grow(n);
             size_t nU = 6 * (size_t)nb;
             for (int p = 0; p < np; p++)
                nU += part[p]->MaxDof();
@@ -3152,6 +3196,7 @@ namespace GroupStep
             for (int s = 0; s < ns; s++)
                carried = carried || shape[s]->part >= 0;
             x.Grow(nU);
+            evX.Grow(nU);   // (reads piece 1: the last Eval's move)
             resS.Grow(nU);
             stpS.Grow(nU);
             xPrevS.Grow(nU);
@@ -3259,7 +3304,7 @@ namespace GroupStep
          snprintf(t, sizeof(t), "|form=%.9g", FormEnergy(ball) * 1e6);
          return o + t;
       }
-      double Energy() const
+      double Energy(const bool written = false) const   // written: the cycle end's (reads piece 1): each touching item from the last Accept's written result, probed only with none
       {
          double e = 0.0;
          for (int i = 0; i < nb; i++)
@@ -3274,8 +3319,14 @@ namespace GroupStep
          for (int k = 0; k < ni; k++)
             if (item[k].touching)
             {
-               Hit hp;
-               Probe(item[k], ball, hp);
+               Hit hq;
+               const Hit *w = written ? Written(k, ReadStats::kEndBooks) : nullptr;
+               if (w == nullptr)
+               {
+                  Probe(item[k], ball, hq);
+                  w = &hq;
+               }
+               const Hit &hp = *w;
                e += item[k].Energy(hp, set.termEnergy) + item[k].ShearE(hp.delta);
                if (set.rollModel == 1)
                   e += item[k].RollE(hp.delta);   // (rolling and twist as the step stored them: pmMulti / pmLev, pmEr)
@@ -3306,8 +3357,14 @@ namespace GroupStep
       // one item's stored energy now: its squash and its shear (and rolling and twist) springs, as Energy counts them
       double ItemHeldJ(const int k) const
       {
-         Hit hp;
-         Probe(item[k], ball, hp);
+         Hit hq;
+         const Hit *w = Written(k, ReadStats::kEndBooks);   // reads piece 1 (ReadsDesign 4): the last Accept's written result, probed only with none
+         if (w == nullptr)
+         {
+            Probe(item[k], ball, hq);
+            w = &hq;
+         }
+         const Hit &hp = *w;
          double e = item[k].Energy(hp, set.termEnergy) + item[k].ShearE(hp.delta);
          if (set.rollModel == 1)
             e += item[k].RollE(hp.delta);   // (as Energy)
@@ -3537,6 +3594,7 @@ namespace GroupStep
          it.kStored = false;
          if (nowStamp == stamp)   // (the next point's freeze and start read the new zero)
             Probe(it, ball, hNow[k], true);
+         lSt[k] = lawSt[k] = 0;   // (reads piece 1: the step's kept start read and law read the new zero)
       }
       // hit_event F3, F4: each member judged at the state now (SlowForces' steady forces, the lasting test of 2.4 / 2.8); a member landed in this point (2) is a hit, not judged.
       // True: every member is open or lasting (the event ends)
@@ -6080,7 +6138,14 @@ namespace GroupStep
          {
             const Item &it = item[k];
             Hit &hp = hNow[k];   // kept: the step's start probes the same positions
-            Probe(it, ball, hp, true);   // (the step-start probe: a static surface's entries, step pieces)
+            if (const Hit *const w = Written(k, ReadStats::kStepStart))   // reads piece 1: the last Accept's written result, its step-start entries built from it (no probe)
+            {
+               hp = *w;
+               if (it.b < 0)
+                  shape[it.s]->StartEntries(ball[it.a].c, ball[it.a].R, hp);
+            }
+            else
+               Probe(it, ball, hp, true);   // (the step-start probe: a static surface's entries, step pieces)
             if (it.touching && hp.delta > 0.0)
             {
                const V3 f = hp.n * it.F(hp.delta) - it.xi * it.Kt(hp.delta);
@@ -6121,6 +6186,7 @@ namespace GroupStep
          for (int p = 0; set.lastingRule && p < np; p++)
             paDoneS[p] = 0;
          stepLasting = false;
+         niStep = ni;   // (reads piece 1: an item added after this joined mid-step)
          double hOld = set.hMax;   // (lasting_rule diagnostics: the contacts' step under the old rule)
          SlowForces(tpOn);
          V3 *const fNet = fNetS;
@@ -7624,6 +7690,87 @@ namespace GroupStep
       mutable Buf<Hit> hNow;
       mutable long nowStamp = -1;
       long stamp = 0;            // counts changes of the positions (Configure, Accept)
+      // reads piece 1 (ReadsDesign 3, 4): each item's written result, the end read of the Eval the step was accepted on, copied inside Eval from its own read (never from
+      // the trial cache h1c / hmc, which an untaken trial overwrites after the last Eval). Taken while wSt == stamp and wOk == kOk (Accept sets both): the next step's
+      // start read and the cycle end's books take it instead of probing
+      Buf<Hit> hW;
+      Buf<long> wSt;               // the stamp Accept made it valid for (0 none; every stamp in use is >= 1)
+      Buf<char> wOk;               // Accept's verdict: ReadStats::kOk, else why it is not taken
+      Buf<long long> wEv;          // the Eval that read it (evalSerial)
+      Buf<char> rdWhy;             // that read's own kind: kOk a probe, kEvent / kCompact not a probe, kNearList a part's read on the cycle list
+      mutable Buf<char> rdKind;    // item k's last end read by ProbeMove: kOk a probe, kEvent a frozen shift, kCompact a compact read
+      Buf<double> evX;             // the last Eval's move xv (its first evN unknowns): Accept takes its written results only on the same x
+      long long evalSerial = 0;
+      int evN = -1;
+      double evH = 0.0;
+      int exitWhy = 0;             // the solve's way out that put x back off its last Eval (kLineSearch, kNoiseStop), for the counters
+      long energyStamp = -1, joinStamp = -1;   // the stamp an energy step / a mid-step join left (for the counters)
+      mutable int niStep = 0;      // the items at the step's start (ChooseStep): one added after it joined mid-step
+      std::vector<char> pKept;     // each part's ReadKept at the last Accept (grown with the parts)
+      // a listed part contact's step-start read on its cycle list, once per step (not per attempt): valid while lSt == stamp and lVer == nearVer
+      mutable Buf<Hit> hL;
+      mutable Buf<long> lSt, lVer;
+      long nearVer = 1;            // counts changes of the cycle lists (CycleList resets)
+      // the law taken at the step's start from an unchanged start read, once per step (BeginAttempt): valid while lawSt == stamp (ChooseStep's copy, prepared with the
+      // reduced mass, is its own)
+      Buf<ContactLaw::Law> lawK;
+      mutable Buf<long> lawSt;
+      // a listed part contact's start read on its cycle list (nearOn), once per step: true with it in hL[k]; false: not listed, or a frozen event member (ProbeStartOf's)
+      bool StartListed(const int k, const int caller) const
+      {
+         const Item &it = item[k];
+         if (!nearOn || it.nearK < 0 || it.b >= 0 || shape[it.s]->part < 0 || (eventMode && k < (int)evFz.size() && evFz[(size_t)k].on))
+            return false;
+         if (lSt[k] == stamp && lVer[k] == nearVer)
+         {
+            readStats.taken[caller]++;
+            return true;
+         }
+         Probe(it, ball, hL[k]);
+         lSt[k] = stamp;
+         lVer[k] = nearVer;
+         lawSt[k] = 0;   // (its law is taken again from this read)
+         readStats.probed[caller]++;
+         return true;
+      }
+      // TakeLaw into law[k] (law[k] = item[k] already) from the start read h0; once: h0 is the step's unchanged start read, so the law taken at the step's first attempt is
+      // the same doubles: kept and put back (the Law part of law[k]) instead of taken again
+      void TakeLawOnce(const int k, const Hit &h0, const bool once)
+      {
+         if (once && lawSt[k] == stamp)
+         {
+            static_cast<ContactLaw::Law &>(law[k]) = lawK[k];
+            return;
+         }
+         TakeLaw(law[k], h0);
+         lawSt[k] = 0;
+         if (!once)
+            return;
+         lawK[k] = static_cast<const ContactLaw::Law &>(law[k]);
+         lawSt[k] = stamp;
+      }
+      // the written result of item k, or null with why not counted (caller: ReadStats::Caller); Probe's answer at the positions now when not null
+   public:
+      const Hit *Written(const int k, const int caller) const
+      {
+         int why = ReadStats::kOk;
+         if (wSt[k] != stamp)
+            why = stamp == energyStamp ? ReadStats::kEnergy : stamp == joinStamp ? ReadStats::kJoinStamp : ReadStats::kNoAccept;
+         else if (wOk[k] != ReadStats::kOk)
+            why = wOk[k];
+         else if (item[k].dZero != 0.0 || !item[k].tZero.empty())   // (a zero set since: LawOpen, StartMerges)
+            why = ReadStats::kZero;
+         if (why == ReadStats::kOk)
+         {
+            readStats.taken[caller]++;
+            return &hW[k];
+         }
+         readStats.probed[caller]++;
+         readStats.why[why]++;
+         return nullptr;
+      }
+
+   private:
       Buf<Hit> h1c, hmc;
       Buf<double> d0s;
       Buf<Hit> h0s;   // the start's terms (hinge_piece_sum; nt 0 otherwise)
@@ -7846,6 +7993,7 @@ namespace GroupStep
             cycReach[(size_t)i] = std::max(cycReach[(size_t)i], ball[i].reachS);   // (the grouping's travel: the feed energy given all to this ball, its forces as the drive)
          }
          std::fill(cycHas.begin(), cycHas.end(), (char)0);
+         nearVer++;   // (reads piece 1: a listed start read is read again)
       }
       // the part finder, after the solve: the inside check of every ball with a listed contact at the move's middle and end (its centre within its reach of where the cycle's
       // query was made). Outside: the query again from the ball's solved place, its reach ContactReachM over the cycle's length T (at least the time left from this step's start, this
@@ -7872,6 +8020,7 @@ namespace GroupStep
             for (int j = 0; j < ni; j++)
                if (item[j].a == it.a && (size_t)j < cycHas.size())
                   cycHas[(size_t)j] = 0;
+            nearVer++;   // (reads piece 1: a listed start read is read again)
             if (partFinderProf)
                partFinderCount[typeid(*part[shape[it.s]->part]).name()].requeries++;
          }
@@ -7897,6 +8046,7 @@ namespace GroupStep
             for (int j = 0; j < ni; j++)
                if (item[j].b < 0 && shape[item[j].s]->part == p && (size_t)j < cycHas.size())
                   cycHas[(size_t)j] = 0;
+            nearVer++;   // (reads piece 1: a listed start read is read again)
             if (partFinderProf)
                partFinderCount[typeid(*part[p]).name()].rangeRuns++;
          }
@@ -8054,6 +8204,10 @@ namespace GroupStep
       // the probes of a move: at its end and its middle (a carried surface moves with its part's coordinates)
       void ProbeMove(const Item &it, const Ball *b1, const Ball *bm, Hit &h1, Hit &hm) const
       {
+         const int kRd = (int)(&it - &item[0]);   // (reads piece 1: the kind of this read, for the written result)
+         char *const rdK = kRd >= 0 && kRd < ni ? &rdKind[kRd] : nullptr;
+         if (rdK != nullptr)
+            *rdK = ReadStats::kOk;
          if (eventMode)   // hit_event F2: an event member pressed at its freeze: its frame frozen there, shifted to the trial (FrozenShift), no probe
          {
             const int k = (int)(&it - &item[0]);
@@ -8061,6 +8215,8 @@ namespace GroupStep
             {
                FrozenShift(k, b1, (const double *)qEnd, h1);
                FrozenShift(k, bm, (const double *)qMid, hm);
+               if (rdK != nullptr)
+                  *rdK = ReadStats::kEvent;
                if (FrozenCheckOn())   // (diagnostic: the live probe beside it; its worst depth difference over the event)
                {
                   const Shape *const sh = it.b < 0 ? (const Shape *)shape[it.s] : nullptr;
@@ -8088,6 +8244,8 @@ namespace GroupStep
                static std::atomic<long long> nRead { 0 }, nOff { 0 };
                if (CompactRead(k, b1, h1) && CompactRead(k, bm, hm))
                {
+                  if (rdK != nullptr)
+                     *rdK = ReadStats::kCompact;
                   CpCount(nRead, 1, "compact read pairs (end + mid)", pfMs);
                   if (CompactCheckOn())
                   {
@@ -8689,6 +8847,7 @@ namespace GroupStep
                it.dZero = std::max(it.dZero, e.second);
             if (nowStamp == stamp)   // the step's start probe kept for the next attempt (BeginAttempt) reads the new zeros
                Probe(it, ball, hNow[k], true);
+            lSt[k] = lawSt[k] = 0;   // (reads piece 1: the step's kept start read and law read the new zeros)
             any = true;
          }
          return any;
@@ -9993,6 +10152,10 @@ namespace GroupStep
                EP().evalsJ++;
          }
          evalCount++;
+         evalSerial++;   // (reads piece 1: the reads of this Eval, and its move, for Accept)
+         evN = nUnk;
+         evH = h;
+         std::memcpy((double *)evX, xv, sizeof(double) * (size_t)nUnk);
          struct EcEval   // VPX_EVAL_COST (diagnostic): this Eval's wall time, before the item loop and after it (the parts' own Eval apart); read only by the cost row
          {
             const bool on = EvalCostOn();
@@ -10267,6 +10430,15 @@ namespace GroupStep
             }
             else
                ProbeMove(it, b1, bm, h1, hm);
+            {   // reads piece 1: the written result, this Eval's own end read (Accept takes it if this Eval is the accepted one)
+               const bool listed = nearOn && it.b < 0 && it.nearK >= 0 && shape[it.s]->part >= 0;
+               const char why = rdKind[k] != ReadStats::kOk ? rdKind[k] : listed ? (char)ReadStats::kNearList
+                                : it.dZero != 0.0 || !it.tZero.empty() ? (char)ReadStats::kZero : (char)ReadStats::kOk;   // (a zero: Accept's follow-out may change it after this read)
+               wEv[k] = evalSerial;
+               rdWhy[k] = why;
+               if (why == ReadStats::kOk)
+                  hW[k] = h1;
+            }
             const bool cpt = CompactOn(k);   // compact_contact: one face's inside, read by its plane: one friction group, no patch work (below)
             EpLap(epOpen);
             const double d0 = d0s[k], d1 = h1.delta, dm = hm.delta;
@@ -11962,11 +12134,18 @@ namespace GroupStep
             if (farNow[k] || it.b >= 0 || it.s < 0 || shape[it.s] == nullptr || shape[it.s]->part < 0)
                continue;
             const int p = shape[it.s]->part;
-            Hit h0;
-            if (nowStamp == stamp && it.nearK < 0)   // (as BeginAttempt takes the start)
-               h0 = hNow[k];
+            Hit hq;   // (as BeginAttempt takes the start: no copy; a listed one's once per step, reads piece 1)
+            const Hit *h0p = &hq;
+            if (nowStamp == stamp && it.nearK < 0)
+               h0p = &hNow[k];
+            else if (StartListed(k, ReadStats::kAttempt))
+               h0p = &hL[k];
             else
-               ProbeStartOf(k, h0);   // (hit_event: a frozen member's frame)
+            {
+               ProbeStartOf(k, hq);   // (hit_event: a frozen member's frame)
+               readStats.probed[ReadStats::kAttempt]++;
+            }
+            const Hit &h0 = *h0p;
             double a = d0s[k] - h0.grad * h0.n.Dot(V3(x[6 * it.a], x[6 * it.a + 1], x[6 * it.a + 2]));
             for (int j = 0; j < h0.nc; j++)
             {
@@ -12173,7 +12352,8 @@ namespace GroupStep
       // is taken shorter; speeds too small to pay for any move turn back: no move, no change in energy. The next step starts from a new state and goes back to the solve.
       double EnergyStepCore(const double hTry)
       {
-         struct InEnergy { bool &f; explicit InEnergy(bool &b) : f(b) { f = true; } ~InEnergy() { f = false; } } inEnergy(histInEnergy);   // (diagnostics: the history's label)
+         struct InEnergy { bool &f; explicit InEnergy(bool &b) : f(b) { f = true; } ~InEnergy() { f = false; } } inEnergy(histInEnergy);
+         struct EsStamp { long &e; const long &s; ~EsStamp() { e = s; } } esStamp { energyStamp, stamp };   // (reads piece 1: the stamp it leaves, the counters' reason)   // (diagnostics: the history's label)
          const NearOff nearOff(nearOn);
          nearAll = true;   // (its explicit moves are not checked against a list: every piece)
          const double E0 = Energy();
@@ -12380,14 +12560,27 @@ namespace GroupStep
             skipTripAttempts++;
             skipTripItems += ni;
          }
+         exitWhy = 0;   // (reads piece 1)
          for (int k = 0; k < ni; k++)
          {
-            Hit h0;
+            // the start read: the step start's (no copy); a listed part contact's on its cycle list, once per step (reads piece 1); else probed
+            Hit hq;
             const bool fromNow = nowStamp == stamp && item[k].nearK < 0;
-            if (fromNow)   // (a listed contact's start takes its list's terms: probed again)
-               h0 = hNow[k];
+            bool once = fromNow;   // (the law below: taken once per step from an unchanged start read)
+            const Hit *h0p = &hq;
+            if (fromNow)
+               h0p = &hNow[k];
+            else if (StartListed(k, ReadStats::kAttempt))
+            {
+               h0p = &hL[k];
+               once = true;
+            }
             else
-               ProbeStartOf(k, h0);   // (hit_event: a frozen member's frame)
+            {
+               ProbeStartOf(k, hq);   // (hit_event: a frozen member's frame)
+               readStats.probed[ReadStats::kAttempt]++;
+            }
+            const Hit &h0 = *h0p;
             if (set.compactContact)
                CompactBegin(k, h0, fromNow);   // (compact_contact: this attempt's record, or none)
             d0s[k] = h0.delta;
@@ -12439,7 +12632,7 @@ namespace GroupStep
             }
             law[k] = item[k];
             if (!item[k].touching)
-               TakeLaw(law[k], h0);
+               TakeLawOnce(k, h0, once);
          }
          if (oneTrip)   // (the law is per item: taking it after the trip changes no sum)
          {
@@ -12453,7 +12646,7 @@ namespace GroupStep
                   continue;
                }
                law[k] = item[k];
-               TakeLaw(law[k], skDefH[j]);
+               TakeLawOnce(k, skDefH[j], nowStamp == stamp && item[k].nearK < 0);
             }
          }
          for (int i = 0; nf > 0 && i < nb; i++)
@@ -12913,6 +13106,7 @@ namespace GroupStep
                for (int a = 0; a < nU; a++)   // nothing shorter is in range: go on from where the move started
                   x[a] = xPrev[a];
                InRange(x);
+               exitWhy = ReadStats::kLineSearch;   // (reads piece 1: the counters' reason if Accept takes this x unread)
             }
             back = 0;
             rnPrev = rn;
@@ -13160,8 +13354,11 @@ namespace GroupStep
                         return false;
                      }
                      if (set.tolEndRes > 0.0)
+                     {
                         for (int a = 0; a < nU; a++)
                            x[a] = xPrev[a];
+                        exitWhy = ReadStats::kNoiseStop;   // (reads piece 1: the counters' reason)
+                     }
                      converged = true;
                      books.noiseStops++;
                      break;
@@ -13309,9 +13506,13 @@ namespace GroupStep
          PinHeld(h);   // (a held ball's move: given)
          for (int p = 0; p < np; p++)   // before the balls move: a part reads their state at the step's start
          {
+            bool moved = false;   // (reads piece 1: a coordinate of the part moved in the step)
+            for (int c = coordOff[p]; c < coordOff[p] + part[p]->NumCoords(); c++)
+               moved = moved || (cUnk[c] >= 0 ? x[cUnk[c]] : ci[c].given) != 0.0;
             double dJ = 0.0, lJ = 0.0;
             bool thr = false;
             part[p]->Accept(x, partOff[p], h, onStop, dJ, lJ, thr);
+            pKept[(size_t)p] = part[p]->ReadKept(moved) ? 1 : 0;
             books.driveJ += dJ;
             books.partLossJ += lJ;
             books.through = books.through || thr;
@@ -13451,6 +13652,26 @@ namespace GroupStep
                books.through = true;
          }
          stamp++;
+         {   // reads piece 1 (ReadsDesign 3): the accepted Eval's own reads become the written results for this stamp, where a probe now gives the same answer
+            const bool xSame = evN == nUnk && evH == h && std::memcmp((const double *)evX, (const double *)x, sizeof(double) * (size_t)nUnk) == 0;
+            const char gWhy = set.localHit ? (char)ReadStats::kLocalHit : xSame ? (char)ReadStats::kOk : exitWhy != 0 ? (char)exitWhy : (char)ReadStats::kOtherExit;
+            for (int k = 0; k < ni; k++)
+            {
+               const Item &it = item[k];
+               char w = wEv[k] != evalSerial ? (char)ReadStats::kNotRead : rdWhy[k];
+               if (w == ReadStats::kOk)
+                  w = gWhy;
+               if (w == ReadStats::kOk && k >= niStep)
+                  w = ReadStats::kJoined;
+               if (w == ReadStats::kOk && (it.dZero != 0.0 || !it.tZero.empty()))
+                  w = ReadStats::kZero;
+               if (w == ReadStats::kOk && it.b < 0 && shape[it.s]->part >= 0 && !pKept[(size_t)shape[it.s]->part])
+                  w = ReadStats::kPose;
+               wOk[k] = w;
+               wSt[k] = stamp;
+            }
+            exitWhy = 0;
+         }
          books.driveJ += driveW;
          books.steps++;
          books.rounds += lastRounds;

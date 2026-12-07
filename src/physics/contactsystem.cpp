@@ -2455,6 +2455,7 @@ struct ContactSystemImpl
       {
          int seg;
          ProbeSeg(c, R, h, seg);
+         h.seg = seg;   // (reads piece 1: the step-start entries from a written result, StartEntries)
       }
       // step pieces (runs/2026-11-22-ringcap design 2.3-2.7): the step-start probe: Probe, then a static surface's other convex pieces and its ridges, each with its gap and
       // normal, as entries for the step rule (no force, no state)
@@ -2462,8 +2463,15 @@ struct ContactSystemImpl
       {
          int seg;
          ProbeSeg(c, R, h, seg);
+         h.seg = seg;
+         StartEntries(c, R, h);
+      }
+      // ProbeStart's entries from Probe's answer h at c (its seg): the same entries whether the probe was made here or is a written result (reads piece 1)
+      void StartEntries(const V3 &c, const double, GroupStep::Hit &h) const override
+      {
          if (mp != nullptr)
             return;
+         const int seg = h.seg;
          thread_local RubberContact::RidgeStart rsS;   // (the probe's own patches and passes: the ridges)
          rsS.pieces.Clear();
          rsS.pieces.off.clear();
@@ -3355,8 +3363,14 @@ struct ContactSystemImpl
             else if (isSurf(gi.s))
             {
                const SurfaceShape *const sh = static_cast<const SurfaceShape *>(g.shape[gi.s]);
-               GroupStep::Hit hp;
-               sh->Probe(g.ball[gi.a].c, g.ball[gi.a].R, hp);
+               GroupStep::Hit hq;
+               const GroupStep::Hit *hw = g.Written(k, GroupStep::ReadStats::kRing);   // reads piece 1 (ReadsDesign 4): the last Accept's written result, probed only with none
+               if (hw == nullptr)
+               {
+                  sh->Probe(g.ball[gi.a].c, g.ball[gi.a].R, hq);
+                  hw = &hq;
+               }
+               const GroupStep::Hit &hp = *hw;
                if (sh->mp != nullptr)   // what its Hit is, the part decides; a touch that starts again within the release gap is the same touch
                {
                   SurfaceContact &sc = *const_cast<SurfaceContact *>(sh->it);
@@ -4264,7 +4278,7 @@ struct ContactSystemImpl
       if (hasPart)   // rule 8
       {
          static const void *warnedFail = nullptr, *warnedBook = nullptr, *warnedGain = nullptr;
-         const double gain = g.Energy() - partE0 + g.books.Losses() - g.books.driveJ;
+         const double gain = g.Energy(true) - partE0 + g.books.Losses() - g.books.driveJ;   // (reads piece 1: the end's touching items from the last Accept's written results)
          if (!ok && warnedFail != g_pplayer)
          {
             warnedFail = g_pplayer;
@@ -5429,6 +5443,21 @@ void ContactSystem::SleepWake(const HitBall *const ball, const char *const cause
    ContactSystemImpl::SleepWakeBall(ball, cause);
 }
 
+// reads piece 1 (ReadsDesign 3, 4): the reads per contact cycle by caller, probed or taken from a written result, and why none was taken (running totals)
+static void LogReadStats(const char *const when)
+{
+   const GroupStep::ReadStats &r = GroupStep::readStats;
+   const double n = r.cycles > 0 ? (double)r.cycles : 1.0;
+   std::ostringstream o;
+   o << "Reads piece 1" << when << ": " << r.cycles << " cycles; per cycle probed / taken:";
+   for (int c = 0; c < GroupStep::ReadStats::kCallers; c++)
+      o << " " << GroupStep::ReadStats::CallerName(c) << " " << r.probed[c] / n << " / " << r.taken[c] / n << ";";
+   o << " no written result (counts):";
+   for (int w = 1; w < GroupStep::ReadStats::kWhys; w++)
+      o << " " << GroupStep::ReadStats::WhyName(w) << " " << r.why[w] << ";";
+   PLOGI << o.str();
+}
+
 void ContactSystem::Step(const double cycleS)
 {
    g_cycleS = cycleS;
@@ -5437,6 +5466,8 @@ void ContactSystem::Step(const double cycleS)
    ContactSystemImpl::StepBalls(cycleS);
    if (cycleS > 0.0)
       g_placed.clear();
+   if (cycleS > 0.0 && ++GroupStep::readStats.cycles % 1000 == 0)   // reads piece 1 counters (diagnostics: the running totals)
+      LogReadStats("");
 }
 
 double ContactSystem::CycleS()
@@ -5630,6 +5661,8 @@ namespace
 // still alive. Only bookkeeping goes; no ball's place, velocity or spin is touched.
 void ContactSystem::EndTable()
 {
+   LogReadStats(" (play end)");   // (reads piece 1 counters: the totals; then cleared for the next play)
+   GroupStep::readStats = GroupStep::ReadStats();
    size_t notInPlay = 0;   // entries whose ball is not in the player's list (should be 0: a ball leaving play is removed); compared by address only, never read
    for (const BallContact &e : g_engaged)
       if (g_pplayer == nullptr || std::none_of(g_pplayer->m_vball.begin(), g_pplayer->m_vball.end(), [&e](const Ball *b) { return &b->m_hitBall == e.ball; }))

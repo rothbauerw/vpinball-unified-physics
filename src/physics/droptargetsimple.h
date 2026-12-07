@@ -180,8 +180,13 @@ namespace DropSimple
       {
          driveJ = lossJ = 0.0;   // (the group books the given move's work on the balls as a drive)
          through = false;
+         const int ph0 = phase;
          Advance(h);
+         phaseMoved = phase != ph0;
       }
+      // reads piece 1: a phase change in the step sets z to the travel's end (and may make it not solid): a probe now is not the trial's
+      bool ReadKept(bool) const override { return !phaseMoved; }
+      bool phaseMoved = false;   // (not state: the last Accept's, read right after it)
       void ScaleSpeeds(const double s) override { rate *= s; }
       std::string StartNote() const override
       {

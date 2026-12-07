@@ -53,6 +53,11 @@ Sections: 1 zero point out, push-out in; 2 cycle start; 3 between steps; 4 cycle
 - Read fresh: a contact out of reach in the last step (no result), a contact joined mid-step, every contact after an energy step (it moves the balls).
 - Retries of a step reference the start results (no copies); a moving part is not re-read per retry; the law is taken once per step.
 
+BUILT with section 4 as reads piece 1 (2026-12-07, runs/2026-12-07-reads-p1): byte-identical ball paths on C1, Gorgar MB and stress v2, snapshot
+self-test 0 of 15001. Kept fresh in piece 1 (counted, for the next piece): the two solve exits, the button cap / bat pulse / drop target phase, hinge
+cycle-list items, items with a zero (ball-pair zeros from the test driver's respawn placing a ball on another, testdriver.cpp:42). C1 step-start reads:
+14.4 probed + 6.2 taken from the written result per cycle.
+
 ## 4. Cycle end: no reads (AGREED by the user 2026-12-06)
 - Every end value comes from the results written at the last Accept: the energy books (ShapesContactJ / PartContactJ -> ItemHeldJ, g.Energy() of part
   groups), the hit event's normal and speed (ringStep CS:3359), the read kept for the next cycle (section 2). Zero-only carry-out reads went in section 1.

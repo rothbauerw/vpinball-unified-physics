@@ -553,8 +553,12 @@ namespace BatGroup
          plungerPinned = true;
          return true;
       }
+      // reads piece 1: during a coil pulse Accept moves the pivot by the pulse (MovePivot), where the trial added its move to the pivot now: a probe now is not the trial's
+      bool ReadKept(bool) const override { return !pulseInStep; }
+      bool pulseInStep = false;   // (not state: the last Accept's, read right after it)
       void Accept(const double *x, const int off, const double h, const bool onStop, double &driveJ, double &lossJ, bool &through) override
       {
+         pulseInStep = pulse.active;
          double stopJ = pendingStopJ, capJ = 0.0;
          pendingStopJ = 0.0;
          hitStop = false;

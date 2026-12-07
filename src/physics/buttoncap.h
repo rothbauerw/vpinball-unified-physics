@@ -141,6 +141,8 @@ namespace ButtonCap
    class Part : public GroupStep::BodyPart, public CapState
    {
    public:
+      // reads piece 1: a probe after Accept rounds the cap's place as (q + dq) where the trial took q + dq term by term (ProbeSurface): equal only when it did not move
+      bool ReadKept(const bool moved) const override { return !moved; }
       Part()
       {
          KeepState<CapState>(this);
