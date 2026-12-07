@@ -3,6 +3,7 @@
 // Step 1: the entry point, the engine gate and the cycle's step (gather, islands, per-island substeps, write-back) live here.
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -46,6 +47,7 @@ namespace ContactSystem
    // called once per cycle. Step stores it for the parts and cords advanced alone after it (CycleS). Its events (ball-ball callbacks, part hits, the parts' own events) are only queued here.
    void Step(double cycleS);
    double CycleS();   // the cycle in seconds, as the last Step was given it
+   uint64_t CycleNumber();   // the contact cycle's number: counted once at the start of every Step (ReadsDesign 6: what is computed once per cycle is kept with it; 0 = before the first)
    // The load (to-do 1.51, runs/2026-11-21-ball-state/design.md 3): once per cycle at its start, before the pile sleep, the magnets and the step, every ball's owned state
    // (HitBall::m_own) is brought up to its floats: a part whose floats are what the engine last wrote keeps its exact double; a part changed outside the engine takes the float;
    // a changed position (or a ball's first load) is a placement (GroupStepDesign 17.4: no work, the zero takes it; the None zones judge it where it is). Every load in the
@@ -121,6 +123,7 @@ namespace ContactSystem
       {
          std::vector<int> members;
          std::vector<std::pair<int, int>> edges;
+         std::vector<int> edgeIdx;   // each edge's index in Build's edges (the cycle's pairs: their records, ReadsDesign 6)
       };
       std::vector<Island> list;   // only the first count entries are live this cycle (the rest keep their buffers)
       size_t count = 0;

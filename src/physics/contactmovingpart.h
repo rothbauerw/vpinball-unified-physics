@@ -323,6 +323,10 @@ public:
    virtual double CullDist(const V3 &c) const { return CycleRegionDist(c, cullT, cullE); }
    virtual std::string RegionNote(double /*E*/, double /*T*/) const { return std::string(); }   // (the log, once per table start: how its region is built; empty = nothing to tell)
    double cullT = 0.0, cullE = 0.0;   // (the cycle and the table's energy CullCycle was set for, s and J; not part of the state: set every cycle)
+   // the energy bound's per-part terms of this contact cycle (ReadsDesign 6): its EnergyCap (J), aLin (J^0.5) and aHertz (J^0.6), computed once in the cull's bound (ContactSystem CullPrepare,
+   // an enabled, contact-on part) and read by every round of the grouping's (ReachEnergy) in the same cycle; capCycle: the contact cycle they belong to (0 = none). Not part of the state
+   uint64_t capCycle = 0;
+   double capJ = 0.0, capA = 0.0, capH = 0.0;
    // the part's state as a short text for the log (an engagement of a ball with a part that is moving is the case to look at)
    virtual std::string StateNote() const { return std::string(); }
    // A part on the group step (docs/unified-physics/GroupStepDesign.txt 18): the engine moves it with the balls in one solve and holds its shapes. Null: the part is on the old loop until it moves over. No part implements these yet.
