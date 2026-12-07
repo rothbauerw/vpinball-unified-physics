@@ -151,7 +151,7 @@ e. Every test run writes its pass/fail report to disk the day it runs.
   Catches it: none yet (each piece states its steps per cycle before it is built; the group book's steps per cycle measured after every piece).
 - A slope checked against the textbook force, not the solver's push: P2a's turn term was exact for the force but 4-19 % off the code's Gonzalez chord push, and a damping
   brief used a simpler law than the one the table runs (two builds lost; runs/2026-11-22-per-peak). A paper model that clipped depth before dividing reported an 18-55 %
-  slope gap the code does not have. Catches it: a paper model built from the code's own formulas, every term against finite differences of that model (CLAUDE.md 4).
+  slope gap the code does not have. Catches it: the engine's per-contact check, every term against central differences of the contact's own forces (CLAUDE.md 4).
 - A noise threshold sized by a value that cancels to zero: a gap row's Gonzalez mismatch was ignored below 16 eps |g|, but on the stop g's terms cancel (g ~ 1e-19 m of ~1e-2 m terms),
   so their rounding read as a mismatch and became a false force: a resting skirt took 298 halvings and 12 energy steps. Size it by the terms (runs/2026-11-22-stops/b1_results.md 5).
   Catches it: a resting case on the offline test part (halvings and work faults per step).

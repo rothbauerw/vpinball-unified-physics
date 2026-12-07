@@ -113,6 +113,9 @@ Bodies and surfaces (all owned by the engine, none from stock):
   b2-4a. [AGREED 12-07 (user), replaces b2-4's inner solve and paper 22's spec] The tilt is a FORMULA, no solve: the total moment about the pivot of every ball's
      force on the skirt (each its contact force from the squash, averaged over the step; one ball or several, the terms add), read backwards on the resistance
      curve (c, with the damper b2-9) for the size, its direction the moment's direction; past beta_f held at beta_f (d).
+  b2-1a. [12-07, user: "Use the single rotation, recheck the taper term first, and do all the remaining work in 1 build"] The tilt is ONE rotation about a
+     horizontal axis along w (rotation vector, |w| = the tilt exactly), as b defines it, not two Euler angles (1a built Euler x-then-y, accepted by the lead
+     as an approximation without re-tying the papers: replaced). Papers 24b/25b's formulas then hold; the taper term is rechecked with the code's tapered profile.
   b2-4b. [AGREED 12-07 (user)] That formula IS the equation of b2-1's two tilt unknowns in the one outer solve: resistance + damper = the sum of the balls'
      moments, solved with the balls' own rows. NO inner solve (b2-4's inner balance and papers 21-22's inner solves are dropped; they were the lead's addition
      and the source of their failures).
@@ -133,6 +136,7 @@ Bodies and surfaces (all owned by the engine, none from stock):
      the skirt is back, and the damper takes what is left. Size [TUNED, not measured]: ball on the skirt about 31.5 N/m at the edge (paper 21 d), rolling ball
      0.113 kg: 16.7 rad/s; half of critical, c_t = 1.9e-3 N m s/rad (1.9 N s/m at the rim): a placed ball settles within a few swings. Time constant c_t / (r K_F)
      about 17 ms, far longer than a step. Paper 21 also left out the ball's playfield contact (rolling loss, friction): the next paper includes it as the engine has it.
+     [12-07, user: "Yes, make it a setting"] c_t is an ini key: skirt_damping_ns_per_m, the force at the rim per rim speed, default 1.9 [TUNED] (c_t = value x r_rim^2), beside f's keys.
   b2. [SUPERSEDED 12-07 by b2-1; DRAFT 12-06] How the tilt enters the solve, from the physics. Replaces b's "the engine's massless rule ... MasslessEnergy": the head's massless
      rows, end push and energy correction came from the stand-up work (commit 0297e048e, 11-19) and are not used (user 12-06). b's physics stays: one force balance
      of every ball-skirt contact force (normal, damping, friction, rolling) against grad V, no modes, two balls share the one tilt.
@@ -190,6 +194,24 @@ Bodies and surfaces (all owned by the engine, none from stock):
        the stop whose P comes out negative is solved again free. No impact law, no rest rule, no bounce of its own (massless): a ball meets the skirt as a
        fixed surface through the shared contact path, and its own contact gives any bounce. V is unchanged while on the stop: the stop stores and returns nothing.
      - To check on paper before the brief: that the free/on decision cannot flip back and forth inside one step (one ball, two balls), and the energy books.
+  d2. [12-07, user: "Ok, I agree" (the re-solve on the stop); details below are the lead's, for review] Arriving at the stop inside a step.
+     Found (runs/2026-12-07-skirt-lead/log.md, tp1): the skirt's stop is in no step prediction (StopsNow lists the ring's two only), so a free step that ends past
+     beta_f is caught by the old stop search, the net (WARN, one per table start; every massless ring drive since piece 1b; up to 80 solves).
+     Physics: the skirt has no inertia, so reaching beta_f is not an impact: no speed changes, only which equation holds (as release, b2-4: no step end there).
+     Rule: a free solve that ends past beta_f is solved again over the SAME step on the stop (one extra solve per arrival, no step end, no go-back, no net).
+     - On the stop the coordinates are (size b, direction phi); over the arrival step the size moves from |w0| to beta_f, given, linear in the step's fraction s,
+       the direction from phi0 + s dphi (the unknown). A step that starts on the stop has |w0| = beta_f: today's stop path unchanged.
+     - The size row is the playfield: P = the balls' moment along the size less V's discrete gradient along it less the damper's share. P >= 0 kept; P < 0: freed,
+       solved free again; past again in the same step: stays on the stop (once per step, as the ring). The stop's work P x (beta_f - |w0|) is booked as its loss:
+       never a gain (P >= 0, the move >= 0), first order in the part of the step before beta_f.
+     - Shared path: a stop reached by a coordinate with no inertia is pinned on any crossing (Part interface, default off), not only within kOnStop at the start.
+       The search's onStop entry for the skirt (Accept) is then unused and deleted.
+     Gives up: the playfield's push acts over the whole arrival step instead of from the arrival instant (a loss, never a gain, measured per arrival).
+     Rows (w(s) = b(s) e(phi0 + s dphi), e(phi) = (cos, sin), w1 = beta_f e(phi1), db = beta_f - b0): direction row c_t beta_f b0 sin dphi (V has no direction part; at b0 =
+       beta_f today's c_t sB^2 sin dphi), slope c_t beta_f b0 cos dphi. Size: P = Q_b - (V(beta_f) - V(b0)) / db - c_t (beta_f - b0 cos dphi) / h. Losses booked as the rows'
+       work: damper c_t beta_f b0 sin dphi dphi / h + c_t (beta_f - b0 cos dphi) db / h (each >= 0), stop P db. Then the balls' work = dV + losses exactly.
+     What it breaks (rule 7, INFERRED until the gates): two balls arriving together (P sums both moments: same rule); a ball leaving in the arrival step (P < 0: freed);
+       freed and past again (stays on: no loop); snapshot (b0 is step work, not state: the self-test checks it); restart (Reset clears sStop); skirt_massless 0 (untouched).
   e. [AGREED 12-04; force wording updated 12-06 to match c] Switch. The spoon and switch blade push back on the skirt (user 12-06: "the spoon will add resistance too"),
      but that force is folded into c's curve (the threshold and the slope); the switch itself is only a test on the tilt, no force term of its own. The stem tip
      (44.89 mm below the pivot, rides the 45 deg cone) moves the spoon by
@@ -214,6 +236,9 @@ Bodies and surfaces (all owned by the engine, none from stock):
        No events, no hover flicker: every force sits on one smooth curve. Requirement D12's 'flat/free switches are events between steps' to be rewritten if agreed.
      - Requirements to rewrite with the user if agreed: D9 (centre spring may be pushed down), D10 (two balls drop the centre), D12 (impact law and rest rule for the
        up-stop and the rim), D14 (wording).
+  i3-STATUS (12-07 evening): pieces 1 and 2 built and committed 57eb128e0 on branch skirt-massless (wt-skirt1, from 5cad68945; not merged, the branch head is
+     7 code commits ahead). Open: d2 (arrival at the stop), the speed / energy bounds for the massless skirt, the ring's coil-force slope (audit1 #2, #4), then the
+     test set before a merge. Details: runs/2026-12-07-skirt-lead/log.md.
   i3. [AGREED 12-07 (user "Agree i3"); replaces i2 below] Code plan on the agreed design (b2-*), each piece measured against the one before.
      Start: a new worktree from the branch head (head moved 12-07, d440467d4: every line number re-read). Carried by hand from cost1_worktree_clean.patch: the ini
      keys (skirt_massless; skirt_threshold_n 0.02, skirt_full_tilt_n 0.38, f), the render about the top-centre pivot (bumper.cpp), the pivot in the contact part's

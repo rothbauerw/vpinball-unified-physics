@@ -16,7 +16,7 @@ Core (1.55): EngineDesign 8 approved; pieces 1 (law) and 2 (surfaces) committed 
 Core next: ring out of hold. Later: rest friction at 1 ms (F4). Reads (ReadsDesign): all built; open: timing (no gain seen in play). K0/K0b/K5a in wt-bench.
 Static surfaces (1.64, StaticSurfaceDesign, all sections agreed): paper 1-3 done (runs/2026-12-07-static-paper); next: the code plan in measured pieces. Reads timing waits for an idle machine.
 Touch prediction (1.52): design 3.8 + ball touches on the go-back pushed (6988fb3e1; a9ee0bd50 comment pushed with bca6c9925); Gorgar load clean. Worst Gorgar cycle = BottomJet ring kick on its contact clock, on and off (1.40, parked by the user).
-Jet skirt (1.40): design agreed (JetBumperDesign 2.2R b2-*); next: rewrite i2, review, code brief (fresh worktree, no stand-up code). runs/2026-12-04-lead-bumper.
+Jet skirt (1.40): skirt-massless f768f9981 (wt-skirt1, not merged; stop arrival d2 done). Next: massless speed/energy bounds, coil slope; then the test set incl. step sweep. runs/2026-12-07-skirt-lead/log.md.
 Step halvings (1.42, 1.50): averaged push (push_average, bca6c9925) cleared stress v2 76690 and 249784 (tested on 2df841ee4, not on 6988fb3e1). Snapshot test and cost not run. Rest: 1.50 below. runs/2026-11-23-lead19/log.md.
 Drop targets: branch drop-axis (wt-drop-axis, not merged). PAUSED (user 11-22): hits 15-30x over 30 us. To be rewritten on the shared path to ModelStandards; drop-axis code not reused (user 11-22). DropTargetDesign 6 STATUS.
 N7. Stress v2 bench: ball travel energy +2 % at 57 ms; spin not counted. Check total energy in the saved run (no new run).
@@ -32,6 +32,7 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 13. Moving script/animated primitives: details from the user.
 27. Shared stop piece (runs/2026-11-22-stops/design.md): (a) done d408b70ac; (b) on branch stops-wip (ad9578d64), not merged: fix the released-row search first (s4_results 5-6). Then the skirt (1.40), then (c) = 1.52 (user 11-22).
 61. Never use a ball's rounded VPX position (user 12-06): reach tests read posStart (float m_pos: Regather part 1, GatherNonMesh, EngageImpl, CullPrepare); use the exact owned centre. After the contact table.
+67. Jet bumper centre body: its curvature slopes (nh 3, fix2c) are checked on paper only (paper 33): on Gorgar the table's cap mesh covers it. Test on a table without a cap object.
 63. local_hit and hit_law_end without zero points (user 12-07: keep both): each ends a hit while the rubber is still pressed in; model the rubber's recovery after a hit so the leftover stores no energy. Off and warned until then (ReadsDesign 1).
 60. BodyAxis stops (gates, spinners, disc): bounce or stay uses a force from the last step's speed change over its length (bodypart.h:387), so it depends on step size; gap stops fixed 11-22. Paper only. With 27.
 32. Env switches that change behaviour (rule: diagnostics only): VPX_PREVENT, VPX_VISCOELASTIC. Remove each or make it an ini key.
@@ -72,6 +73,7 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 3. SlingTrigger to the jet bumper Solenoid form (check).
 8. Band Part D: no step halvings at the plate edges (user 12-05: every band model so far had them). Part D's stress set crossed no plate edge: one engine shot across each sling plate edge, halvings counted.
 9. Bands closed (user 12-06): delete band_path 0 and the old band law (Touch::top, cordfixed.h:199-212 and what only it uses).
+10. Band post and plate-tube contacts: Jacobian errors up to 0.11 (Rubber1/Rubber3 post 0, Rubber1 plate tube; Gorgar d_ring, runs/2026-12-07-skirt-lead/fix2b). Objects inferred: put the shape's name in the dump first.
 
 ## 5. Gates and spinners
 1. Cases not covered: gate_hold, gap_back, overlap, spinner switches on a table, two-way and plate gates.
