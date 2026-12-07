@@ -106,6 +106,12 @@ namespace
    {
       return (EnergyReach(0.0, E, m, a, T) + hv * T) * (1.0 + 5.0 * DBL_EPSILON);
    }
+   // contact_table (KeepDesign 2.8, [Contact] contact_table): the setting as this cycle's gather read it; the object tree's build (for this host numbering; again when the cull lists or a
+   // band's box change); the cycle count; counters per table start (queries, candidates per query, rows per ball-cycle, rows taken and freed; check mode: cycles checked, differences)
+   bool g_tableOn = false, g_tableWas = false, g_tableTreeDirty = true, g_tableTold = false;
+   uint64_t g_tableTreeEpoch = 0, g_tableCycle = 0;
+   uint64_t g_tableQueries = 0, g_tableCandSum = 0, g_tableCandMax = 0, g_tableBallCycles = 0, g_tableRowsSum = 0, g_tableRowsMax = 0, g_tableTaken = 0, g_tableFreed = 0, g_tableChecks = 0, g_tableMismatch = 0;
+   uint64_t g_tableOutBox = 0;   // check mode: a moving part today's rule selects with no row, its tree box beyond the ball's query radius (not a difference: the query cannot hold it)
    uint64_t g_cullCycles = 0, g_cullTests = 0, g_cullSkipped = 0, g_cullBandTests = 0, g_cullBandSkipped = 0, g_cullMisses = 0, g_cullNoBound = 0, g_cullGatherDiff = 0;
 }
 
@@ -150,6 +156,9 @@ namespace ContactSystem
       s_stopBackTold = 0;
       s_touchBackTold = 0;
       g_cullListed = g_cullNamed = false;   // (the part cull: its lists, told misses and counters per table start)
+      g_tableTreeDirty = true;   // (contact_table: its tree and counters per table start)
+      g_tableTold = false;
+      g_tableQueries = g_tableCandSum = g_tableCandMax = g_tableBallCycles = g_tableRowsSum = g_tableRowsMax = g_tableTaken = g_tableFreed = g_tableChecks = g_tableMismatch = g_tableOutBox = 0;
       g_cullParts.clear();
       g_cullBands.clear();
       g_cullTravel.clear();
@@ -572,6 +581,7 @@ struct ContactSystemImpl
          return;
       g_cullListed = true;
       g_cullNamed = false;
+      g_tableTreeDirty = true;   // (contact_table: the tree holds the lists' items)
       g_cullRegSize = reg.size();
       g_cullParts.clear();
       g_cullBands.clear();
@@ -644,6 +654,7 @@ struct ContactSystemImpl
                add(sp.A + sp.t * x + sp.yh * (p.pl.sgn * yy), p.rc + plate);
       }
       cb.box = true;
+      g_tableTreeDirty = true;   // (contact_table: the band goes in the tree by this box)
       PLOGI << "Part cull: band " << cb.host->Name() << " outline box x " << cb.lo[0] << " .. " << cb.hi[0] << ", y " << cb.lo[1] << " .. " << cb.hi[1] << ", z " << cb.lo[2] << " .. " << cb.hi[2]
             << " m (plate stroke move " << plate * 1e3 << " mm)";
    }
@@ -667,6 +678,311 @@ struct ContactSystemImpl
       PLOGW << o.str();
       if (g_pplayer->m_liveUI != nullptr)
          g_pplayer->m_liveUI->PushNotification(o.str(), 6000);
+   }
+   // ---- the contact table (KeepDesign 2.8, [Contact] contact_table; at 0 none of this runs) ----
+   // a new row, as every gather makes one today
+   static SurfaceContact TableFresh(ContactHost *const o)
+   {
+      SurfaceContact it;
+      it.r = o;
+      it.rp = o->m_set.ToParams();
+      it.hLayer = o->LayerM();
+      it.st.Reset();
+      return it;
+   }
+   // the ball's host -> slot lookup, rebuilt from the rows when the hosts were numbered again, the registry's size changed or rows were added outside the table (2.8a)
+   static void TableLookup(BallContact &e)
+   {
+      const size_t n = ContactHost::Registry().size();
+      if (e.slotOfEpoch == ContactHost::s_tableEpoch && e.slotOfN == n && e.slotUse.size() == e.items.size())
+         return;
+      e.slotUse.resize(e.items.size(), 0u);
+      e.slotOf.assign(n, -1);
+      for (size_t i = 0; i < e.items.size(); i++)
+         if (e.items[i].r != nullptr)
+         {
+            const int k = static_cast<const ContactHost *>(e.items[i].r)->m_tableIdx;
+            if (k >= 0 && (size_t)k < n)
+               e.slotOf[(size_t)k] = (int)i;
+         }
+      e.slotOfEpoch = ContactHost::s_tableEpoch;
+      e.slotOfN = n;
+   }
+   // o's slot (a row out of the solve included), -1 none
+   static int TableSlot(BallContact &e, const ContactHost *const o)
+   {
+      TableLookup(e);
+      const int k = o->m_tableIdx;
+      if (k >= 0 && (size_t)k < e.slotOf.size())
+         return e.slotOf[(size_t)k];
+      for (size_t i = 0; i < e.items.size(); i++)   // (a host not numbered: its slot by search)
+         if (e.items[i].r == static_cast<const ContactSurface *>(o))
+            return (int)i;
+      return -1;
+   }
+   // a new row: the lowest free slot, else appended (rows never move)
+   static int TableTake(BallContact &e, SurfaceContact &&it)
+   {
+      TableLookup(e);
+      size_t i = 0;
+      while (i < e.items.size() && e.items[i].r != nullptr)
+         i++;
+      if (i == e.items.size())
+      {
+         e.items.push_back(std::move(it));
+         e.slotUse.push_back(0u);
+      }
+      else
+         e.items[i] = std::move(it);
+      const int k = static_cast<const ContactHost *>(e.items[i].r)->m_tableIdx;
+      if (k >= 0 && (size_t)k < e.slotOf.size())
+         e.slotOf[(size_t)k] = (int)i;
+      g_tableTaken++;
+      return (int)i;
+   }
+   // a row leaves: its slot reset and free, its reuse counter + 1 (today's drop writes nothing back either)
+   static void TableFree(BallContact &e, const size_t i)
+   {
+      TableLookup(e);
+      const int k = static_cast<const ContactHost *>(e.items[i].r)->m_tableIdx;
+      if (k >= 0 && (size_t)k < e.slotOf.size() && e.slotOf[(size_t)k] == (int)i)
+         e.slotOf[(size_t)k] = -1;
+      e.items[i] = SurfaceContact();
+      e.slotUse[i]++;
+      g_tableFreed++;
+   }
+   // the object tree over the mesh objects, every non-mesh host but the bands (its m_hitBBox: a moving part's whole sweep) and every cord band with its cull box (2.8b), built whole
+   // when the hosts were numbered again, the cull lists were made again or a band's box first appeared (before this cycle's queries). A band host is not entered by its m_hitBBox:
+   // no path gives a band a new row (EngageImpl, Regather and its table rules, the mid-step join skip it; m_set.band is fixed at load), so that entry would never be used
+   static void TableTreeEnsure()
+   {
+      if (!g_tableTreeDirty && g_tableTreeEpoch == ContactHost::s_tableEpoch)
+         return;
+      g_tableTreeDirty = false;
+      g_tableTreeEpoch = ContactHost::s_tableEpoch;
+      std::vector<ContactSurfaceHost::TableBox> items;
+      for (ContactHost *const o : ContactHost::Registry())
+         if (o->FinderObjIndex() < 0 && !o->m_set.band)
+         {
+            const FRect3D &bb = o->m_hitBBox;
+            ContactSurfaceHost::TableBox t;
+            t.host = o;
+            t.lo = RubberContact::V3((double)bb.left * U, (double)bb.top * U, (double)bb.zlow * U);
+            t.hi = RubberContact::V3((double)bb.right * U, (double)bb.bottom * U, (double)bb.zhigh * U);
+            items.push_back(t);
+         }
+      for (size_t j = 0; j < g_cullBands.size(); j++)
+         if (g_cullBands[j].box)   // (a band with no box yet is culled by nothing: every ball's candidate, as today)
+         {
+            const CullBand &cb = g_cullBands[j];
+            ContactSurfaceHost::TableBox t;
+            t.host = cb.host;
+            t.band = (int)j;
+            t.lo = RubberContact::V3(cb.lo[0], cb.lo[1], cb.lo[2]);
+            t.hi = RubberContact::V3(cb.hi[0], cb.hi[1], cb.hi[2]);
+            items.push_back(t);
+         }
+      ContactSurfaceHost::TableTree(items);
+   }
+   // the ball's one query of the cycle (2.8c), centred on its owned centre w.c; the radius holds R + the table bound around posStart too (|w.c - posStart| added: every test's centre
+   // within the query, no margin). No bound: every enabled object is a candidate
+   static void TableQueryBall(BallContact &e, HitBall *const pb, const V3 &c, const Vertex3Ds &posStart, const double R, const double travel)
+   {
+      e.candCycle = g_tableCycle;
+      const bool check = GroupStep::FinderCheckEnv();
+      if (check)
+      {
+         s_tableTravel[&e] = travel;   // (check mode: TableCheck runs part 1's rules at the same bound)
+         s_tableRadius[&e] = -1.0;   // (check mode: no query radius, every object a candidate)
+      }
+      if (travel < 0.0)
+      {
+         e.candAll = true;
+         e.cand.clear();
+         e.candBands.clear();
+         ContactSurfaceHost::TableCandAll(pb);
+         return;
+      }
+      e.candAll = false;
+      const V3 cs((double)posStart.x * U, (double)posStart.y * U, (double)posStart.z * U);
+      const double r = std::max(R, (double)pb->m_d.m_radius * U) + travel + (c - cs).Length();
+      if (check)
+         s_tableRadius[&e] = r;   // (check mode: TableCheck's out-of-box test for a moving part with no row)
+      const size_t n = ContactSurfaceHost::TableQuery(pb, c, r, e.cand, e.candBands);
+      g_tableQueries++;
+      g_tableCandSum += n;
+      g_tableCandMax = std::max<uint64_t>(g_tableCandMax, n);
+   }
+   // Regather part 1's rules on the table (2.8c, before the grouping): the mesh rows and the fixed non-mesh rows as they are; a moving part's row kept while the part test holds
+   // (CullDist less R within the travel bound; no bound: every enabled part), freed otherwise; a row out of the solve (left out at the last gather) counts as no row: taken back as a
+   // new row or freed; a candidate moving part with no row gets one (not a band)
+   static void TablePart1(BallContact &e, const Vertex3Ds &pos, const float radiusU, const double cullTravel)
+   {
+      const V3 c((double)pos.x * U, (double)pos.y * U, (double)pos.z * U);
+      const double R = (double)radiusU * U;
+      for (size_t i = 0; i < e.items.size(); i++)
+      {
+         SurfaceContact &it = e.items[i];
+         if (it.r == nullptr || it.r->FinderObjIndex() >= 0 || it.r->MovingPart() == nullptr)
+            continue;
+         ContactHost *const o = const_cast<ContactHost *>(static_cast<const ContactHost *>(it.r));
+         bool keep = o->m_enabled && o->m_set.contact && !(it.outRow && o->m_set.band);
+         if (keep && cullTravel >= 0.0)
+         {
+            g_cullTests++;
+            if (o->MovingPart()->CullDist(c) - R > cullTravel)
+            {
+               g_cullSkipped++;
+               keep = false;
+            }
+         }
+         if (!keep)
+            TableFree(e, i);
+         else if (it.outRow)
+            it = TableFresh(o);   // taken back: a new row, as today's re-add
+      }
+      const auto add = [&](ContactHost *const o) {
+         if (o->FinderObjIndex() >= 0 || o->MovingPart() == nullptr || !o->m_enabled || !o->m_set.contact || o->m_set.band || TableSlot(e, o) >= 0)
+            return;
+         if (cullTravel >= 0.0)
+         {
+            g_cullTests++;
+            if (o->MovingPart()->CullDist(c) - R > cullTravel)
+            {
+               g_cullSkipped++;
+               return;
+            }
+         }
+         TableTake(e, TableFresh(o));
+      };
+      if (e.candAll)
+         for (ContactHost *const o : ContactHost::Registry())
+            add(o);
+      else
+         for (ContactHost *const o : e.cand)
+            add(o);
+   }
+   // Regather part 2's rules on the table (2.8c, after the grouping): a mesh row kept while its object is among the ball's query's (FinderHosts) and on the contact model, freed
+   // otherwise; a found object with no row gets one (not a band)
+   static void TablePart2(BallContact &e)
+   {
+      thread_local std::vector<ContactHost *> found;
+      ContactSurfaceHost::FinderHosts(e.ball, found);
+      for (size_t i = 0; i < e.items.size(); i++)
+      {
+         const SurfaceContact &it = e.items[i];
+         if (it.r == nullptr || it.r->FinderObjIndex() < 0)
+            continue;
+         const ContactHost *const o = static_cast<const ContactHost *>(it.r);
+         if (!o->m_set.contact || std::find(found.begin(), found.end(), o) == found.end())
+            TableFree(e, i);
+      }
+      for (ContactHost *const o : found)
+         if (o->m_set.contact && !o->m_set.band && TableSlot(e, o) < 0)
+            TableTake(e, TableFresh(o));
+   }
+   // check mode (VPX_FINDER_CHECK=1) with contact_table (2.8g): after GatherStatic, today's selection rules run on the same previous rows (lastHosts) with no writes: Regather part 1
+   // over every moving part, Regather part 2 over today's whole object-tree walk, GatherNonMesh over the whole registry; their host set is compared with the table's rows. A
+   // difference is a fault: counted, WARN (ball, host, rule; the first 20 of a table start), a notice once per table start (DevelopmentRules 8); the count in the running totals
+   inline static std::unordered_map<const BallContact *, double> s_tableTravel;   // (check mode: the travel bound each ball's part 1 used this cycle)
+   inline static std::unordered_map<const BallContact *, double> s_tableRadius;   // (check mode: the radius of each ball's query this cycle, m; -1 none: every object a candidate)
+   static void TableCheck(const Body &w)
+   {
+      BallContact &e = *w.e;
+      g_tableChecks++;
+      const auto tf = s_tableTravel.find(&e);
+      const double travel = tf != s_tableTravel.end() ? tf->second : -1.0;
+      const Vertex3Ds &pos = w.posStart;
+      const V3 c((double)pos.x * U, (double)pos.y * U, (double)pos.z * U);
+      const double R = (double)w.pb->m_d.m_radius * U, reach = std::max(w.reachS, 0.0);
+      thread_local std::vector<const ContactHost *> s1, s2, s3;
+      thread_local std::vector<ContactHost *> found;
+      const auto in = [](const std::vector<const ContactHost *> &v, const ContactHost *const o) { return std::find(v.begin(), v.end(), o) != v.end(); };
+      const auto prev = [&e](const ContactHost *const o) { return std::find(e.lastHosts.begin(), e.lastHosts.end(), (const void *)static_cast<const ContactSurface *>(o)) != e.lastHosts.end(); };
+      s1.clear();
+      for (const void *const h : e.lastHosts)
+      {
+         const ContactHost *const o = static_cast<const ContactHost *>(static_cast<const ContactSurface *>(h));
+         if (o->FinderObjIndex() >= 0 || o->MovingPart() == nullptr)
+            s1.push_back(o);
+      }
+      for (ContactHost *const o : ContactHost::Registry())
+      {
+         if (o->FinderObjIndex() >= 0 || o->MovingPart() == nullptr || !o->m_enabled || !o->m_set.contact || (!prev(o) && o->m_set.band))
+            continue;
+         if (travel >= 0.0 && o->MovingPart()->CullDist(c) - R > travel)
+            continue;
+         s1.push_back(o);
+      }
+      s2.clear();
+      for (const ContactHost *const o : s1)
+         if (o->FinderObjIndex() < 0)
+            s2.push_back(o);
+      ContactSurfaceHost::FinderCheckHosts(w.pb, found);
+      for (const ContactHost *const o : found)
+         if (o->m_set.contact && !(!in(s1, o) && o->m_set.band))
+            s2.push_back(o);
+      s3.clear();
+      for (const ContactHost *const o : s2)
+         if (o->FinderObjIndex() >= 0)
+            s3.push_back(o);
+      for (ContactHost *const o : ContactHost::Registry())
+      {
+         if (o->FinderObjIndex() >= 0 || !o->m_enabled || !o->m_set.contact || !(in(s2, o) || !o->m_set.band))
+            continue;
+         bool keep;
+         if (o->MovingPart() != nullptr)
+         {
+            const int sl = TableSlot(e, o);
+            keep = in(s2, o) && !(sl >= 0 && e.items[(size_t)sl].outRow);   // (a row out of the solve: the part was left out of the group, partOut)
+         }
+         else
+         {
+            const FRect3D &bb = o->m_hitBBox;
+            const double dx = std::max({ (double)bb.left - pos.x, 0.0, (double)pos.x - bb.right }), dy = std::max({ (double)bb.top - pos.y, 0.0, (double)pos.y - bb.bottom }),
+                         dz = std::max({ (double)bb.zlow - pos.z, 0.0, (double)pos.z - bb.zhigh });
+            keep = std::sqrt(dx * dx + dy * dy + dz * dz) * U - w.bs.R <= reach;
+         }
+         if (keep)
+            s3.push_back(o);
+      }
+      const auto diff = [&](const ContactHost *const o, const bool missing) {
+         g_tableMismatch++;
+         const char *const rule = o->FinderObjIndex() >= 0 ? "mesh (Regather part 2: the object query)" : o->MovingPart() != nullptr ? "moving part (Regather part 1's part test, partOut at the gather)" : "fixed (GatherNonMesh's box test at reachS)";
+         const char *const ball = TestDriver::BallName(w.pb);
+         std::ostringstream m;
+         m << "Contact table: ball " << (ball != nullptr ? ball : "") << " host " << o->Name() << " " << (missing ? "selected by today's rules but not in the table" : "in the table but not selected by today's rules")
+           << ", rule " << rule << ", at t=" << g_pplayer->m_time_msec << " ms (check mode; difference " << g_tableMismatch << ")";
+         if (g_tableMismatch <= 20)
+            PLOGW << m.str();
+         if (!g_tableTold)
+         {
+            g_tableTold = true;
+            if (g_pplayer->m_liveUI != nullptr)
+               g_pplayer->m_liveUI->PushNotification(m.str(), 6000);
+         }
+      };
+      const auto rf = s_tableRadius.find(&e);
+      const double qr = rf != s_tableRadius.end() ? rf->second : -1.0;
+      for (const ContactHost *const o : s3)
+         if (!BallHasRow(e, o))
+         {
+            if (o->FinderObjIndex() < 0 && o->MovingPart() != nullptr && qr >= 0.0)
+            {   // a moving part with no row: its tree box (m_hitBBox, the part's whole sweep) beyond this cycle's query radius round w.c is out of the query by the tree's own test, not a difference
+               const FRect3D &bb = o->m_hitBBox;
+               const double dx = std::max({ (double)bb.left * U - w.c.x, 0.0, w.c.x - (double)bb.right * U }), dy = std::max({ (double)bb.top * U - w.c.y, 0.0, w.c.y - (double)bb.bottom * U }),
+                            dz = std::max({ (double)bb.zlow * U - w.c.z, 0.0, w.c.z - (double)bb.zhigh * U });
+               if (dx * dx + dy * dy + dz * dz > qr * qr)
+               {
+                  g_tableOutBox++;
+                  continue;
+               }
+            }
+            diff(o, true);
+         }
+      for (const SurfaceContact &it : e.Rows())
+         if (!in(s3, static_cast<const ContactHost *>(it.r)))
+            diff(static_cast<const ContactHost *>(it.r), false);
    }
    // once per cycle before the grouping (design 1b): an upper bound on any group's feed in ReachEnergy, E = every body's kinetic energy and spin and what its contacts held (endStored),
    // every live ball pair's stored energy (PairHolds), every cord's (heldJ) and its sling coil's work bound (CoilWorkBound), every part's squash (squashJ) and the caps of the parts some
@@ -833,6 +1149,12 @@ struct ContactSystemImpl
          PLOGI << "Part cull: " << g_cullParts.size() << " moving parts, " << g_cullBands.size() << " cord bands (" << boxes << " with an outline box); parts with no region (a candidate for every ball):"
                << (none.empty() ? std::string(" none") : none);
       }
+      if (g_cullCycles % 1000 == 0 && g_tableOn)   // (contact_table diagnostics: the running totals)
+         PLOGI << "Contact table totals: " << g_tableQueries << " ball queries, candidates per query mean " << (g_tableQueries > 0 ? (double)g_tableCandSum / (double)g_tableQueries : 0.0)
+               << " max " << g_tableCandMax << "; rows per ball-cycle mean " << (g_tableBallCycles > 0 ? (double)g_tableRowsSum / (double)g_tableBallCycles : 0.0) << " max " << g_tableRowsMax
+               << "; rows taken " << g_tableTaken << ", freed " << g_tableFreed << " (per cycle " << (double)g_tableTaken / (double)g_cullCycles << ", " << (double)g_tableFreed / (double)g_cullCycles
+               << "); check mode: ball-cycles checked " << g_tableChecks << ", differences from today's selection " << g_tableMismatch
+               << ", out of the part's box " << g_tableOutBox;
       if (g_cullCycles % 1000 == 0)   // (diagnostics: the running totals)
          PLOGI << "Part cull totals: " << g_cullCycles << " cycles; ball-part tests " << g_cullTests << ", culled " << g_cullSkipped << "; ball-band tests " << g_cullBandTests << ", bands skipped "
                << g_cullBandSkipped << "; misses (check mode) " << g_cullMisses << ", gather test differences (check mode) " << g_cullGatherDiff << ", cycles with no bound " << g_cullNoBound
@@ -853,7 +1175,7 @@ struct ContactSystemImpl
          for (size_t k = 0; k < g_cullParts.size(); k++)
          {
             ContactHost *const o = g_cullParts[k];
-            if (!o->m_enabled || !o->m_set.contact || std::any_of(w.e->items.begin(), w.e->items.end(), [o](const SurfaceContact &it) { return it.r == o; }))
+            if (!o->m_enabled || !o->m_set.contact || BallHasRow(*w.e, o))
                continue;
             ContactMovingPart *const mp = o->MovingPart();
             mp->SetBall(w.bs);
@@ -870,6 +1192,16 @@ struct ContactSystemImpl
       CPROF(GatherBalls);
       ContactSurfaceHost::FinderBuild();   // shared_finder: the index over every static mesh, once before the first cycle (P1: only check mode reads it)
       ContactSurfaceHost::FinderTotals(false);   // shared_finder P2a: counts the cycle; the query's totals once a second of table time
+      g_tableOn = ContactSettings::Get().contactTable;   // contact_table: read once per cycle (KeepDesign 2.8)
+      g_tableCycle++;
+      if (g_tableWas && !g_tableOn)   // switched off while balls are held: today's lists, as today's path leaves them (no free slot, no row out of the solve)
+         for (BallContact &e : g_engaged)
+         {
+            e.items.erase(std::remove_if(e.items.begin(), e.items.end(), [](const SurfaceContact &it) { return it.r == nullptr || it.outRow; }), e.items.end());
+            e.slotUse.clear();
+            e.slotOfEpoch = 0;
+         }
+      g_tableWas = g_tableOn;
       const double dt = cy.dt;
       const size_t first = cy.bodies.size();
       for (auto eit = g_engaged.begin(); eit != g_engaged.end();)
@@ -886,13 +1218,22 @@ struct ContactSystemImpl
             HitBall *const pb = e.ball;
             if (KickerHold::Held(pb) || pb->m_d.m_lockedInKicker)   // held by a kicker (KickerDesign 1h: no surface contacts): the kicker holds it, not the contact
             {
+               if (g_tableOn)   // contact_table: every row freed (2.8d)
+               {
+                  if (e.RowCount() > 0)
+                     g_qe.cleared++;
+                  for (size_t i = 0; i < e.items.size(); i++)
+                     if (e.items[i].r != nullptr)
+                        TableFree(e, i);
+                  continue;
+               }
                if (!e.items.empty())
                   g_qe.cleared++;
                e.items.clear();   // one entry per ball: its items cleared, its entry kept
                continue;
             }
             e.lastHosts.clear();   // (counters: the items before this cycle's gather)
-            for (const SurfaceContact &it : e.items)
+            for (const SurfaceContact &it : e.Rows())
                e.lastHosts.push_back(it.r);
             Body w;
             w.o = e.host;
@@ -907,17 +1248,26 @@ struct ContactSystemImpl
       // the part cull (runs/2026-11-20-part-cull/design.md): every body's travel bound from all the energy on the table first (it needs every body), then each ball's moving parts
       // (Regather part 1; the static mesh query waits for the ball's energy travel: GatherStatic) and the refresh
       CullPrepare(cy, first);
+      if (g_tableOn)
+         TableTreeEnsure();   // contact_table: the object tree, before this cycle's queries
       for (size_t k = first; k < cy.bodies.size(); k++)
       {
          Body &w = cy.bodies[k];
          BallContact &e = *w.e;
          {
             CPROF(Regather);
-            Regather(e, w.posStart, w.pb->m_d.m_radius, 1, g_cullTravel.empty() ? -1.0 : g_cullTravel[k]);   // (no bound on the table's energy: every part, as a new ball's first query)
+            if (g_tableOn)   // contact_table: the ball's one query, then Regather part 1's rules on its rows and candidates
+            {
+               const double travel = g_cullTravel.empty() ? -1.0 : g_cullTravel[k];
+               TableQueryBall(e, w.pb, w.c, w.posStart, w.bs.R, travel);
+               TablePart1(e, w.posStart, w.pb->m_d.m_radius, travel);
+            }
+            else
+               Regather(e, w.posStart, w.pb->m_d.m_radius, 1, g_cullTravel.empty() ? -1.0 : g_cullTravel[k]);   // (no bound on the table's energy: every part, as a new ball's first query)
          }
          {
             CPROF(RefreshCycle);
-            for (SurfaceContact &it : e.items)
+            for (SurfaceContact &it : e.Rows())
                if (it.r->FinderObjIndex() < 0)   // (the static mesh items: GatherStatic, after the grouping)
                   it.r->Refresh(it, w.bs.R, 2.0 * w.v.Length() * dt + 0.005, w.c);   // a surface: the faces the ball can reach this cycle
          }
@@ -938,6 +1288,76 @@ struct ContactSystemImpl
       const float boxU = w.pb->m_d.m_radius + 20.0f + 10.0f;   // (counters only: the old box)
       static std::map<std::string, std::pair<uint64_t, uint64_t>> s_kind;   // per host kind: kept that the box would not hold; held by the box that cannot be reached (diagnostics)
       static uint64_t s_calls = 0;
+      if (g_tableOn)   // contact_table (2.8c): GatherNonMesh's rules on the ball's rows and its query's candidates; nothing sorted
+      {
+         const auto kind = [&](const ContactHost *const o, const bool keep) {
+            const FRect3D &bb = o->m_hitBBox;
+            const bool box = !(pos.x < bb.left - boxU || pos.x > bb.right + boxU || pos.y < bb.top - boxU || pos.y > bb.bottom + boxU || pos.z < bb.zlow - boxU || pos.z > bb.zhigh + boxU);
+            if (keep != box)
+            {
+               auto &k = s_kind[std::string(o->MovingPart() != nullptr ? "part " : "fixed ") + typeid(*o).name()];
+               (keep ? k.first : k.second)++;
+            }
+         };
+         const auto boxKeep = [&](const ContactHost *const o) {
+            const FRect3D &bb = o->m_hitBBox;
+            const double dx = std::max({ (double)bb.left - pos.x, 0.0, (double)pos.x - bb.right }), dy = std::max({ (double)bb.top - pos.y, 0.0, (double)pos.y - bb.bottom }),
+                         dz = std::max({ (double)bb.zlow - pos.z, 0.0, (double)pos.z - bb.zhigh });
+            return std::sqrt(dx * dx + dy * dy + dz * dz) * U - w.bs.R <= reach;
+         };
+         for (size_t i = 0; i < e.items.size(); i++)   // the rows
+         {
+            SurfaceContact &it = e.items[i];
+            if (it.r == nullptr || it.outRow || it.r->FinderObjIndex() >= 0)
+               continue;
+            ContactHost *const o = const_cast<ContactHost *>(static_cast<const ContactHost *>(it.r));
+            const bool usable = o->m_enabled && o->m_set.contact;
+            bool keep = false, park = false;
+            if (usable)
+            {
+               if (ContactMovingPart *const mp = o->MovingPart())
+               {
+                  mp->SetBall(w.bs);
+                  keep = !it.partOut;
+                  park = it.partOut;   // (2.8c: the row stays, out of the solve, reset as today's drop and re-add leaves it)
+                  if (GroupStep::FinderCheckEnv() && keep != (keep || std::max(it.reachGap - mp->EnergyMove(w.c, w.feedE, T, nullptr), mp->CycleRegionDist(w.c, T, w.feedE) - w.bs.R) <= reach))
+                  {
+                     if (g_cullGatherDiff++ == 0)
+                        PLOGW << "Part cull: the energy gather's repeated part test keeps " << o->Name() << " (left out of the ball's group) at t=" << g_pplayer->m_time_msec
+                              << " ms: the repeat is not a copy of ReachEnergy's test (check mode; first of this table start)";
+                  }
+               }
+               else
+                  keep = boxKeep(o);
+               kind(o, keep);
+            }
+            if (keep)
+               continue;
+            if (park)
+            {
+               it = TableFresh(o);
+               it.outRow = true;
+            }
+            else
+               TableFree(e, i);
+         }
+         const auto add = [&](ContactHost *const o) {   // a fixed non-mesh candidate with no row
+            if (o->FinderObjIndex() >= 0 || o->MovingPart() != nullptr || !o->m_enabled || !o->m_set.contact || o->m_set.band || TableSlot(e, o) >= 0)
+               return;
+            const bool keep = boxKeep(o);
+            kind(o, keep);
+            if (keep)
+               TableTake(e, TableFresh(o));
+         };
+         if (e.candAll)
+            for (ContactHost *const o : ContactHost::Registry())
+               add(o);
+         else
+            for (ContactHost *const o : e.cand)
+               add(o);
+      }
+      else
+      {
       std::vector<SurfaceContact> next;
       next.reserve(e.items.size());
       for (ContactHost *const o : ContactHost::Registry())
@@ -998,6 +1418,7 @@ struct ContactSystemImpl
             next.push_back(std::move(it));   // the static mesh items as Regather part 2 left them
       std::stable_sort(next.begin(), next.end(), [](const SurfaceContact &a, const SurfaceContact &b) { return static_cast<const ContactHost *>(a.r)->m_regOrder < static_cast<const ContactHost *>(b.r)->m_regOrder; });
       e.items = std::move(next);   // one entry per ball: an empty set is a ball touching nothing
+      }
       if (++s_calls % 10000 == 0)
       {
          std::ostringstream o;
@@ -1022,24 +1443,36 @@ struct ContactSystemImpl
          e.reachMs = g_pplayer->m_time_msec;
          {
             CPROF(Regather);
-            Regather(e, w.posStart, pb->m_d.m_radius, 2);
+            if (g_tableOn)
+               TablePart2(e);   // contact_table: Regather part 2's rules on the table
+            else
+               Regather(e, w.posStart, pb->m_d.m_radius, 2);
             GatherNonMesh(w, cy.dt);
          }
          ContactSurfaceHost::FinderBind(pb, e.items, true);
          {
             CPROF(RefreshCycle);
-            for (SurfaceContact &it : e.items)
+            for (SurfaceContact &it : e.Rows())
                if (it.r->FinderObjIndex() >= 0)
                   it.r->Refresh(it, w.bs.R, 2.0 * w.v.Length() * cy.dt + 0.005, w.c);
          }
          ContactSurfaceHost::FinderCheckGather(pb, e.items, w.c, w.bs.R);   // check mode only (VPX_FINDER_CHECK=1)
          // (counters: items joined and left since the last cycle's gather)
-         for (const SurfaceContact &it : e.items)
+         for (const SurfaceContact &it : e.Rows())
             if (std::find(e.lastHosts.begin(), e.lastHosts.end(), it.r) == e.lastHosts.end())
                g_qe.joined++;
          for (const void *const h : e.lastHosts)
-            if (std::none_of(e.items.begin(), e.items.end(), [h](const SurfaceContact &it) { return it.r == h; }))
+            if (!BallHasRow(e, static_cast<const ContactHost *>(static_cast<const ContactSurface *>(h))))   // (every row's surface is a host: no cast at run time)
                g_qe.left++;
+         if (g_tableOn)
+         {
+            const size_t rows = e.RowCount();
+            g_tableBallCycles++;
+            g_tableRowsSum += rows;
+            g_tableRowsMax = std::max<uint64_t>(g_tableRowsMax, rows);
+            if (GroupStep::FinderCheckEnv())
+               TableCheck(w);
+         }
       }
    }
 
@@ -1464,7 +1897,7 @@ struct ContactSystemImpl
       std::vector<ContactMovingPart *> parts;
       for (int i = 0; i < nw; i++)
          if (cy.bodies[i].e != nullptr)
-            for (SurfaceContact &it : cy.bodies[i].e->items)
+            for (SurfaceContact &it : cy.bodies[i].e->Rows())
                if (ContactMovingPart *const mp = it.r->MovingPart())
                {
                   it.partOut = false;
@@ -1525,7 +1958,7 @@ struct ContactSystemImpl
    static void ReachClear()
    {
       for (BallContact &e : g_engaged)
-         for (SurfaceContact &it : e.items)
+         for (SurfaceContact &it : e.Rows())
          {
             it.partOutLast = it.partOut;
             it.partOut = false;
@@ -1562,16 +1995,55 @@ struct ContactSystemImpl
    // own test) is taken, a held one that no longer reaches it is let go (no hit: BandHit fires at the first touch, ContactSurfaceHost::CordFinish). A take links the band's balls and feeds
    // the cord's energy to the group (ReachEnergy), so the reach is grown again until no ball joins: a fixed point (the releases on the first pass only, so it ends). Returns whether the
    // links changed
+   // contact_table (2.8c), BandQuery's pre-pass (members kept between calls: cleared, not freed): per band (g_cullBands index) the bodies whose query this cycle holds it, whether a
+   // body held it at the call's start; the bodies with no query this cycle (or candAll), which keep the full test for every band
+   static inline std::vector<std::vector<int>> s_bandBodies;
+   static inline std::vector<char> s_bandHeld;
+   static inline std::vector<int> s_bandOthers;
    static bool BandQuery(Cycle &cy)
    {
       bool any = false;
+      const bool cull0 = g_cullCy == &cy && g_cullTravel.size() == cy.bodies.size();
+      if (cull0)
+      {   // (the pre-pass, once per call: no loop over every band per ball)
+         const size_t nb = g_cullBands.size();
+         if (s_bandBodies.size() < nb)
+            s_bandBodies.resize(nb);
+         for (size_t j = 0; j < nb; j++)
+            s_bandBodies[j].clear();
+         s_bandHeld.assign(nb, 0);
+         s_bandOthers.clear();
+         const auto held = [nb](const ContactSurfaceHost *const b) {   // (the band's index: a search over the bands, per band a body holds)
+            for (size_t j = 0; j < nb; j++)
+               if (g_cullBands[j].band == b)
+                  s_bandHeld[j] = 1;
+         };
+         for (size_t i = 0; i < cy.bodies.size(); i++)
+         {
+            const Body &w = cy.bodies[i];
+            if (w.band != nullptr)
+               held(w.band);
+            if (w.e != nullptr)
+               for (const ContactSurfaceHost *const b : w.e->bandsMore)
+                  held(b);
+            if (g_tableOn && w.e != nullptr && g_cullTravel[i] >= 0.0 && w.e->candCycle == g_tableCycle && !w.e->candAll)
+            {
+               for (const int j : w.e->candBands)
+                  if (j >= 0 && (size_t)j < nb)
+                     s_bandBodies[(size_t)j].push_back((int)i);
+            }
+            else
+               s_bandOthers.push_back((int)i);
+         }
+      }
       for (int pass = 0; pass < 16; pass++)
       {
          bool changed = false;
          // the part cull (design 2R, bands): the table's cord bands only (CullLists, the registry's order); a band no body holds and whose outline box no body's travel bound
          // reaches (CullBandDist less R) is skipped this pass (check mode: the full test for each body, a take = a miss). A cycle with no travel bounds (a new ball's own cycle, LoneReach;
-         // no bound on the table's energy, CullPrepare) tests every host in the registry
-         const bool cull = g_cullCy == &cy && g_cullTravel.size() == cy.bodies.size();
+         // no bound on the table's energy, CullPrepare) tests every host in the registry. contact_table: a band held at the call's start is reached; else only the bodies whose query
+         // holds it are tested, and every body with no query this cycle (or candAll) by today's full test
+         const bool cull = cull0;
          const size_t nHosts = cull ? g_cullBands.size() : ContactHost::Registry().size();
          for (size_t oi = 0; oi < nHosts; oi++)
          {
@@ -1585,13 +2057,19 @@ struct ContactSystemImpl
             if (cull && g_cullBands[oi].box)
             {
                const CullBand &cb = g_cullBands[oi];
-               bool reached = false;
-               for (size_t i = 0; i < cy.bodies.size() && !reached; i++)
-               {
+               bool reached = s_bandHeld[oi] != 0;
+               for (size_t k = 0; k < s_bandBodies[oi].size() && !reached; k++)
+               {   // contact_table (2.8c): the bodies whose query of this cycle holds the band
+                  const size_t i = (size_t)s_bandBodies[oi][k];
                   const Body &w = cy.bodies[i];
-                  if (HoldsBand(w, band))
-                     reached = true;
-                  else if (w.e != nullptr && g_cullTravel[i] >= 0.0)
+                  g_cullBandTests++;
+                  reached = CullBandDist(cb, w.c) - w.bs.R <= g_cullTravel[i];
+               }
+               for (size_t k = 0; k < s_bandOthers.size() && !reached; k++)
+               {
+                  const size_t i = (size_t)s_bandOthers[k];
+                  const Body &w = cy.bodies[i];
+                  if (w.e != nullptr && g_cullTravel[i] >= 0.0)
                   {
                      g_cullBandTests++;
                      reached = CullBandDist(cb, w.c) - w.bs.R <= g_cullTravel[i];
@@ -1756,7 +2234,7 @@ struct ContactSystemImpl
          if (ContactTraceDetail() && ep != nullptr)
          {
             std::ostringstream o;
-            for (SurfaceContact &it : ep->items)
+            for (SurfaceContact &it : ep->Rows())
             {
                const TubeProbe pr = it.r->Probe(w.bs, it, w.c);
                o << ' ' << it.r->Name() << ':' << (pr.overlap ? pr.delta * 1e6 : 0.0) << "um";
@@ -2022,7 +2500,7 @@ struct ContactSystemImpl
          // one entry per ball: first sight per item (a surface new in the items), not per entry
          const bool handIn = handedIn(w);
          if (w.e != nullptr)
-            for (SurfaceContact &it : w.e->items)
+            for (SurfaceContact &it : w.e->Rows())
             {
                // one entry per ball, first sight of an item (new in the query) already overlapping: the zero rule (GroupStepDesign 14.4): its zero is its start depth, nothing stored,
                // no position snap (rule 10b: the overlap came from no drive). A moving part's surfaces take the same rule in the group step (SetShapeItem: not touching, zero 0)
@@ -2115,7 +2593,7 @@ struct ContactSystemImpl
          double held = 0.0;
          if (w.e != nullptr)
          {
-            for (SurfaceContact &it : w.e->items)
+            for (SurfaceContact &it : w.e->Rows())
             {
                driven = driven || (!it.partOut && it.r->MovingPart() != nullptr);
                const double v = ContactHolds(it, w.bs, w.c, w.e->groupLoop, it.endDepth);
@@ -2155,7 +2633,7 @@ struct ContactSystemImpl
       // the surface it went deepest into, the floor last: the likely cause, for the message
       const SurfaceContact *where = nullptr;
       if (rose->e != nullptr)
-         for (const SurfaceContact &it : rose->e->items)
+         for (const SurfaceContact &it : rose->e->Rows())
             if (it.endDepth > 0.0 && (where == nullptr || where->r->IsFloor() || (!it.r->IsFloor() && it.endDepth > where->endDepth)))
                where = &it;
       EnergyRaise("across a cycle", rose->pb, where != nullptr ? where->r->Name() : std::string("no surface"), 0.0, where != nullptr ? where->endDepth : 0.0, e1 - e0);
@@ -2321,7 +2799,7 @@ struct ContactSystemImpl
    {
       for (const int i : isl.members)
          if (cy.bodies[i].e != nullptr)
-            for (const SurfaceContact &it : cy.bodies[i].e->items)
+            for (const SurfaceContact &it : cy.bodies[i].e->Rows())
                if (ContactMovingPart *const mp = it.r->MovingPart(); mp != nullptr && !it.partOut && mp->GroupPart() != nullptr)
                   return true;
       return false;
@@ -2363,7 +2841,7 @@ struct ContactSystemImpl
       const ContactProf::Stage profStage(ContactProf::StRingHandIn);   // P3a profile: the calling stage of the checks here (diagnostics only)
       if (e.groupLoop)
          return;
-      for (SurfaceContact &it : e.items)
+      for (SurfaceContact &it : e.Rows())
       {
          it.gs.touching = it.touching && e.dwellS > 0.0;
          it.gs.xi = it.st.xi;
@@ -2573,7 +3051,7 @@ struct ContactSystemImpl
       {
          Body &w = cy.bodies[i];
          if (w.e != nullptr)
-            for (SurfaceContact &it : w.e->items)
+            for (SurfaceContact &it : w.e->Rows())
             {
                ContactMovingPart *const mp = it.r->MovingPart();
                if (mp == nullptr || it.partOut || mp->GroupPart() == nullptr || std::find(in.begin(), in.end(), mp) != in.end())
@@ -2779,7 +3257,7 @@ struct ContactSystemImpl
          if (ring && w.e != nullptr)
             RingHandIn(*w.e, w.bs, w.c);
          if (w.e != nullptr)
-            for (SurfaceContact &it : w.e->items)
+            for (SurfaceContact &it : w.e->Rows())
             {
                if (ring && it.NoFaces(w.c))
                {
@@ -3459,7 +3937,7 @@ struct ContactSystemImpl
                      continue;
                   }
                   std::vector<SurfaceContact> &items = w.e->items;
-                  if (!o->m_set.contact || o->m_set.band || std::any_of(items.begin(), items.end(), [o](const SurfaceContact &it) { return it.r == o; }))
+                  if (!o->m_set.contact || o->m_set.band || BallHasRow(*w.e, o))
                      continue;   // (as Regather leaves them out)
                   SurfaceContact nit;
                   nit.r = o;
@@ -3467,12 +3945,16 @@ struct ContactSystemImpl
                   nit.hLayer = o->LayerM();
                   nit.st.Reset();
                   const uintptr_t old0 = (uintptr_t)items.data(), old1 = (uintptr_t)(items.data() + items.size());
-                  items.push_back(std::move(nit));
+                  size_t slot = items.size();
+                  if (g_tableOn)   // contact_table (2.8e): a free slot, else appended
+                     slot = (size_t)TableTake(*w.e, std::move(nit));
+                  else
+                     items.push_back(std::move(nit));
                   if ((uintptr_t)items.data() != old0)   // the shapes point at the ball's items: moved with them
                      for (SurfaceShape &s : shapes)
                         if ((uintptr_t)s.it >= old0 && (uintptr_t)s.it < old1)
                            s.it = items.data() + ((uintptr_t)s.it - old0) / sizeof(SurfaceContact);
-                  SurfaceContact &it = items.back();
+                  SurfaceContact &it = items[slot];
                   ContactSurfaceHost::FinderBindOne(pb, it);   // (a static mesh: its faces come from the ball's query; no Refresh)
                   shapes.emplace_back();
                   SurfaceShape &sh = shapes.back();
@@ -4415,7 +4897,7 @@ struct ContactSystemImpl
          if (b.band != nullptr || pb->m_bandOwner != nullptr || KickerHold::Held(pb))
             bandKick = true;
          if (pb->m_contact != nullptr)
-            for (const SurfaceContact &it : pb->m_contact->items)
+            for (const SurfaceContact &it : pb->m_contact->Rows())
                if (const ContactMovingPart *const mp = it.r->MovingPart(); mp != nullptr && !PartQuiet(mp))
                   partBlock = true;
       }
@@ -4455,7 +4937,7 @@ struct ContactSystemImpl
          std::vector<const ContactMovingPart *> seen;
          for (const int i : isl.members)
             if (const BallContact *const e = cy.bodies[i].pb->m_contact)
-               for (const SurfaceContact &it : e->items)
+               for (const SurfaceContact &it : e->Rows())
                   if (const ContactMovingPart *const mp = it.r->MovingPart(); mp != nullptr && !PartQuiet(mp) && std::find(seen.begin(), seen.end(), mp) == seen.end())
                   {
                      seen.push_back(mp);
@@ -4488,7 +4970,7 @@ struct ContactSystemImpl
             deep = std::max(deep, s.bs.R + t.bs.R - (s.c - t.c).Length());
          }
          if (s.pb->m_contact != nullptr)
-            for (const SurfaceContact &it : s.pb->m_contact->items)
+            for (const SurfaceContact &it : s.pb->m_contact->Rows())
             {
                const ContactProf::Stage profStage(ContactProf::StLoadState);   // P3a profile: the calling stage of the checks here (diagnostics only)
                const TubeProbe pr = it.r->Probe(s.bs, it, s.c);
@@ -4515,7 +4997,7 @@ struct ContactSystemImpl
          HitBall *const pb = cy.bodies[i].pb;
          g.balls.push_back(pb);
          if (pb->m_contact != nullptr)
-            for (const SurfaceContact &it : pb->m_contact->items)
+            for (const SurfaceContact &it : pb->m_contact->Rows())
                if (ContactMovingPart *const mp = it.r->MovingPart(); mp != nullptr && std::find(g.parts.begin(), g.parts.end(), mp) == g.parts.end())
                   g.parts.push_back(mp);
          WriteBall(pb, OwnC(pb), V3(), V3());   // (the engine's write: the owned state stops with its floats)
@@ -4668,7 +5150,13 @@ void ContactSystemImpl::EngageNear(const double dt)
          if (pb->m_contact != nullptr || !PairEligible(pb) || KickerHold::Held(pb))
             continue;
          BallContact &e = EnsureOne(pb);
-         Regather(e, pb->m_d.m_pos, pb->m_d.m_radius, 1);
+         if (g_tableOn)   // contact_table: no bound (a new ball's first query): every enabled object a candidate, Regather part 1's rules on the table
+         {
+            TableQueryBall(e, pb, V3(), pb->m_d.m_pos, (double)pb->m_d.m_radius * U, -1.0);
+            TablePart1(e, pb->m_d.m_pos, pb->m_d.m_radius, -1.0);
+         }
+         else
+            Regather(e, pb->m_d.m_pos, pb->m_d.m_radius, 1);
          Cycle cy;
          LoneReach(cy, e, pb, dt);
          GatherStatic(cy);
@@ -4683,7 +5171,7 @@ void ContactSystemImpl::SeatKeepsOthers(const std::vector<SurfaceContact> &items
 {
    for (const SurfaceContact &it : items)
    {
-      if (it.r == self)
+      if (it.r == self || it.r == nullptr || it.outRow)   // (contact_table: a free slot or a row out of the solve)
          continue;
       const TubeProbe p1 = it.r->Probe(bs, it, c);
       if (!p1.overlap)
@@ -4844,7 +5332,7 @@ void ContactSystemImpl::Release(HitBall *const ball, const char *why, const bool
       PLOGI << "RubberSolve " << (host != nullptr ? host->m_name : std::string("band")) << " t=" << g_pplayer->m_time_msec << " steps " << e.steps << " ms " << e.dwellS * 1e3 << " peakFn " << e.peakFn << " why " << why
             << " vin " << e.vin.x << ' ' << e.vin.y << ' ' << e.vin.z << " vout " << v.x << ' ' << v.y << ' ' << v.z
             << " win " << e.win.x << ' ' << e.win.y << ' ' << e.win.z << " wout " << w.x << ' ' << w.y << ' ' << w.z
-            << " delta0 " << e.delta0 * 1e3 << " rewind_ms " << e.rewound * 1e3 << " rubbers " << e.items.size()
+            << " delta0 " << e.delta0 * 1e3 << " rewind_ms " << e.rewound * 1e3 << " rubbers " << e.RowCount()
             << " pos " << e.posStart.x << ' ' << e.posStart.y << ' ' << e.posStart.z << " (m/s, rad/s, VPX units)";
    }
    if (ContactTraceOn())
@@ -4854,7 +5342,7 @@ void ContactSystemImpl::Release(HitBall *const ball, const char *why, const bool
       ContactProf::Note(std::string("release ") + why);
    if (ContactSystem::s_unified && !remove)   // one entry per ball: the entry stays for the ball's life; what it held of the old position is gone (a script move, a kicker)
    {
-      if (!itE->items.empty())
+      if (itE->RowCount() > 0)
          g_qe.cleared++;
       BallContact fresh;
       fresh.ball = ball;
@@ -5074,7 +5562,14 @@ void ContactSystem::ReleaseHost(ContactHost *const host)
       {
          if (e.host == host)
             e.host = nullptr;
-         e.items.erase(std::remove_if(e.items.begin(), e.items.end(), [host](const SurfaceContact &it) { return it.r == host; }), e.items.end());
+         if (g_tableOn)   // contact_table: the host's row freed (2.8d)
+         {
+            for (size_t i = 0; i < e.items.size(); i++)
+               if (e.items[i].r == static_cast<const ContactSurface *>(host))
+                  ContactSystemImpl::TableFree(e, i);
+         }
+         else
+            e.items.erase(std::remove_if(e.items.begin(), e.items.end(), [host](const SurfaceContact &it) { return it.r == host; }), e.items.end());
          e.lastHosts.erase(std::remove(e.lastHosts.begin(), e.lastHosts.end(), (const void *)static_cast<const ContactSurface *>(host)), e.lastHosts.end());
       }
       return;
@@ -5100,16 +5595,54 @@ bool ContactSystem::Owns(const BallS &ball, const ContactSurface *surface)
    if (ball.m_owner != nullptr)   // the ball knows its contact: only its own surfaces are looked at
    {
       if (const BallContact *const e = ball.m_owner->m_contact)
-         for (const SurfaceContact &it : e->items)
-            if (it.r == surface)
-               return true;
+         return BallHasRow(*e, surface);
       return false;
    }
    for (const BallContact &e : g_engaged)
-      if (&e.ball->m_d == &ball)
-         for (const SurfaceContact &it : e.items)
-            if (it.r == surface)
-               return true;
+      if (&e.ball->m_d == &ball && BallHasRow(e, surface))
+         return true;
+   return false;
+}
+
+// contact_table (2.8f): a row on r in the ball's solve, by the lookup (contact_table 0: today's search); r need not be a host (a caller's surface of any kind)
+bool BallHasRow(const BallContact &e, const ContactSurface *const r)
+{
+   if (r == nullptr)
+      return false;
+   if (g_tableOn)
+      if (const ContactHost *const o = dynamic_cast<const ContactHost *>(r))
+      {
+         const int k = o->m_tableIdx;
+         if (e.slotOfEpoch == ContactHost::s_tableEpoch && e.slotOfN == ContactHost::Registry().size() && e.slotUse.size() == e.items.size() && k >= 0 && (size_t)k < e.slotOf.size())
+         {
+            const int s = e.slotOf[(size_t)k];
+            return s >= 0 && !e.items[(size_t)s].outRow;
+         }
+      }
+   for (const SurfaceContact &it : e.Rows())
+      if (it.r == r)
+         return true;
+   return false;
+}
+
+// contact_table (2.8f): a row on host o in the ball's solve, by the lookup (contact_table 0, or the lookup not current: today's search), with no cast (ModelStandards 4d)
+bool BallHasRow(const BallContact &e, const ContactHost *const o)
+{
+   if (o == nullptr)
+      return false;
+   if (g_tableOn)
+   {
+      const int k = o->m_tableIdx;
+      if (e.slotOfEpoch == ContactHost::s_tableEpoch && e.slotOfN == ContactHost::Registry().size() && e.slotUse.size() == e.items.size() && k >= 0 && (size_t)k < e.slotOf.size())
+      {
+         const int s = e.slotOf[(size_t)k];
+         return s >= 0 && !e.items[(size_t)s].outRow;
+      }
+   }
+   const ContactSurface *const r = o;
+   for (const SurfaceContact &it : e.Rows())
+      if (it.r == r)
+         return true;
    return false;
 }
 
@@ -5602,7 +6135,7 @@ namespace
          f.contacts = FnvV(f.contacts, e.dwellS);
          f.contacts = FnvV(f.contacts, e.peakFn);
          f.contacts = FnvV(f.contacts, e.steps);
-         for (const SurfaceContact &it : e.items)
+         for (const SurfaceContact &it : e.Rows())
          {
             f.contacts = FnvV(f.contacts, it.st.xi);
             f.contacts = FnvV(f.contacts, it.gs.touching);
@@ -5749,15 +6282,19 @@ namespace
       std::vector<SurfMem> surf;     // every surface's, flat in (entry, item, surface) order
       std::vector<size_t> items;     // items per entry
       std::vector<size_t> surfs;     // surfaces per item (1 + gsMore), flat in (entry, item) order
+      std::vector<uint32_t> use;     // contact_table: every slot's reuse counter, flat in (entry, slot) order (free slots saved and restored as the others)
    };
    void MemSave(MemScratch &sc)
    {
       sc.items.clear();
       sc.surfs.clear();
+      sc.use.clear();
       size_t n = 0;
       for (const BallContact &e : g_engaged)
       {
          sc.items.push_back(e.items.size());
+         for (size_t i = 0; i < e.items.size(); i++)
+            sc.use.push_back(i < e.slotUse.size() ? e.slotUse[i] : 0u);
          for (const SurfaceContact &it : e.items)
          {
             sc.surfs.push_back(1 + it.gsMore.size());
@@ -5776,10 +6313,15 @@ namespace
       if (g_engaged.size() != sc.items.size())
          return 1;
       long bad = 0;
-      size_t ei = 0, ii = 0, n = 0;
+      size_t ei = 0, ii = 0, n = 0, ui = 0;
       for (BallContact &e : g_engaged)
       {
          const size_t ni = sc.items[ei++];
+         const size_t u0 = ui;
+         ui += ni;
+         if (e.slotUse.size() == ni && e.items.size() == ni)   // (contact_table: the reuse counters with the slots)
+            for (size_t k = 0; k < ni; k++)
+               e.slotUse[k] = sc.use[u0 + k];
          if (e.items.size() != ni)
          {
             bad++;
@@ -5940,7 +6482,7 @@ void ContactTraceBall(const char *const stage, const HitBall *const pb, const bo
    {
       o << " held " << (pb->m_contact != nullptr ? 1 : 0) << " band " << (pb->m_bandOwner != nullptr ? 1 : 0) << " island " << island << " items";
       if (pb->m_contact != nullptr)
-         for (const SurfaceContact &it : pb->m_contact->items)
+         for (const SurfaceContact &it : pb->m_contact->Rows())
             o << ' ' << it.r->Name();
    }
    PLOGI << o.str();

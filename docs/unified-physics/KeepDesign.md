@@ -135,7 +135,7 @@ snapshot is taken in play. SaveStart stays only for the snapshot self-test (VPX_
 and the PartsInSolve miss count (CS:1488-1499), FarStillFar for items far by the step bound (GS:5456), the energy check per cycle (EnergyCheckStart / End). Each reports
 by count; the judging runs keep check modes off (trap 136).
 
-2.8 THE CONTACT TABLE (ACCEPTED by the user 2026-12-06, designed with the user sections 1-6; code facts read at 61150e83e, lead log runs/2026-12-05-lead21).
+2.8 THE CONTACT TABLE (ACCEPTED by the user 2026-12-06, BUILT and tested 2026-12-06, runs/2026-12-06-contact-table; designed with the user sections 1-6; code facts read at 61150e83e, lead log runs/2026-12-05-lead21).
 Replaces the per-cycle rebuild of each ball's contact list. Goal: the same rows as today every cycle, found without scanning and without sorting. Row order
 is creation order (user 2026-12-06: order changes only rounding; no ordered list kept to replay today's sort).
 Today (read): every cycle, per ball, Regather part 1 loops over every moving part (g_cullParts) by the table bound (CS:4941-4965, before grouping); GatherStatic

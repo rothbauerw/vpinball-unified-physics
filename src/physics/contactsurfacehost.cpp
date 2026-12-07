@@ -157,6 +157,9 @@ namespace
       bool energy = false;       // the energy reach: this cycle's query reached the ball's energy travel (a re-look is then a fault, logged)
       double reqNs = 0.0;        // time spent in re-queries, ns (summed at the totals)
       uint64_t reqNew = 0;       // P2b: objects a re-query found that were not among the ball's surfaces (summed at the totals); re-engage: each counted once per cycle, as recorded below
+      std::vector<int> candObjs;  // contact_table: this cycle's candidate mesh objects from the ball's TableQuery (sorted), valid when candCycle is the finder's cycle and not candAll
+      uint64_t candCycle = ~0ull;
+      bool candAll = true;
       std::vector<int> pend;     // re-engage: those objects, recorded for engagement in the cycle (the group step takes them: FinderTakeNew)
       std::vector<std::pair<int, uint32_t>> pendAt;   // beside pend (diagnostics): the calling stage (ContactProf::StageCur) and the table time (ms) of the re-query that recorded it
       std::vector<char> pendTested;   // beside pend: box-tested by a group step this cycle (one never tested at the next query: the ball was not stepped, a fault)
@@ -200,6 +203,7 @@ namespace
    {
       bool built = false, on = false;
       std::vector<FinderObj> objs;     // in the host registry's order (load order)
+      std::vector<ContactSurfaceHost::TableBox> others;   // contact_table: the non-mesh hosts and the cord bands in the object tree (tree item objs.size() + j); empty at contact_table 0
       std::vector<FinderNode> nodes;   // the box tree over the objects
       std::vector<int> order;
       // P2a: the per-cycle queries and their counters
@@ -221,6 +225,7 @@ namespace
       {
          built = on = false;
          objs.clear();
+         others.clear();
          nodes.clear();
          order.clear();
          balls.clear();
@@ -239,6 +244,20 @@ namespace
       }
    };
    FinderIndex g_finder;
+   // the object tree's item i: a mesh object (i < objs.size()) or a contact_table item (others)
+   inline void ObjBox(const FinderIndex &g, const int i, RubberContact::V3 &lo, RubberContact::V3 &hi)
+   {
+      if (i < (int)g.objs.size())
+      {
+         lo = g.objs[i].lo;
+         hi = g.objs[i].hi;
+      }
+      else
+      {
+         lo = g.others[(size_t)i - g.objs.size()].lo;
+         hi = g.others[(size_t)i - g.objs.size()].hi;
+      }
+   }
    // re-engage (design runs/2026-11-13-finder-reengage): some ball has an object recorded for engagement; the joins' counters (reset with the finder at table close)
    bool g_joinPendAny = false;
    struct JoinStats
@@ -2998,6 +3017,12 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
    if (g.built)
       return;
    g.built = true;
+   {
+      int i = 0;   // contact_table: every host's place in the registry (the ball's host -> slot lookup), with or without mesh hosts
+      for (ContactHost *const o : ContactHost::Registry())
+         o->m_tableIdx = i++;
+      ContactHost::s_tableEpoch++;
+   }
    std::vector<ContactSurfaceHost *> hosts;
    int skipped = 0;
    for (ContactHost *const o : ContactHost::Registry())
@@ -3085,7 +3110,7 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
    g.order.resize(g.objs.size());
    for (size_t i = 0; i < g.objs.size(); i++)
       g.order[i] = (int)i;
-   BuildTree(g.nodes, g.order, [&g](const int i, RubberContact::V3 &lo, RubberContact::V3 &hi) { lo = g.objs[i].lo; hi = g.objs[i].hi; }, 0, (int)g.objs.size(), 4);
+   BuildTree(g.nodes, g.order, [&g](const int i, RubberContact::V3 &lo, RubberContact::V3 &hi) { ObjBox(g, i, lo, hi); }, 0, (int)g.objs.size(), 4);
    bytes += g.nodes.size() * sizeof(FinderNode) + g.order.size() * sizeof(int) + g.objs.size() * sizeof(FinderObj);
    const auto t1 = std::chrono::steady_clock::now();
    const double l1Ms = std::chrono::duration<double, std::milli>(t1 - b).count(), totalMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -3132,8 +3157,8 @@ void ContactSurfaceHost::FinderCheck(const SurfaceContact &it, const RubberConta
    listA = it.Faces(c);
    std::sort(listA.begin(), listA.end());
    objHit.clear();
-   QueryTree(g.nodes, g.order, [&g](const int i, RubberContact::V3 &lo, RubberContact::V3 &hi) { lo = g.objs[i].lo; hi = g.objs[i].hi; }, c, r2, objHit);
-   const bool found = std::any_of(objHit.begin(), objHit.end(), [&](const int k) { return g.objs[k].host == this; });
+   QueryTree(g.nodes, g.order, [&g](const int i, RubberContact::V3 &lo, RubberContact::V3 &hi) { ObjBox(g, i, lo, hi); }, c, r2, objHit);
+   const bool found = std::any_of(objHit.begin(), objHit.end(), [&](const int k) { return k < (int)g.objs.size() && g.objs[k].host == this; });
    listB.clear();
    if (found)
    {
@@ -3187,7 +3212,7 @@ void ContactSurfaceHost::FinderCheckGather(const HitBall *ball, const std::vecto
    const double r2 = ballR * ballR;
    thread_local std::vector<int> objHit;
    objHit.clear();
-   QueryTree(g.nodes, g.order, [&g](const int i, RubberContact::V3 &lo, RubberContact::V3 &hi) { lo = g.objs[i].lo; hi = g.objs[i].hi; }, c, r2, objHit);
+   QueryTree(g.nodes, g.order, [&g](const int i, RubberContact::V3 &lo, RubberContact::V3 &hi) { ObjBox(g, i, lo, hi); }, c, r2, objHit);
    std::lock_guard<std::mutex> lk(g.mtx);
    FinderPeriodic();
    g.gathers++;
@@ -3231,7 +3256,8 @@ void ContactSurfaceHost::FinderCheckGather(const HitBall *ball, const std::vecto
       }
    }
    // P2a: every mesh object today's gather engages must be among the per-cycle query's objects (one with no face within R + reach of the query's centre: the gather is wider)
-   const FinderBallQ *const q = items.empty() ? nullptr : static_cast<const FinderBallQ *>(items[0].finderQ);
+   const auto qf = g.balls.find(ball);   // (the ball's own query; contact_table: items[0] may be a free slot)
+   const FinderBallQ *const q = qf == g.balls.end() || std::none_of(items.begin(), items.end(), [](const SurfaceContact &it) { return it.r != nullptr && !it.outRow; }) ? nullptr : &qf->second;
    if (q != nullptr)
       for (int k = 0; k < (int)g.objs.size(); k++)
       {
@@ -3267,7 +3293,7 @@ void ContactSurfaceHost::FinderCheckGather(const HitBall *ball, const std::vecto
 
 // ---- The shared finder, piece P2a: the per-cycle query (design.md sections 3 and 4), run beside today's gathers; nothing in the engine reads it yet ----
 
-void ContactSurfaceHost::FinderRun(void *const qv, const double r)
+void ContactSurfaceHost::FinderRun(void *const qv, const double r, const bool cand)
 {
    FinderIndex &g = g_finder;
    FinderBallQ &q = *static_cast<FinderBallQ *>(qv);
@@ -3282,10 +3308,19 @@ void ContactSurfaceHost::FinderRun(void *const qv, const double r)
    q.faces.clear();
    thread_local std::vector<int> hit;
    hit.clear();
-   QueryTree(g.nodes, g.order, [&g](const int i, RubberContact::V3 &lo, RubberContact::V3 &hi) { lo = g.objs[i].lo; hi = g.objs[i].hi; }, q.c0, r2, hit);
+   if (cand)   // contact_table: the ball's candidate mesh objects (its TableQuery at the table bound holds every object within R + reach of c0), each by the tree's own box test
+   {
+      for (const int k : q.candObjs)
+         if (BoxD2(g.objs[k].lo, g.objs[k].hi, q.c0) <= r2)
+            hit.push_back(k);
+   }
+   else
+      QueryTree(g.nodes, g.order, [&g](const int i, RubberContact::V3 &lo, RubberContact::V3 &hi) { ObjBox(g, i, lo, hi); }, q.c0, r2, hit);
    std::sort(hit.begin(), hit.end());   // load order (R9)
    for (const int k : hit)
    {
+      if (k >= (int)g.objs.size())
+         continue;   // (a contact_table item: not a mesh object)
       const ContactSurfaceHost *const h = g.objs[k].host;
       if (!h->m_enabled)
          continue;   // not collidable now: skipped by its flag
@@ -3378,7 +3413,7 @@ void ContactSurfaceHost::FinderQuery(const HitBall *const ball, const RubberCont
    }
    q.reqThis = 0;
    q.items = nullptr;
-   FinderRun(&q, ballR + q.reach);
+   FinderRun(&q, ballR + q.reach, q.candCycle == g.cycle && !q.candAll);   // (contact_table: the candidates of the ball's query this cycle)
    const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
    g.queries++;
    g.objsFound += q.objs.size();
@@ -3569,7 +3604,8 @@ void ContactSurfaceHost::FinderInsideQ(void *const qv, const RubberContact::V3 &
            << "; v at query ("<< q->vPrev.x << ", " << q->vPrev.y << ", " << q->vPrev.z << ") m/s; surfaces:";
          if (q->items != nullptr)
             for (const SurfaceContact &s : *q->items)
-               o << " " << (s.r != nullptr ? s.r->Name() : std::string("?"));
+               if (!s.outRow && s.r != nullptr)   // (contact_table: free slots and rows out of the solve skipped)
+                  o << " " << s.r->Name();
          o << "; terms: " << q->terms;
          PLOGW << o.str();
          q->relooked = true;
@@ -3581,7 +3617,7 @@ void ContactSurfaceHost::FinderInsideQ(void *const qv, const RubberContact::V3 &
    q->reqThis++;
    if (q->items != nullptr)   // an object the re-query found that is not among the ball's surfaces: recorded for engagement (re-engage: the group step joins it mid-step), counted once
       for (const int k : q->objs)
-         if (std::none_of(q->items->begin(), q->items->end(), [k](const SurfaceContact &o) { return o.r->FinderObjIndex() == k; })
+         if (std::none_of(q->items->begin(), q->items->end(), [k](const SurfaceContact &o) { return o.r != nullptr && !o.outRow && o.r->FinderObjIndex() == k; })
              && std::find(q->pend.begin(), q->pend.end(), k) == q->pend.end())
          {
             q->reqNew++;
@@ -3798,7 +3834,8 @@ void ContactSurfaceHost::FinderBind(const HitBall *const ball, std::vector<Surfa
    if (!g_finder.on)
       return;
    for (SurfaceContact &it : items)
-      FinderBindOne(ball, it);
+      if (it.r != nullptr && !it.outRow)   // (contact_table: free slots and rows out of the solve skipped)
+         FinderBindOne(ball, it);
    g_finder.balls[ball].items = cycleItems ? &items : nullptr;
 }
 
@@ -3912,6 +3949,98 @@ void ContactSurfaceHost::FinderHosts(const HitBall *const ball, std::vector<Cont
    const FinderBallQ &q = g.balls[ball];
    for (const int k : q.objs)
       out.push_back(const_cast<ContactSurfaceHost *>(g.objs[k].host));
+}
+
+// contact_table (KeepDesign 2.8b): the object tree over the mesh objects and the non-mesh items, built whole (between cycles: at the first cycle and when the lists change)
+void ContactSurfaceHost::TableTree(const std::vector<TableBox> &items)
+{
+   FinderIndex &g = g_finder;
+   g.others = items;
+   const int n = (int)(g.objs.size() + g.others.size());
+   g.nodes.clear();
+   g.order.resize((size_t)n);
+   for (int i = 0; i < n; i++)
+      g.order[(size_t)i] = i;
+   BuildTree(g.nodes, g.order, [&g](const int i, RubberContact::V3 &lo, RubberContact::V3 &hi) { ObjBox(g, i, lo, hi); }, 0, n, 4);
+   PLOGI << "Contact table: object tree built over " << g.objs.size() << " mesh objects and " << g.others.size() << " other items (non-mesh hosts and cord bands), " << g.nodes.size() << " nodes";
+}
+
+// contact_table (KeepDesign 2.8c): a ball's one query of the cycle
+size_t ContactSurfaceHost::TableQuery(const HitBall *const ball, const RubberContact::V3 &c, const double r, std::vector<ContactHost *> &hosts, std::vector<int> &bands)
+{
+   FinderIndex &g = g_finder;
+   hosts.clear();
+   bands.clear();
+   thread_local std::vector<int> hit;
+   hit.clear();
+   QueryTree(g.nodes, g.order, [&g](const int i, RubberContact::V3 &lo, RubberContact::V3 &hi) { ObjBox(g, i, lo, hi); }, c, r * r, hit);
+   std::sort(hit.begin(), hit.end());
+   FinderBallQ *const q = g.on ? &g.balls[ball] : nullptr;
+   if (q != nullptr)
+   {
+      q->candObjs.clear();
+      q->candCycle = g.cycle;
+      q->candAll = false;
+   }
+   const int nObj = (int)g.objs.size();
+   for (const int k : hit)
+   {
+      if (k < nObj)
+      {
+         if (q != nullptr && g.objs[(size_t)k].host->m_enabled)
+            q->candObjs.push_back(k);
+         continue;
+      }
+      const TableBox &t = g.others[(size_t)(k - nObj)];
+      if (!t.host->m_enabled)
+         continue;
+      if (t.band >= 0)
+         bands.push_back(t.band);
+      else
+         hosts.push_back(t.host);   // (m_set.contact: the caller's filter, ContactSystem TablePart1 / GatherNonMesh)
+   }
+   return hit.size();
+}
+
+void ContactSurfaceHost::TableCandAll(const HitBall *const ball)
+{
+   FinderIndex &g = g_finder;
+   if (!g.on)
+      return;
+   FinderBallQ &q = g.balls[ball];
+   q.candCycle = g.cycle;
+   q.candAll = true;
+}
+
+// check mode (contact_table): today's walk of the whole object tree for the ball's query as FinderQuery left it (centre c0, radius R + reach), nothing written
+void ContactSurfaceHost::FinderCheckHosts(const HitBall *const ball, std::vector<ContactHost *> &out)
+{
+   out.clear();
+   FinderIndex &g = g_finder;
+   if (!g.on)
+      return;
+   const auto f = g.balls.find(ball);
+   if (f == g.balls.end() || !f->second.queried)
+      return;
+   const FinderBallQ &q = f->second;
+   const double r = q.R + q.reach, r2 = r * r;
+   thread_local std::vector<int> hit, faces;
+   hit.clear();
+   QueryTree(g.nodes, g.order, [&g](const int i, RubberContact::V3 &lo, RubberContact::V3 &hi) { ObjBox(g, i, lo, hi); }, q.c0, r2, hit);
+   std::sort(hit.begin(), hit.end());
+   for (const int k : hit)
+   {
+      if (k >= (int)g.objs.size())
+         continue;
+      const ContactSurfaceHost *const h = g.objs[(size_t)k].host;
+      if (!h->m_enabled)
+         continue;
+      const RubberSurface &s = *h->m_surface;
+      faces.clear();
+      QueryTree(s.fnodes, s.forder, [&s](const int i, RubberContact::V3 &lo, RubberContact::V3 &hi) { lo = s.tris[i].lo; hi = s.tris[i].hi; }, q.c0, r2, faces);
+      if (!faces.empty())
+         out.push_back(const_cast<ContactSurfaceHost *>(h));
+   }
 }
 
 // P3a profile (diagnostics only, VPX_CHECK_PROFILE=1): one log line "Check profile" with the split of a contact check's time and the fit time = a + b fills + c reads

@@ -230,10 +230,10 @@ namespace
                const RubberContact::TubeProbe pr = m_model->Probe(RubberContact::V3(p.x * U, p.y * U, p.z * U));
                int held = -1;
                if (hb.m_contact != nullptr)
-                  held = std::any_of(hb.m_contact->items.begin(), hb.m_contact->items.end(), [this](const SurfaceContact &it) { return it.r == m_host; }) ? 1 : 0;
+                  held = BallHasRow(*hb.m_contact, m_host) ? 1 : 0;
                PLOGI << "WireGap " << m_name << " t=" << g_pplayer->m_time_msec << " ball (" << p.x << ", " << p.y << ", " << p.z << ") probe gap " << -pr.delta * 1e3 << " mm, chain gap "
                      << (WireShape::DistToChain(WireShape::V3(p.x, p.y, p.z), m_chain) - hb.m_d.m_radius - m_chain[0].r) * U * 1e3 << " mm, in a contact " << (hb.m_contact != nullptr) << ", holds the wire " << held
-                     << ", items " << (hb.m_contact != nullptr ? (int)hb.m_contact->items.size() : 0) << ", q " << m_model->gp.q;
+                     << ", items " << (hb.m_contact != nullptr ? (int)hb.m_contact->RowCount() : 0) << ", q " << m_model->gp.q;
                m_gapLines++;
             }
          }
