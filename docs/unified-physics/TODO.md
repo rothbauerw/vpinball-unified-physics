@@ -13,7 +13,7 @@ G4. Contact system runs once per 1 ms cycle, not per stock sub-interval.
 
 ## Now
 Core (1.55): EngineDesign 8 approved; pieces 1 (law) and 2 (surfaces) committed ceb4bd2a0; hit/step patches there off until decided.
-Core next: ring out of hold. Later: rest friction at 1 ms (F4). Now: Keep 2.8 contact table building in wt-bench-2 (runs/2026-12-06-contact-table); K0/K0b/K5a in wt-bench uncommitted.
+Core next: ring out of hold. Later: rest friction at 1 ms (F4). Now: Keep 2.8 contact table committed; next: delete its 0 path. K0/K0b/K5a in wt-bench uncommitted.
 Touch prediction (1.52): design 3.8 + ball touches on the go-back pushed (6988fb3e1; a9ee0bd50 comment pushed with bca6c9925); Gorgar load clean. Worst Gorgar cycle = BottomJet ring kick on its contact clock, on and off (1.40, parked by the user).
 Bands (3.5): Part D committed 999443c55 (band_path 1): stress, snapshot done; cost 168 -> ~24 us mean / 120 p99 per band-cycle vs committed 12 / 87; cost paused 12-06 (user). Next: user plays Gorgar; target stays no more than committed.
 Jet skirt (1.40): massless skirt, JetBumperDesign 2.2R, in wt-bench-3 (not merged): wiring in, 3d2b-4 checks, then bench. Log runs/2026-12-04-lead-bumper.
