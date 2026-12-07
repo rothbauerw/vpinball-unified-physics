@@ -17,6 +17,14 @@ Sections: 1 zero point out, push-out in; 2 cycle start; 3 between steps; 4 cycle
 - Normal play: no zero set in Gorgar MB, stress v2 or the 12-ball drive (counters 0): ball paths byte-identical expected.
 - Before code: P6Design's paper check of the push-out against the recorded faults (along the velocity, M82; along a tilted normal, M91): no energy added,
   nothing deepened. Open from P6 (Q3): a ball squeezed tighter than its diameter.
+- When the push-out fails (user 2026-12-07, after runs/2026-12-07-pushout-gaps: balls jammed in a slot too narrow, a pocket too small): no search, no
+  zero. A net catches the failure and alerts (counted, WARN + notice, DevelopmentRules 8; KeepDesign 2.7: nets warn and count only). The ball is FROZEN where it is: out of the contacts, not stepped, not queried, not grouped (no cost to the rest of the table), as a kicker-held
+  ball (checked 2026-12-07: a held ball, w.held CS:502, has no surface rows CS:1080, gets no gravity, nudge or magnets CS:422, and moves only as given
+  (PinHeld, x = Given(h)); its ball-pair contacts stay, so other balls hit it as a ball with given motion, here zero: they bounce off it); WARN + notice with the ball and the place. It stays until the script moves or removes it; that placement goes through the push-out again.
+  A ball the script puts where it cannot fit staying stuck is the table's fault, not the physics' (user). Read cap of the push-out: 200 (C2 needed 113).
+- Side (user 2026-12-07): the shortest move, always (a ball centred past a thin wall's middle goes out the far side; on a low wall it may lift onto the
+  top: runs/2026-12-07-pushout-gaps g2). A ball cannot get into a surface on its own: only a placement puts it there (script, new ball, animation). Found
+  inside with no placement = an engine fault (the energy reach and touch prediction must catch every contact): the net alerts; no rule for it.
 - Bands: rule 10b stays. Whether CordFixed's d0 is a stored zero or the cord's geometry is to be checked before the brief.
 
 ## 2. Cycle start: no read when nothing changed (AGREED by the user 2026-12-06)
