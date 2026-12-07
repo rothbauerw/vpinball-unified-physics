@@ -268,13 +268,23 @@ namespace GroupStep
    // accepted x because their last read was at another point
    struct ReadStats
    {
-      enum Caller { kStepStart, kAttempt, kEndBooks, kRing, kCallers };
+      enum Caller { kStepStart, kAttempt, kEndBooks, kRing, kSetShape, kRaise, kPartEnergy, kHolds, kReach, kCallers };   // (reads piece 4: the cycle start's users from kSetShape)
+      // reads piece 4: why a kept read (KeptRead) was not valid at the cycle start, counted once per item at the group build (contactsystem.cpp KeptCheck)
+      enum Invalid { kInvNone, kInvCycle, kInvPlaced, kInvCentre, kInvFaces, kInvReload, kInvZero, kInvPart, kInvBall, kInvN };
       enum Why { kOk, kNoAccept, kEnergy, kJoinStamp, kNotRead, kEvent, kCompact, kLocalHit, kPose, kOtherExit, kJoined, kZero, kWhys };
       enum Exit { kLineSearch, kNoiseStop, kExits };
       long long cycles = 0, probed[kCallers] = {}, taken[kCallers] = {}, why[kWhys] = {}, exits[kExits] = {};
+      long long inv[kInvN] = {}, reachSkip = 0, configDropped = 0, skipMiss = 0;   // skipMiss: check mode, a skipped part row whose true gap passes the grouping's test   // reads piece 4: invalid kept reads by reason; the grouping's part rows skipped by the bound; Configure's surface probes gone
+      static const char *InvName(const int r)
+      {
+         static const char *const n[kInvN] = { "none kept (new row, not written)", "not written last cycle (parked, out of the group)", "ball placed", "ball centre moved",
+                                               "face set changed", "settings reload", "item zero", "part not stepped the whole cycle", "pair's ball order" };
+         return n[r];
+      }
       static const char *CallerName(const int c)
       {
-         static const char *const n[kCallers] = { "step start", "attempt", "end books", "ringStep" };
+         static const char *const n[kCallers] = { "step start", "attempt", "end books", "ringStep", "cycle start SetShapeItem", "cycle start kept-end raise", "cycle start part groups' energy",
+                                                  "cycle start energy check", "grouping part read" };
          return n[c];
       }
       static const char *WhyName(const int w)
@@ -390,6 +400,7 @@ namespace GroupStep
       double kb = 0.0;         // > 0: the surface bends in series with the contact here (N/m along the normal): a massless spring, taken with the law when a touch starts and held while it lasts
       double ktb = 0.0;        // > 0: the surface bends across the normal too, in series with the shear spring (N/m, the stiffer tangential direction; a wire switch's bent wire): held as kb
       int nc = 0;              // the columns in use; 0 = a fixed surface
+      double rawReff = 0.0, rawKb = 0.0, rawKtb = 0.0;   // reads piece 4: a surface's reff, kb, ktb as its geometry gave them, before the shape's held values (SurfaceShape::Held)
       Column c[7];             // one rigid body's 6 coordinates and 1 given motion of its frame: a physical size, not a table limit
       int nt = 0;              // > 0: the union's terms (hinge_piece_sum), the same list in the same order at every place of the ball; delta, n, c are the union's
       HitTerms t;
@@ -437,6 +448,9 @@ namespace GroupStep
          grad = o.grad;
          kb = o.kb;
          ktb = o.ktb;
+         rawReff = o.rawReff;
+         rawKb = o.rawKb;
+         rawKtb = o.rawKtb;
          nc = o.nc;
          for (int j = 0; j < nc; j++)
             c[j] = o.c[j];
@@ -3270,6 +3284,11 @@ namespace GroupStep
                }
          for (int k = 0; k < ni; k++)
          {
+            if (item[k].b < 0)   // reads piece 4 (ReadsDesign 2): a surface item is read by SetShapeItem (its owner calls it for every one), which reads it again or takes its kept read
+            {
+               readStats.configDropped++;
+               continue;
+            }
             Hit hp;
             Probe(item[k], ball, hp);
             if (hp.delta > 0.0)
@@ -3311,7 +3330,7 @@ namespace GroupStep
          snprintf(t, sizeof(t), "|form=%.9g", FormEnergy(ball) * 1e6);
          return o + t;
       }
-      double Energy(const bool written = false) const   // written: the cycle end's (reads piece 1): each touching item from the last Accept's written result, probed only with none
+      double Energy(const bool written = false, const int caller = ReadStats::kEndBooks) const   // written: the cycle end's (reads piece 1): each touching item from the last Accept's written result, probed only with none (reads piece 4: or the cycle start's kept read, caller kPartEnergy)
       {
          double e = 0.0;
          for (int i = 0; i < nb; i++)
@@ -3327,7 +3346,7 @@ namespace GroupStep
             if (item[k].touching)
             {
                Hit hq;
-               const Hit *w = written ? Written(k, ReadStats::kEndBooks) : nullptr;
+               const Hit *w = !written ? nullptr : caller == ReadStats::kPartEnergy ? StartRead(k, caller) : Written(k, caller);
                if (w == nullptr)
                {
                   Probe(item[k], ball, hq);
@@ -5479,7 +5498,8 @@ namespace GroupStep
       }
       // After Configure: a part's own contact goes on as it was kept (touching, stretch, zero); one not touching that is already inside has stored nothing, its depth is its zero
       void SetShapeItem(const int k, const bool wasTouching, const double zero, const V3 &xi, const RubberContact::RollAngle &ra = RubberContact::RollAngle(),
-                        const std::vector<std::pair<int, double>> *tZero = nullptr, const std::vector<RubberContact::PieceMem> *pm = nullptr, const bool pmMulti = false)
+                        const std::vector<std::pair<int, double>> *tZero = nullptr, const std::vector<RubberContact::PieceMem> *pm = nullptr, const bool pmMulti = false,
+                        const Hit *const kept = nullptr)   // reads piece 4: the item's valid kept read from the last cycle (null: none), taken while its zero is 0
       {
          Item &it = item[k];
          Hit hp;
@@ -5502,7 +5522,17 @@ namespace GroupStep
          it.pmMulti = pm != nullptr && pmMulti;
          it.pmLev = false;   // (level_stiffness: the caller restores it with the piece memory)
          it.kStored = false;
-         Probe(it, ball, hp);
+         if (kept != nullptr && it.dZero == 0.0 && it.tZero.empty())   // reads piece 4 (ReadsDesign 2): every input of the read unchanged since the last Accept: its result, and the step's start takes it
+         {
+            hp = *kept;
+            SeedStart(k, hp);
+            readStats.taken[ReadStats::kSetShape]++;
+         }
+         else
+         {
+            Probe(it, ball, hp);
+            readStats.probed[ReadStats::kSetShape]++;
+         }
          it.touching = hp.delta > 0.0;
          it.lasting = false;   // (lasting_rule: the caller restores it with the stretch)
          if (it.touching)
@@ -7757,6 +7787,27 @@ namespace GroupStep
       }
       // the written result of item k, or null with why not counted (caller: ReadStats::Caller); Probe's answer at the positions now when not null
    public:
+      // reads piece 4: item k's written result with no count (the cycle end keeps it for the next cycle: KeptRead), null none
+      const Hit *WrittenPeek(const int k) const
+      {
+         if (wSt[k] != stamp || wOk[k] != ReadStats::kOk || item[k].dZero != 0.0 || !item[k].tZero.empty())
+            return nullptr;
+         return &hW[k];
+      }
+      // reads piece 4: a cycle-start user's read of item k: the kept read SetShapeItem took (counted taken), null none (counted probed: the caller reads)
+      const Hit *StartRead(const int k, const int caller) const
+      {
+         const Hit *const w = WrittenPeek(k);
+         (w != nullptr ? readStats.taken : readStats.probed)[caller]++;
+         return w;
+      }
+      // reads piece 4: item k's kept read from the last cycle, taken at this cycle's start: its written result at this stamp (the step's start, the books and the raise take it)
+      void SeedStart(const int k, const Hit &h)
+      {
+         hW[k] = h;
+         wSt[k] = stamp;
+         wOk[k] = ReadStats::kOk;
+      }
       const Hit *Written(const int k, const int caller) const
       {
          int why = ReadStats::kOk;

@@ -112,6 +112,7 @@ namespace
    bool g_tableTreeDirty = true;
    uint64_t g_tableTreeEpoch = 0, g_tableCycle = 0;
    uint64_t g_contactCycle = 0;   // the contact cycle's number (ReadsDesign 6): counted once at the start of every ContactSystem::Step; what is computed once per cycle is kept with it
+   uint64_t g_keptEpoch = 1;      // reads piece 4: the settings' reload count (ReloadChangedIni): a kept read of another count is not taken
    uint64_t g_cullCycles = 0, g_cullTests = 0, g_cullSkipped = 0, g_cullBandTests = 0, g_cullBandSkipped = 0, g_cullMisses = 0, g_cullNoBound = 0, g_cullGatherDiff = 0;
 }
 
@@ -196,6 +197,7 @@ namespace ContactSystem
       ContactSettings::Reload();
       Magnets::Reload();
       ContactHost::ReloadAll();
+      g_keptEpoch++;   // (reads piece 4: every kept read is read again)
    }
 
    bool Unified()
@@ -702,6 +704,17 @@ struct ContactSystemImpl
       it.st.Reset();
       return it;
    }
+   // reads piece 4 (ReadsDesign 6, lead 2026-12-07): a parked moving part's row reset as a new row (the park, the take-back) keeps its gap bound, where it was taken and its cycle
+   static void LbCarry(SurfaceContact &it, const SurfaceContact &was)
+   {
+      it.lbGap = was.lbGap;
+      it.lbC = was.lbC;
+      it.lbCycle = was.lbCycle;
+      it.lbOn = was.lbOn;
+      it.lbParked = was.lbParked;
+      it.lbMove = was.lbMove;
+      it.lbMoveCycle = was.lbMoveCycle;
+   }
    // the ball's host -> slot lookup, rebuilt from the rows when the hosts were numbered again, the registry's size changed or rows were added outside the table (2.8a)
    static void TableLookup(BallContact &e)
    {
@@ -841,7 +854,11 @@ struct ContactSystemImpl
          if (!keep)
             TableFree(e, i);
          else if (it.outRow)
+         {
+            const SurfaceContact was = std::move(it);
             it = TableFresh(o);   // taken back: a new row, as today's re-add
+            LbCarry(it, was);     // (reads piece 4: its gap bound goes with it)
+         }
       }
       const auto add = [&](ContactHost *const o) {
          if (o->FinderObjIndex() >= 0 || o->MovingPart() == nullptr || !o->m_enabled || !o->m_set.contact || o->m_set.band || TableSlot(e, o) >= 0)
@@ -1206,7 +1223,15 @@ struct ContactSystemImpl
                mp->SetBall(w.bs);
                keep = !it.partOut;
                park = it.partOut;   // (2.8c: the row stays, out of the solve, reset as today's drop and re-add leaves it)
-               if (GroupStep::FinderCheckEnv() && keep != (keep || std::max(it.reachGap - mp->EnergyMove(w.c, w.feedE, T, nullptr), mp->CycleRegionDist(w.c, T, w.feedE) - w.bs.R) <= reach))
+               // check mode: a row the grouping skipped by its bound (reads piece 4) has no read gap: the true gap is read here for the check only (never reachGap, never the grouping)
+               const double gapChk = GroupStep::FinderCheckEnv() && it.lbSkipped ? -mp->Probe(w.c).delta : it.reachGap;
+               if (GroupStep::FinderCheckEnv() && it.lbSkipped && keep != (keep || std::max(gapChk - mp->EnergyMove(w.c, w.feedE, T, nullptr), mp->CycleRegionDist(w.c, T, w.feedE) - w.bs.R) <= reach))
+               {
+                  if (GroupStep::readStats.skipMiss++ < 20)
+                     PLOGW << "Part skip miss (check mode): " << o->Name() << " skipped by its gap bound " << it.lbGap * 1e3 << " mm, true gap " << gapChk * 1e3 << " mm passes the grouping's test at t="
+                           << g_pplayer->m_time_msec << " ms (first 20 printed, all counted)";
+               }
+               else if (GroupStep::FinderCheckEnv() && keep != (keep || std::max(gapChk - mp->EnergyMove(w.c, w.feedE, T, nullptr), mp->CycleRegionDist(w.c, T, w.feedE) - w.bs.R) <= reach))
                {
                   if (g_cullGatherDiff++ == 0)
                      PLOGW << "Part cull: the energy gather's repeated part test keeps " << o->Name() << " (left out of the ball's group) at t=" << g_pplayer->m_time_msec
@@ -1221,8 +1246,11 @@ struct ContactSystemImpl
             continue;
          if (park)
          {
+            const SurfaceContact was = std::move(it);
             it = TableFresh(o);
             it.outRow = true;
+            LbCarry(it, was);     // (reads piece 4: its gap bound goes with it, parked)
+            it.lbParked = true;
          }
          else
             TableFree(e, i);
@@ -1724,6 +1752,96 @@ struct ContactSystemImpl
          PLOGI << "Energy reach rounds: " << nCyc << " cycles, rounds per cycle mean " << (double)nRounds / (double)nCyc << ", worst " << worst << "; groups with two or more parts " << nMulti << ", part moves fed by another part " << nGrown << "; parts in solve " << s_solveParts << " over " << s_solveIslands << " island solves (at rest " << s_solveRest << "), PartsInSolve misses " << s_solveMiss << ", releases clear " << s_relClear << ", timeout " << s_relTimeout << ", kept within the surface.s bound " << s_relHeld;
    }
 
+   // reads piece 4 (ReadsDesign 2): whether a kept read stands for a read now (-1), else why not (GroupStep::ReadStats::Invalid). Every input of the read unchanged since it was written
+   // at the last cycle's last Accept: written in the last cycle; no settings reload since; the ball not placed and at the same centre; face: the read uses the ball's static face query,
+   // the same faces found; part: a moving part's surface, the part stepped with its balls the whole cycle (not advanced alone after). The item's zero is checked by its user
+   static int KeptWhy(const KeptRead &kr, const uint64_t cycleNo, const HitBall *const pb, const V3 &c, const bool face, const bool part)
+   {
+      using RS = GroupStep::ReadStats;
+      if (kr.h == nullptr)
+         return RS::kInvNone;
+      if (cycleNo == 0 || kr.cycle + 1 != cycleNo)
+         return RS::kInvCycle;
+      if (kr.epoch != g_keptEpoch)
+         return RS::kInvReload;
+      if (std::find(g_placed.begin(), g_placed.end(), pb) != g_placed.end())
+         return RS::kInvPlaced;
+      if (!(kr.c.x == c.x && kr.c.y == c.y && kr.c.z == c.z))
+         return RS::kInvCentre;
+      if (part && !kr.full)
+         return RS::kInvPart;
+      if (face && !ContactSurfaceHost::FinderSame(pb))
+         return RS::kInvFaces;
+      return -1;
+   }
+   // reads piece 4 (ReadsDesign 6, lead 2026-12-07): the grouping's gap from ball body i to the part of row it (m). In the ball's group the whole last cycle with every surface's kept
+   // read valid: minus the largest kept depth (the geometry mp->Probe reads; a part off or not solid: infinite). Parked last cycle: its lower bound lbGap, lowered once per cycle by the
+   // ball's actual move and EnergyMove at the last cycle's table energy; skipped (the bound returned) while it is beyond the ball's travel bound with the part's move at E or 0.
+   // Otherwise read as before; a read sets the bound. A lone cycle (cycleNo 0: LoneReach) always reads
+   static double PartGap(const Cycle &cy, const size_t i, SurfaceContact &it, ContactMovingPart *const mp, const Body &w)
+   {
+      using RS = GroupStep::ReadStats;
+      GroupStep::ReadStats &rs = GroupStep::readStats;
+      const double T = cy.dt;
+      const bool main = cy.cycleNo != 0;
+      it.lbSkipped = false;
+      if (main && !it.lbParked)
+      {
+         bool ok = true;
+         double d = -INFINITY;
+         for (int sf = 0; ok && sf <= (int)it.gsMore.size(); sf++)
+         {
+            const KeptRead &kr = it.Surf(sf).kr;
+            ok = KeptWhy(kr, cy.cycleNo, w.pb, w.c, false, true) < 0;
+            if (ok)
+               d = std::max(d, kr.h->delta);
+         }
+         if (ok)
+         {
+            rs.taken[RS::kReach]++;
+            const double gap = mp->ProbeOff() ? INFINITY : -d;
+            it.lbGap = gap;
+            it.lbC = w.c;
+            it.lbCycle = cy.cycleNo;
+            it.lbOn = true;
+            return gap;
+         }
+      }
+      const bool bound = main && g_cullCy == &cy && g_cullTravel.size() == cy.bodies.size();   // (this cycle's table energy g_cullE holds)
+      if (main && it.lbParked && it.lbOn && it.lbCycle != cy.cycleNo)   // lowered once per cycle (keyed on the cycle: BandQuery's second call does not lower it again)
+      {
+         if (it.lbCycle + 1 == cy.cycleNo && it.lbMoveCycle + 1 == cy.cycleNo)   // (by the part's move over the last cycle, stored at its start, and the ball's actual move)
+         {
+            it.lbGap -= (w.c - it.lbC).Length() + it.lbMove;
+            it.lbC = w.c;
+            it.lbCycle = cy.cycleNo;
+         }
+         else
+            it.lbOn = false;   // (a cycle missed, or no move bound stored last cycle: no bound, read)
+      }
+      if (bound && it.lbMoveCycle != cy.cycleNo)   // the part's surface move bound over this cycle, from its state now at this cycle's table energy: the next cycle's lowering
+      {
+         it.lbMove = mp->EnergyMove(w.c, g_cullE, T, nullptr);
+         it.lbMoveCycle = cy.cycleNo;
+      }
+      if (main && it.lbParked && it.lbOn && it.lbCycle == cy.cycleNo && g_cullCy == &cy && g_cullTravel.size() == cy.bodies.size() && g_cullTravel[i] >= 0.0)
+      {
+         const double move = std::max(mp->EnergyMove(w.c, g_cullE, T, nullptr), mp->EnergyMove(w.c, 0.0, T, nullptr));
+         if (it.lbGap - move > g_cullTravel[i])
+         {
+            rs.reachSkip++;
+            it.lbSkipped = true;
+            return it.lbGap;
+         }
+      }
+      const double gap = -mp->Probe(w.c).delta;
+      rs.probed[RS::kReach]++;
+      it.lbGap = gap;
+      it.lbC = w.c;
+      it.lbCycle = main ? cy.cycleNo : g_contactCycle;
+      it.lbOn = true;
+      return gap;
+   }
    static void ReachLinks(Cycle &cy)
    {
       const int nw = (int)cy.bodies.size();
@@ -1738,7 +1856,7 @@ struct ContactSystemImpl
                   it.partOut = false;
                   const Body &w = cy.bodies[i];
                   mp->SetBall(w.bs);
-                  const double gap = -mp->Probe(w.c).delta;
+                  const double gap = PartGap(cy, (size_t)i, it, mp, w);   // (reads piece 4: a kept read, a bound, or a read)
                   if (it.partOutLast && gap < 0.0)   // left out last cycle, and the ball is inside it now: the bound missed a contact (rule 8)
                   {
                      static int warned = 0;
@@ -1797,6 +1915,7 @@ struct ContactSystemImpl
          {
             it.partOutLast = it.partOut;
             it.partOut = false;
+            it.lbParked = false;   // (reads piece 4: a row in the solve at this cycle's end was not parked; a parked row is not among Rows and keeps it)
          }
    }
 
@@ -2370,7 +2489,25 @@ struct ContactSystemImpl
                   zeroAtHandIn = pr.overlap && pr.delta > 0.0;
                }
                double d = 0.0;
-               const double v = zeroAtHandIn ? 0.0 : ContactHolds(it, w.bs, w.c, w.e->groupLoop, d);   // (found inside: it counts from zero)
+               double v = 0.0;
+               if (!zeroAtHandIn)   // (found inside: it counts from zero)
+               {
+                  // reads piece 4 (ReadsDesign 2, C6): a static row whose kept read stands for a read now holds what the last cycle's end found at the same place, faces, zero and
+                  // stretch (EnergyCheckEnd's it.endHeld, same law, same position); else read
+                  const bool reads = it.r->MovingPart() == nullptr && !it.NoFaces(w.c);
+                  if (reads && w.e->groupLoop && it.endHeld >= 0.0 && it.gs.zero == 0.0 && it.gs.tZero.empty() && KeptWhy(it.gs.kr, cy.cycleNo, w.pb, w.c, true, false) < 0)
+                  {
+                     v = it.endHeld;
+                     d = it.endDepth;
+                     GroupStep::readStats.taken[GroupStep::ReadStats::kHolds]++;
+                  }
+                  else
+                  {
+                     v = ContactHolds(it, w.bs, w.c, w.e->groupLoop, d);
+                     if (reads)
+                        GroupStep::readStats.probed[GroupStep::ReadStats::kHolds]++;
+                  }
+               }
                held += v;
                heldEnd += std::max(it.endHeld, 0.0);
                const double was = it.endHeld >= 0.0 ? it.endDepth : 0.0;
@@ -2585,12 +2722,10 @@ struct ContactSystemImpl
             h.np = 0;   // (the per-peak slope: static surfaces only)
             h.one.s = 0.0;
             mp->GroupProbe(surface, c, R, trial, h);
-            if (heldReff > 0.0)
-            {
-               h.reff = heldReff;
-               h.kb = heldKb;
-               h.ktb = heldKtb;
-            }
+            h.rawReff = h.reff;
+            h.rawKb = h.kb;
+            h.rawKtb = h.ktb;
+            Held(h, R);
             return;
          }
          RubberContact::PeakTerms().clear();   // the level form's peaks and passes (the per-peak slope; the ridge arrival's passes), written by MergeBars at 2 or more peaks
@@ -2618,8 +2753,28 @@ struct ContactSystemImpl
             if (h.np == 0)
                h.one = RubberContact::OnePeak();
          }
-         h.reff = heldReff > 0.0 ? heldReff : pr.reff > 0.0 ? pr.reff : R;
+         h.rawReff = pr.reff;
+         Held(h, R);
          h.curvDist = pr.reff > 0.0 && pr.reff < 0.999 * R ? pr.dist : 0.0;
+      }
+      // reads piece 4: a read's reff, kb, ktb from its raw values (rawReff, rawKb, rawKtb) and this shape's held values: the one expression for a read now and for a kept read
+      // taken in a later cycle (the held values are set at each cycle's shape build)
+      void Held(GroupStep::Hit &h, const double R) const
+      {
+         if (mp != nullptr)
+         {
+            h.reff = h.rawReff;
+            h.kb = h.rawKb;
+            h.ktb = h.rawKtb;
+            if (heldReff > 0.0)
+            {
+               h.reff = heldReff;
+               h.kb = heldKb;
+               h.ktb = heldKtb;
+            }
+            return;
+         }
+         h.reff = heldReff > 0.0 ? heldReff : h.rawReff > 0.0 ? h.rawReff : R;
       }
    };
 
@@ -2984,6 +3139,29 @@ struct ContactSystemImpl
       }
    };
 
+   // reads piece 4 (ReadsDesign 2): item k's written result of the cycle's last Accept kept in kr for the next cycle's start, with the ball centres, the cycle and the settings' count;
+   // none (no written result, a lone cycle): kr cleared. full: a moving part's surface stepped with its balls the whole cycle
+   static void KeepRead(KeptRead &kr, const GroupStep::Group &g, const int k, const uint64_t cycleNo, const HitBall *const ballA, const bool full)
+   {
+      const GroupStep::Hit *const w = cycleNo != 0 ? g.WrittenPeek(k) : nullptr;
+      if (w == nullptr)
+      {
+         kr.Clear();
+         return;
+      }
+      if (kr.h == nullptr)
+         kr.h = new GroupStep::Hit(*w);
+      else
+         *kr.h = *w;
+      const GroupStep::Item &it = g.item[k];
+      kr.c = g.ball[it.a].c;
+      kr.c2 = it.b >= 0 ? g.ball[it.b].c : V3();
+      kr.ballA = ballA;
+      kr.cycle = cycleNo;
+      kr.epoch = g_keptEpoch;
+      kr.full = full;
+   }
+
    // ring: the island has no cord (IslandOnRing). Returns false when a step of such an island could not be solved: nothing has been written, and the cycle is retaken on the old loop, the contact
    // system's own (GroupStepDesign 14.3; never stock, no hold). A cord island keeps its own rule (15.3) and returns true. So does an island with a part on the group step (a bat), which has no old
    // loop to go to: what is left of the cycle is lost, no energy can appear.
@@ -3284,7 +3462,18 @@ struct ContactSystemImpl
          const SurfaceState &kept = sh->it->Surf(sh->surface);
          const GroupStep::V3 &cNow = g.ball[it.a].c;   // patch_friction: a ball moved outside a step since the cycle's end loses its piece memory (plan 2.1)
          const bool pmKeep = kept.touching && !kept.pm.empty() && cNow.x == kept.pmC.x && cNow.y == kept.pmC.y && cNow.z == kept.pmC.z;
-         g.SetShapeItem(k, kept.touching, kept.zero, kept.xi, kept.ra, &kept.tZero, pmKeep ? &kept.pm : nullptr, kept.pmMulti);
+         const int keptWhy = KeptWhy(kept.kr, cy.cycleNo, balls[it.a], cNow, sh->mp == nullptr, sh->mp != nullptr);   // reads piece 4 (ReadsDesign 2): the last cycle's read, if it stands
+         if (keptWhy >= 0)
+            GroupStep::readStats.inv[keptWhy]++;
+         thread_local GroupStep::Hit keptNow;   // (the kept read with this cycle's held values, as a read now takes them)
+         if (keptWhy < 0)
+         {
+            keptNow = *kept.kr.h;
+            sh->Held(keptNow, g.ball[it.a].R);
+         }
+         g.SetShapeItem(k, kept.touching, kept.zero, kept.xi, kept.ra, &kept.tZero, pmKeep ? &kept.pm : nullptr, kept.pmMulti, keptWhy < 0 ? &keptNow : nullptr);
+         if (keptWhy < 0 && (it.dZero != 0.0 || !it.tZero.empty()))
+            GroupStep::readStats.inv[GroupStep::ReadStats::kInvZero]++;
          it.lasting = it.touching && kept.touching && kept.lasting;   // (lasting_rule: kept with the stretch)
          it.pmEs = kept.pmEs;   // (patch_friction: read only while pmMulti)
          it.pmEr = kept.pmEr;
@@ -3313,7 +3502,16 @@ struct ContactSystemImpl
          if (ring && it.touching && g_contactKeptEnd(balls[it.a]))
          {
             GroupStep::Hit hp;
-            g.ProbeItem(k, hp);
+            if (const GroupStep::Hit *const kw = g.WrittenPeek(k))   // reads piece 4: the kept read SetShapeItem took (same position: it only compares depths)
+            {
+               hp = *kw;
+               GroupStep::readStats.taken[GroupStep::ReadStats::kRaise]++;
+            }
+            else
+            {
+               g.ProbeItem(k, hp);
+               GroupStep::readStats.probed[GroupStep::ReadStats::kRaise]++;
+            }
             const double was = sh->mp != nullptr ? kept.endDepth : sh->it->endDepth;
             if (g.PatchZeroItem(it))   // patch_zero (Z6): per patch, its depth now (from its zero) against its end depth (its pieces' tEnd; none: 0); the excess into its zero, all its pieces
             {
@@ -3405,8 +3603,26 @@ struct ContactSystemImpl
       for (int k = 0; k < g.ni; k++)   // ... and a ball pair's zero
          if (g.item[k].b >= 0)
             if (const int rec = pairRecOf(g.item[k].a, g.item[k].b); rec >= 0)
+            {
                if (g_ballPairs[(size_t)rec].zero > 0.0)
                   g.SetPairItem(k, g_ballPairs[(size_t)rec].zero);
+               // reads piece 4 (ReadsDesign 2): the pair's kept read, if it stands (both balls, same order, zero 0), is the step's start read (Configure read it already)
+               const GroupStep::Item &pi = g.item[k];
+               const KeptRead &kr = g_ballPairs[(size_t)rec].kr;
+               int why = KeptWhy(kr, cy.cycleNo, balls[pi.a], g.ball[pi.a].c, false, false);
+               if (why < 0 && kr.ballA != balls[pi.a])
+                  why = GroupStep::ReadStats::kInvBall;
+               if (why < 0 && (std::find(g_placed.begin(), g_placed.end(), balls[pi.b]) != g_placed.end()))
+                  why = GroupStep::ReadStats::kInvPlaced;
+               if (why < 0 && !(kr.c2.x == g.ball[pi.b].c.x && kr.c2.y == g.ball[pi.b].c.y && kr.c2.z == g.ball[pi.b].c.z))
+                  why = GroupStep::ReadStats::kInvCentre;
+               if (why < 0 && (pi.dZero != 0.0 || !pi.tZero.empty()))
+                  why = GroupStep::ReadStats::kInvZero;
+               if (why >= 0)
+                  GroupStep::readStats.inv[why]++;
+               else
+                  g.SeedStart(k, *kr.h);
+            }
       static std::vector<V3> v0, vStep;
       v0.resize(g.nb);
       vStep.resize(g.nb);
@@ -3515,7 +3731,7 @@ struct ContactSystemImpl
       const double cordE0 = cordEnergyOn ? g.Energy() : 0.0;
       // a part's books (always on, rule 8): the group's energy across the cycle against what its drives did and its losses took
       const double partE0 = hasPart ? [&]() {
-         double e = g.Energy();
+         double e = g.Energy(true, GroupStep::ReadStats::kPartEnergy);   // (reads piece 4: each touching item's kept read SetShapeItem took, probed with none)
          for (int p = 0; p < g.np; p++)
             e -= g.part[p]->PendingNetJ();   // an impact taken at CycleBegin (a driven stop's touch) is in Energy() and in this cycle's books: start before it (as GroupStep::CycleBook)
          return e;
@@ -4199,12 +4415,15 @@ struct ContactSystemImpl
             ps.zero = gi.dZero;
             ps.inContact = gi.touching;
             ps.used = true;
+            KeepRead(ps.kr, g, k, cy.cycleNo, balls[gi.a], true);   // (reads piece 4: for the next cycle's start)
          }
          if (gi.b >= 0 || !isSurf(gi.s))
             continue;
          const SurfaceShape *const sh = static_cast<const SurfaceShape *>(g.shape[gi.s]);
          SurfaceContact &it = *const_cast<SurfaceContact *>(sh->it);
          SurfaceState &kept = it.Surf(sh->surface);
+         KeepRead(kept.kr, g, k, cy.cycleNo, balls[gi.a], sh->mp == nullptr || ContactSystem::CycleS() - sh->mp->steppedS <= 1e-9);   // (reads piece 4: for the next cycle's start;
+                                                                                                                                       // a part: not advanced alone after, PartAdvance's test)
          if (sh->mp != nullptr)
          {
             it.touching = sh->surface == 0 ? gi.touching : it.touching || gi.touching;
@@ -5574,6 +5793,10 @@ static void LogReadStats(const char *const when)
    o << " solve exits read again at x (counts):";   // (reads piece 2)
    for (int e = 0; e < GroupStep::ReadStats::kExits; e++)
       o << " " << GroupStep::ReadStats::ExitName(e) << " " << r.exits[e] << ";";
+   o << " kept read not valid (counts):";   // (reads piece 4)
+   for (int w = 0; w < GroupStep::ReadStats::kInvN; w++)
+      o << " " << GroupStep::ReadStats::InvName(w) << " " << r.inv[w] << ";";
+   o << " grouping part rows skipped by the bound " << (double)r.reachSkip / n << " per cycle (check mode skip misses " << r.skipMiss << "); Configure surface probes gone " << (double)r.configDropped / n << " per cycle";
    PLOGI << o.str();
 }
 
@@ -6263,4 +6486,47 @@ void ContactTraceBall(const char *const stage, const HitBall *const pb, const bo
             o << ' ' << it.r->Name();
    }
    PLOGI << o.str();
+}
+// reads piece 4 (contactsurface.h KeptRead): the kept read, owned and deep-copied
+KeptRead::KeptRead(const KeptRead &o) : h(o.h != nullptr ? new GroupStep::Hit(*o.h) : nullptr), c(o.c), c2(o.c2), ballA(o.ballA), cycle(o.cycle), epoch(o.epoch), full(o.full) {}
+KeptRead::KeptRead(KeptRead &&o) noexcept : h(o.h), c(o.c), c2(o.c2), ballA(o.ballA), cycle(o.cycle), epoch(o.epoch), full(o.full) { o.h = nullptr; }
+KeptRead &KeptRead::operator=(const KeptRead &o)
+{
+   if (this == &o)
+      return *this;
+   if (o.h == nullptr)
+      Clear();
+   else if (h == nullptr)
+      h = new GroupStep::Hit(*o.h);
+   else
+      *h = *o.h;
+   c = o.c;
+   c2 = o.c2;
+   ballA = o.ballA;
+   cycle = o.cycle;
+   epoch = o.epoch;
+   full = o.full;
+   return *this;
+}
+KeptRead &KeptRead::operator=(KeptRead &&o) noexcept
+{
+   if (this == &o)
+      return *this;
+   delete h;
+   h = o.h;
+   o.h = nullptr;
+   c = o.c;
+   c2 = o.c2;
+   ballA = o.ballA;
+   cycle = o.cycle;
+   epoch = o.epoch;
+   full = o.full;
+   return *this;
+}
+KeptRead::~KeptRead() { delete h; }
+void KeptRead::Clear()
+{
+   delete h;
+   h = nullptr;
+   cycle = 0;
 }

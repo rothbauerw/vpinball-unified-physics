@@ -173,6 +173,10 @@ namespace
       // (GroupStep::Ball::adds, saved and put back with the position: FinderAddsBind), else adds
       int adds = 0;
       const int *addsLive = nullptr;
+      // reads piece 4 (ReadsDesign 2): this cycle's query found the same objects and faces as the ball's last query or re-query (by content), valid while runs is sameRuns
+      // (no query run since: ver is no count of runs, a bind raises it too)
+      bool same = false;
+      uint64_t runs = 0, sameRuns = 0;   // runs: the ball's query runs (FinderRun)
    };
 
    // the timing counters' histogram: 10 ns bins up to 200 us
@@ -3288,6 +3292,16 @@ void ContactSurfaceHost::FinderCheckGather(const HitBall *ball, const std::vecto
 
 // ---- The shared finder, piece P2a: the per-cycle query (design.md sections 3 and 4), run beside today's gathers; nothing in the engine reads it yet ----
 
+// reads piece 4: the ball's query this cycle found the same faces as its last (and no re-query since); false with no query
+bool ContactSurfaceHost::FinderSame(const HitBall *const ball)
+{
+   const FinderIndex &g = g_finder;
+   if (!g.on)
+      return false;
+   const auto f = g.balls.find(ball);
+   return f != g.balls.end() && f->second.same && f->second.runs == f->second.sameRuns;
+}
+
 void ContactSurfaceHost::FinderRun(void *const qv, const double r, const bool cand)
 {
    FinderIndex &g = g_finder;
@@ -3298,6 +3312,7 @@ void ContactSurfaceHost::FinderRun(void *const qv, const double r, const bool ca
    for (const int k : q.objs)
       q.per[k].clear();   // the last result's
    q.ver++;   // P3a: the lists change: every table of the ball starts anew
+   q.runs++;   // (reads piece 4)
    q.objs.clear();
    q.first.clear();
    q.faces.clear();
@@ -3408,7 +3423,14 @@ void ContactSurfaceHost::FinderQuery(const HitBall *const ball, const RubberCont
    }
    q.reqThis = 0;
    q.items = nullptr;
+   thread_local std::vector<int> prevObjs, prevFirst, prevFaces;   // reads piece 4: the last result, to compare by content
+   const bool hadPrev = q.runs > 0;
+   prevObjs = q.objs;
+   prevFirst = q.first;
+   prevFaces = q.faces;
    FinderRun(&q, ballR + q.reach, q.candCycle == g.cycle && !q.candAll);   // (contact table: the candidates of the ball's query this cycle)
+   q.same = hadPrev && prevObjs == q.objs && prevFirst == q.first && prevFaces == q.faces;
+   q.sameRuns = q.runs;
    const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
    g.queries++;
    g.objsFound += q.objs.size();

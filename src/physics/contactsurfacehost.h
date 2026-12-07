@@ -191,6 +191,7 @@ struct BallPairState
    bool used = false;
    double zero = 0.0;                    // the depth the squash counts from: a pair found inside with no work done has stored nothing (only ever down, as a surface's gs.zero)
    double endDepth = -1.0, endHeld = 0.0;   // at the last cycle's end: how far inside (zero not taken off), and what the pair held
+   KeptRead kr;                          // reads piece 4: the pair item's last written read of the cycle, for the next cycle's start
 };
 extern std::vector<BallPairState> g_ballPairs;
 class Primitive;
@@ -368,6 +369,7 @@ private:
    // the inside check itself (q: a FinderBallQ), one rule for FinderInside and FinderInsideBall: every point they check is a solver trial (a probe, a path test, an attempt's end), not a
    // ball state: outside the query it is re-queried and, for an energy query, counted (trial re-queries); a fault is only an accepted position outside the bound (FinderAccepted)
    static void FinderInsideQ(void *q, const RubberContact::V3 &c, const RubberContact::V3 &move);
+   static bool FinderSame(const HitBall *ball);   // reads piece 4: the ball's query this cycle found the same objects and faces as its last one (no re-query since)
    static void FinderRun(void *q, double r, bool cand = false);   // cand (contact table): walk only the ball's candidate mesh objects of this cycle's TableQuery, not the tree   // the query itself (q: a FinderBallQ), radius r around its centre
    std::shared_ptr<RubberSurface> m_surface;   // a wall / primitive host: its faces (m_pts is then empty)
    int m_linkOver = 0;                         // edges on more than two faces, counted when the faces' shared edges are built at load (Link)

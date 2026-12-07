@@ -10,10 +10,33 @@
 #include <vector>
 #include "physics/rubbercontact.h"
 
+#include <cstdint>
+
 class ContactSurface;
 class HitObject;
 class ContactMovingPart;
 struct RubberObjectSettings;
+namespace GroupStep { struct Hit; }
+
+// reads piece 4 (ReadsDesign 2): the written result of a contact's last Accept in a cycle (GroupStep::Group::Written), kept for the next cycle's start with what it was read at. The
+// next cycle takes it instead of reading again only while every input of the read is unchanged (contactsystem.cpp KeptCheck). Owned and deep-copied (its members are defined in
+// contactsystem.cpp, which sees GroupStep::Hit)
+struct KeptRead
+{
+   GroupStep::Hit *h = nullptr;   // the read (null = none)
+   RubberContact::V3 c, c2;       // the ball's centre then (a ball pair: the centre of its first ball, c2 of its second)
+   const void *ballA = nullptr;   // a ball pair: its first ball then (the read's direction)
+   uint64_t cycle = 0;            // the contact cycle it was written in
+   uint64_t epoch = 0;            // the settings' reload count then (ReloadChangedIni)
+   bool full = true;              // a moving part's surface: the part was stepped with its balls the whole cycle (not advanced alone after)
+   KeptRead() = default;
+   KeptRead(const KeptRead &o);
+   KeptRead(KeptRead &&o) noexcept;
+   KeptRead &operator=(const KeptRead &o);
+   KeptRead &operator=(KeptRead &&o) noexcept;
+   ~KeptRead();
+   void Clear();
+};
 
 // What the group step keeps of a touch between cycles, per surface: touching at the cycle's end, the shear spring's stretch then, the depth its squash counts from (GroupStep Item dZero), and the effective radius it
 // took when it started: held for the life of the touch (ring_model; the law's energy is one function throughout).
@@ -38,6 +61,7 @@ struct SurfaceState
    double kt1 = 0.0, kr1 = 0.0, kw1 = 0.0, kReff = 0.0;
    bool pmLev = false;              // level_stiffness: pmEs, pmEr hold one group's springs at its level-form end stiffness (GroupStep::Item::pmLev)
    RubberContact::V3 pmC;
+   KeptRead kr;                     // reads piece 4: this surface's last written read of the cycle, for the next cycle's start
 };
 
 // What one ball has with ONE surface: the material parameters, the shear state kept between cycles, and the faces near the ball this cycle.
@@ -84,6 +108,16 @@ struct SurfaceContact
    RubberContact::V3 probeC;
    bool outRow = false;           // contact table (KeepDesign 2.8c): a moving part left out of the ball's group at the gather (partOut), kept as its row and reset as a new row is; out of the
                                   // solve (BallContact::Rows skips it) until the next cycle's part test takes it back or frees it
+   // reads piece 4 (ReadsDesign 6, the grouping's part read): a moving part's lower bound on its gap to the ball (m), lowered once per cycle by the ball's actual move and the part's
+   // surface move bound; where the ball was when it was last lowered or measured, and that cycle. lbParked: the row was parked (outRow) at the last cycle's gather. Carried across
+   // the park and the take-back (TableFresh)
+   double lbGap = 0.0;
+   RubberContact::V3 lbC;
+   uint64_t lbCycle = 0;
+   bool lbOn = false, lbParked = false;
+   double lbMove = 0.0;           // the part's surface move bound over the cycle lbMoveCycle (EnergyMove at that cycle's start and table energy): the next cycle's lowering
+   uint64_t lbMoveCycle = 0;
+   bool lbSkipped = false;        // this cycle's grouping took lbGap for the gap (no read; reachGap = lbGap): the check mode reads the true gap to verify the skip
 };
 
 class ContactSurface

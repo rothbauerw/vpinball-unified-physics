@@ -270,6 +270,7 @@ public:
    virtual double Reach() const = 0;                           // the swept reach about it (m)
    virtual double MotionRange() const { return 2.0 * Reach(); }   // the farthest any point of its surface can move from where it is, over its whole range of motion (m); every moving point is within Reach of Origin
    virtual RubberContact::TubeProbe Probe(const V3 &c) const = 0;
+   virtual bool ProbeOff() const { return false; }   // reads piece 4: Probe answers 'no surface' (a part off or not solid: an infinite gap) without reading
    virtual void SurfaceVelocity(const V3 &point, V3 &v, V3 &w) const = 0;
    virtual int AdvanceAlone(double dt) = 0;
    // Save the dynamic state / put it back exactly: its records and its group part's, copied whole (one shared code for every part). Restoring cuts each event queue back to what it held at the save

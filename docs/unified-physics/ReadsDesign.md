@@ -36,6 +36,11 @@ Sections: 1 zero point out, push-out in; 2 cycle start; 3 between steps; 4 cycle
   inside that group). A row outside the group (the part may have moved alone, PartAdvance contactparthost.cpp:53-56) has no kept read: section 6's gap
   bound decides whether it is read at all. Script or animation moves are section 1's non-physical events.
 - Proof: a kept read equals a fresh read on the same faces (byte-identical ball paths).
+BUILT as reads piece 4 with section 6's grouping part read (2026-12-07, runs/2026-12-07-reads-p4): a read keeps its raw reff / kb / ktb and the shape's
+held values are applied at use by one function (SurfaceShape::Held), so a kept read equals a fresh one (the held radius is set per cycle from touching:
+the first cause found); face check by a per-ball count of query runs; a parked part row's gap lowered each cycle by the ball's move and the part's move
+bound stored at that cycle's start (check mode: 0 skip misses); ProbeOff is each part probe's own first test. Byte-identical on C1, Gorgar MB, stress v2;
+snapshot 0 of 15001. C1 per cycle: step start 14.3 -> 4.9 reads; cycle-start group setup 2.2 read / 9.4 kept; energy check 0.9 read / 9.2 kept.
 
 ## 3. Between steps: the accepted round's result is written, not read again (AGREED by the user 2026-12-06)
 - The solver's last round reads every in-reach contact at the accepted position (that is how it converged). Accept WRITES that result to each contact

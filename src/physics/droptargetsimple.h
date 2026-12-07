@@ -256,10 +256,11 @@ namespace DropSimple
       void SetGravity(const V3 &) override {}   // (no mass: gravity does not load it)
       V3 Origin() const override { return gp.origin; }
       double Reach() const override { return gp.meshR + gp.zDown; }
+      bool ProbeOff() const override { return !collidable || !gp.Solid(); }   // (reads piece 4: Probe's 'no surface' rule, read by Probe and ReachLinks)
       RubberContact::TubeProbe Probe(const V3 &c) const override
       {
          RubberContact::TubeProbe pr;
-         if (!collidable || !gp.Solid())
+         if (ProbeOff())   // (the one rule, ReachLinks reads it too)
          {
             pr.dist = INFINITY;
             pr.delta = -INFINITY;
