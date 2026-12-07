@@ -1002,7 +1002,6 @@ void Trigger::PhysicSetup(PhysicsEngine* physics, const bool isUI)
          else if (cutHole)
             MeshHoles::Add("Button " + GetName(), MeshHoles::Round(axis.x, axis.y, R + kGapM), axis.z, holeKeys);
       }
-      PLOGI << "part finder path slope (group A): " << (star ? "star" : "button") << " trigger " << GetName() << " cap " << model->GroupPathSlope(0);
       // the drawn cap, moved by the travel (looks only). A Button: the physics cap revolved (RenderSetup), at its rest place. A Star: the stock star mesh, its height scaled to the
       // model's (GenerateMesh), its top already there. Both: no offset at rest
       const double drawRest = 0.0;

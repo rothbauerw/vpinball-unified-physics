@@ -122,8 +122,7 @@ namespace PlungerHost
       RubberContact::BallSI ball;
       long failedSteps = 0, aloneSteps = 0, energySteps = 0;   // the part alone: a step not solved (rule 8), steps taken (cost), of them taken on energy alone (rule 8)
       int bookMs = 0;
-      double slope = 1.0;
-      V3 mid;                // the middle of the tip's travel (the host's box, Origin)
+      V3 mid;               // the middle of the tip's travel (the host's box, Origin)
       bool retract = false;  // PullBackandRetract: ease back to rest once at full pull (design 2g)
       bool limitArmed = false;
       double lastQ = 0.0;
@@ -138,7 +137,6 @@ namespace PlungerHost
          releaseWindowNoise = s.releaseWindowNoise;
          releaseWindowMin = s.releaseWindowMinMs * 1e-3;
          sensorFiltered = s.sensorFiltered;
-         slope = part.prof.Slope();
          mid = apex + axis * (0.5 * (part.travel + part.outerSolidS));
          idle = true;   // at rest on its springs' balance: nothing to step until a ball comes near, the hand moves or the gravity changes
       }
@@ -527,7 +525,6 @@ namespace PlungerHost
          return (c - (part.tipApex + part.axis * s)).Length() - cullFar;
       }
       double RegionDist(const V3 &c) const override { return part.RegionDist(c); }
-      double GroupPathSlope(int) const override { return slope; }
       const RubberContact::RubberParams *GroupLaw(int, double &layerM) const override
       {
          layerM = part.layerM;

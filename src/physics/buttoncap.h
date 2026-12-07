@@ -287,7 +287,6 @@ namespace ButtonCap
       {
          ball = b;
          part.Build(s, axis, radius, b, top);
-         slope = part.prof.Slope();   // (the part finder: its profile's largest slope, for the path test)
          idle = true;   // held on its up stop: nothing to step until a ball comes near or the gravity changes
       }
       // The switch's changes as the part's events. The adapter calls it before the host takes the events
@@ -362,13 +361,11 @@ namespace ButtonCap
       // the part finder, the path test's motion term (group A): the cap moves along its axis only, |dq|; its probe (ProbeSurface: JetBumper::Revolve::Closest) is the profile's distance at any range
       double GroupPathMotion(int, const V3 &, double, const double *const trial) const override { return trial != nullptr ? std::fabs(trial[0]) : 0.0; }
       double RegionDist(const V3 &c) const override { return part.RegionDist(c); }
-      double slope = 1.0;
       // the part cull (design part-cull 2R; P6 section 2's translating parts): every point of the cap within FarR(prof) of its centre at rest, slid along its axis by |q| now plus its
       // move this cycle (EnergyMove with the table's energy E). Not clamped at the travel: the stops are springs (EnergyMove above)
       double cullR = INFINITY;
       void CullCycle(const double E, const double T) override { cullR = BumperGroup::FarR(part.prof) + std::fabs(part.q) + EnergyMove(part.centre, E, T, nullptr); }
       double CullDist(const V3 &c) const override { return (c - part.centre).Length() - cullR; }
-      double GroupPathSlope(int) const override { return slope; }
       const RubberContact::RubberParams *GroupLaw(int, double &layerM) const override
       {
          layerM = 0.0;

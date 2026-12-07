@@ -1,7 +1,11 @@
 // license:GPLv3+
 //
 // The jet bumper as a part of the group step (runs/2026-10-31-bumper-design/design.md sections 5, 6, 7: skirt, ring and coil, in its three drive modes). Geometry, masses and materials are contactbumper.h's; the moving is the group's.
-// Coordinates: the skirt's height z and its two tilts thx, thy (R = Rx(thx) Ry(thy)), always unknowns; the ring's drop dr (down positive; with its rods, yoke and plunger), an unknown except on a stop. The spoon has none: a massless spring on the follower distance D(q).
+// Two skirt models ([Bumpers] skirt_massless, JetBumper::Params): with mass (0), below; massless (1, JetBumperDesign 2.2R): the skirt's tilt one rotation R(w), w = (thx, thy),
+// about its top centre, no height and no inertia: its own rows the balance of the tilt's resistance V(w) (from skirt_threshold_n, skirt_full_tilt_n) and its damper
+// (skirt_damping_ns_per_m) against the balls' contacts, a rigid stop at the full tilt beta_f where the rim meets the playfield (the size held, the direction free), no seats,
+// no springs, no spoon; the switch from the stem's follower D at the tilt (MlRows, PinOnStop, FollowerD). The ring, its stops and coil are the same in both.
+// With mass: coordinates: the skirt's height z and its two tilts thx, thy (R = Rx(thx) Ry(thy)), always unknowns; the ring's drop dr (down positive; with its rods, yoke and plunger), an unknown except on a stop. The spoon has none: a massless spring on the follower distance D(q).
 // The ring's stops are impacts (step ends on the stop, e from the settings, the e(v) table is open), and a rebound shorter than the stop's own contact time never left it. Its coil is the only drive: the circuit and its force over the solved move, in the solve (CoilModel::Over), so what the coil gives the ring is what the circuit supplied, at any step length.
 // Stored energy, each in closed form with its own discrete gradient, so the step keeps its energy at any length: gravity from the shared g, the conical spring, the seat at the lip, the seat at the rim on the playfield, the spoon.
 // Losses, each only removing energy: the seats' and the spoon's dampers act on the part of the move inside them and push only; the skirt's viscous loss on its mid-step rates.
@@ -11,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include "physics/contactbumper.h"
@@ -32,6 +37,59 @@ namespace BumperGroup
       if (nr.rs > 1e-4)
          inv += nr.nr / nr.rs;
       return 1.0 / std::max(inv, 1.0 / (50.0 * R));
+   }
+   // The profile's distance Hessian over the query point q (3 x 3, in the frame the profile turns about; e_r = (cb, sb, 0) at radius rb), from Closest's own fields (paper 29;
+   // paper 33 for the ring and body): g_r (I - e_r e_r^T) / rb (the turn round the axis), plus on an end circle (a vertex, a round) Jrz^T (I - u u^T) / |p - v| Jrz in the
+   // meridian (r, z). The depth delta = R - g has -Hqq. One rule for every bumper surface: the skirt's probe (ProbeSkirtRv) and the ring's and centre body's (RevolveShape)
+   // The turn's term g_r / rb is exactly 0 where g_r = 0 (a flat across the axis: the centre body's cap), the axis included: 0 there, not 0 x 1 / rb. g_r != 0 at rb = 0 is a point on
+   // the turn's focal line (the depth has a cone point there, no Hessian): taken as 0 too, so no division by zero; a profile piece that reaches the axis with a radial normal is told at
+   // load (AxisRadialNormal); a probe point on the axis away from every piece (skirt, ring) is out of contact (INFERRED: the pieces' radii there exceed the ball's)
+   inline void ProfileHqq(const JB::Revolve::Near &nr, const double rb, const double cb, const double sb, double Hqq[3][3])
+   {
+      const double er[3] = { cb, sb, 0.0 }, tr = nr.gr == 0.0 || !(rb > 0.0) ? 0.0 : nr.gr / rb;
+      for (int i = 0; i < 3; i++)
+         for (int j = 0; j < 3; j++)
+            Hqq[i][j] = i < 2 && j < 2 ? tr * ((i == j ? 1.0 : 0.0) - er[i] * er[j]) : 0.0;
+      if (nr.edge && nr.dc > 0.0)   // (a vertex, the rim round: the distance to a point, (I - u u^T) / |p - v| in the meridian (r, z))
+      {
+         const double u[2] = { nr.nr, nr.nz }, jr[2][3] = { { er[0], er[1], 0.0 }, { 0.0, 0.0, 1.0 } };
+         for (int a = 0; a < 2; a++)
+            for (int bb = 0; bb < 2; bb++)
+            {
+               const double mm = ((a == bb ? 1.0 : 0.0) - u[a] * u[bb]) / nr.dc;
+               for (int i = 0; i < 3; i++)
+                  for (int j = 0; j < 3; j++)
+                     Hqq[i][j] += jr[a][i] * mm * jr[bb][j];
+            }
+      }
+   }
+   // The normal's slope from the depth Hessian's centre rows (Hit::hs, written first in its nh columns): dn = -(I - n n^T) H_c / |g| (papers 30, 33). One rule for every
+   // probe that writes hs (the skirt, the jet ring, the centre body)
+   inline void NormalSlope(Hit &h, const int nh)
+   {
+      for (int p = 0; p < nh; p++)
+      {
+         const double hc[3] = { h.hs[0][p], h.hs[1][p], h.hs[2][p] }, nd = h.n.x * hc[0] + h.n.y * hc[1] + h.n.z * hc[2], nv[3] = { h.n.x, h.n.y, h.n.z };
+         for (int i = 0; i < 3; i++)
+            h.tn[i][p] = -(hc[i] - nv[i] * nd) / h.grad;
+      }
+   }
+   // The load check of ProfileHqq's axis rule: true when a vertex on the axis (r <= 0) has a segment that is not a flat across it (dz 0, one sweep radius: its normal (0, 1), g_r
+   // exactly 0 on the whole piece). Such a piece reaches the axis with a radial normal and the depth's Hessian there is not defined (no jet profile has one: the body's cap is flat)
+   inline bool AxisRadialNormal(const JB::Revolve &p)
+   {
+      for (size_t i = 0; i < p.v.size(); i++)
+      {
+         if (p.v[i].r > 0.0)
+            continue;
+         for (size_t a = i > 0 ? i - 1 : i; a <= i && a + 1 < p.v.size(); a++)   // (the segments into and out of the vertex)
+         {
+            const JB::Revolve::Vtx &va = p.v[a], &vb = p.v[a + 1];
+            if (!(vb.z == va.z && vb.rr == va.rr && vb.r != va.r))
+               return true;
+         }
+      }
+      return false;
    }
 
    struct PartBooks
@@ -67,10 +125,14 @@ namespace BumperGroup
       double extVolts = -1.0, extDuty = 1.0;
       double coilOnS = 0.0, coilOnMaxS = 0.0;   // how long the coil has been commanded on, this episode and the longest (a detector's)
       double gPendingStopJ = 0.0;   // the ring's energy a stop took in PinOnStop, booked by the next Accept (a retake's Accept books it too)
+      bool sStop = false;   // the massless skirt on its rigid stop (JetBumperDesign 2.2R d): the tilt's size held at sB, its direction the one unknown
+      double sB = 0.0;      // the held tilt size on the stop (rad): the size it reached the stop at, within the group's kOnStop below beta_f (no snap)
+      long sEnter = 0, sLeave = 0;   // diagnostics: the skirt's stop entries and leaves
    };
    struct BumperStepWork
    {
       bool gTriedFree = false;   // FreedByStep freed the ring in this step: once a step
+      bool gTriedFreeS = false;  // FreedByStep freed the skirt from its stop in this step: once a step
       bool gSeatOut[2] = { false, false };   // touch_predict design 3.8f: the seat (0 lip, 1 rim) left out of this step's solve (SpringsOut, from the start state; SpringIn puts it back)
    };
    struct BumperAttemptWork
@@ -78,6 +140,7 @@ namespace BumperGroup
       CoilModel::OverMove gCoil;
       bool gCoilOn = false;
       mutable bool gArriving = true;
+      double gLoadRad = 0.0;   // the massless skirt on its stop: the balls' moment along the tilt (the radial coordinate's generalised force, Loads), N m
       double gLoad = 0.0;   // the balls' load on the ring at this attempt's evaluation (Loads); a step alone has no ball, so none (as a hinge's ClearLoads)
       double gH = 1e-6, gVolts = 0.0, gFCoil = 0.0, gDrive = 0.0, gRingLoss = 0.0;
       double gD0 = 0.0, gLip0 = 0.0, gRim0 = 0.0, gALip0 = 0.0, gCz0 = 1.0, gA20 = 0.0;
@@ -118,7 +181,7 @@ namespace BumperGroup
          zRest = cfg.zRest;
          zBase = cfg.zBase;
          rLip = 0.5 * p.lipDiaMm * JB::MM;
-         rRim = 0.5 * p.skirtOdMm * JB::MM - 0.5 * p.skirtTEdgeMm * JB::MM;
+         rRim = JB::SkirtRimR(p);
          Lt = (p.stemLenMm - p.tipRadiusMm) * JB::MM;
          kSpring = p.skirtKNPerM;
          fSpring = p.skirtPreloadN;
@@ -165,14 +228,36 @@ namespace BumperGroup
          fReturn = p.returnPreloadN;
          kReturn = p.returnKNPerM;
          cRing = p.ringViscousNsPerM;
+         // the massless skirt (JetBumperDesign 2.2R c, b2-4c/d, b2-9): its resistance V(w) from the two settings, the full tilt where the rim's flat bottom meets the playfield (d)
+         massless = p.skirtMassless != 0;
+         if (massless)
+         {
+            mlFt = p.skirtThresholdN;
+            mlBf = JB::SkirtBetaF(p);   // beta_f (d: 5.8 deg at 1/8 in)
+            mlKF = JB::SkirtKF(p);      // (the settings' check, PartsIni::LoadBumper, keeps it above 0)
+            mlCt = p.skirtDampingNsPerM * rRim * rRim;   // c_t, N m s/rad: skirt_damping_ns_per_m at the rim (b2-9; 1.885e-3 at the defaults)
+            // the tilts' weight: the skirt's own tilt inertia I (mThetaEff from its geometry and mass: 1.874e-6 kg m^2 at the defaults, 4.1 % above the design's 1.8e-6), the closure
+            // weight and the measure only (b2-4c/d: no inertia in the motion)
+            invM[1] = invM[2] = 1.0 / I;
+            dOpen = dClose;   // (2.2R e: no hysteresis, the massless skirt has no swing to cross the gap twice)
+         }
+         // ProfileHqq's axis rule (the turn term 0 where g_r = 0): a profile piece on the axis with a radial normal is told (DevelopmentRules 8; none in the jet's three)
+         const JB::Revolve *const prof[3] = { &cfg.skirt0, &cfg.ring0, &cfg.body0 };
+         static const char *const profName[3] = { "skirt", "ring", "centre body" };
+         for (int k = 0; k < 3; k++)
+            if (AxisRadialNormal(*prof[k]))
+               ContactSystem::NoticeRetired(std::string("Jet bumper: the ") + profName[k] + " profile reaches the axis with a piece that is not flat there: its depth's Hessian on the axis is taken without the turn's term (exact only for a flat)");
          Reset();
       }
       // At rest on its seat, on the shared g: the lip pressed by the springs less the weight, no tilt. Nothing to settle
       void Reset()
       {
          const double a = (fSpring + fSpoon + m * set->g.z) / (kSeat + kSpring + kSpoon);
-         z = zRest + a;
+         z = massless ? zRest : zRest + a;   // (massless: no height, held at rest)
          thx = thy = vz = wx = wy = t = 0.0;
+         sStop = false;
+         sB = 0.0;
+         sEnter = sLeave = 0;
          closed = false;
          closures = 0;
          tClose = -1.0;
@@ -221,8 +306,56 @@ namespace BumperGroup
       double CoilVolts() const { return !CoilOn() ? 0.0 : cfg.p.mode == JB::DriveMode::External ? (extVolts > 0.0 ? extVolts : cfg.p.coil.vSupply) * extDuty : cfg.p.coil.vSupply; }
       double RingDrop(const double *const trial) const { return dr + (trial != nullptr ? trial[kR] : 0.0); }
       double FieldJ() const { return 0.5 * InductanceH(Frac(dr)) * iCoil * iCoil; }
-      double FollowerD() const { return D(PoseAt(nullptr)); }
+      // massless (2.2R e): D = L (sin beta + cos beta - 1), L the stem tip below the top-centre pivot (stem less tip radius, plus the centre thickness: 44.89 mm at the defaults),
+      // beta the tilt at the step's end; cos beta - 1 = -2 sin^2(beta / 2) (no cancellation at a small tilt)
+      double FollowerD() const
+      {
+         if (!massless)
+            return D(PoseAt(nullptr));
+         const double b = TiltNow(), sh = std::sin(0.5 * b);
+         return (Lt + tIn) * (std::sin(b) - 2.0 * sh * sh);
+      }
       double TiltDeg() const { return std::sqrt(thx * thx + thy * thy) / JB::DEG; }
+      // ---- the massless skirt (JetBumperDesign 2.2R, piece i3 1a) for the engine side (contactbumperpart.h) and the readouts (bumper.cpp) ----
+      bool Massless() const { return massless; }
+      double PivotH() const { return z + tIn; }    // the pivot (its top centre) above the playfield, m
+      double SkirtTIn() const { return tIn; }      // the skirt's centre thickness: the pivot above the profile's origin (the flat bottom's centre), m
+      double TiltNow() const { return std::hypot(thx, thy); }   // the tilt's size now, rad
+      // the skirt's pose as the renderer's two angles (rad; world = Rx(ax) Ry(ay) body). The tilt is one rotation R(w), w = (thx, thy) (2.2R b2-1a), its size |w| the tilt exactly;
+      // read from R(w)'s entries as Rx(ax) Ry(ay)'s: ay = atan2(M_02, M_00), ax = atan2(M_21, M_11). Not the same rotation: Rx Ry has M_01 = 0 where R(w) has T u v, so the drawn
+      // skirt is off the model's by about 0.08 mm at a diagonal full tilt (audit1 #18, INFERRED); exact along either axis
+      void TiltAngles(double &ax, double &ay) const
+      {
+         const Pose q = PoseAt(nullptr);
+         if (!q.rv)
+         {
+            ax = thx;
+            ay = thy;
+            return;
+         }
+         ax = std::atan2(q.M[2][1], q.M[1][1]);
+         ay = std::atan2(q.M[0][2], q.M[0][0]);
+      }
+      // the resistance (2.2R c): V(w) = r_rim [F_t (s - beta_s) + K_F beta^2 / 2], s = sqrt(beta^2 + beta_s^2); its gradient r_rim (F_t / s + K_F) w and Hessian
+      // r_rim [(F_t / s + K_F) I - F_t w w^T / s^3]. s - beta_s = beta^2 / (s + beta_s): no cancellation near w = 0
+      // (beta_s: JB::kSkirtBetaS; r_rim: rRim, from the params; c_t: mlCt, skirt_damping_ns_per_m)
+      static constexpr double kBetaS = JB::kSkirtBetaS;
+      double MlV(const double u, const double v) const
+      {
+         const double b2 = u * u + v * v, s = std::sqrt(b2 + kBetaS * kBetaS);
+         return rRim * (mlFt * b2 / (s + kBetaS) + 0.5 * mlKF * b2);
+      }
+      void MlGrad(const double u, const double v, double g[2], double H[2][2]) const
+      {
+         const double s = std::sqrt(u * u + v * v + kBetaS * kBetaS), a = rRim * (mlFt / s + mlKF), c = rRim * mlFt / (s * s * s), w[2] = { u, v };
+         for (int i = 0; i < 2; i++)
+         {
+            g[i] = a * w[i];
+            if (H != nullptr)
+               for (int j = 0; j < 2; j++)
+                  H[i][j] = (i == j ? a : 0.0) - c * w[i] * w[j];
+         }
+      }
 
       // the part finder, the path test's motion term of the skirt (group A; GroupStep::Shape::PathMotion), P in the bumper's frame: it turns about its pivot (0, 0, z) by at most
       // sqrt(dthx^2 + dthy^2) (Ry Rx: two poses differ by one turn of at most that, paper_groupA.txt) and the pivot slides |dz|: (|P - pivot at the middle| + dLen / 2) |dtilt| + |dz|.
@@ -231,8 +364,8 @@ namespace BumperGroup
       {
          if (trial == nullptr)
             return 0.0;
-         const double zm = z + 0.5 * trial[kZ];
-         return (std::sqrt(P.x * P.x + P.y * P.y + (P.z - zm) * (P.z - zm)) + 0.5 * dLen) * std::hypot(trial[kThx], trial[kThy]) + std::fabs(trial[kZ]);
+         const double zm = z + 0.5 * trial[kZ] + (massless ? tIn : 0.0);   // (the pivot)
+         return (std::sqrt(P.x * P.x + P.y * P.y + (P.z - zm) * (P.z - zm)) + 0.5 * dLen) * (sStop ? sB * std::fabs(trial[kThx]) : std::hypot(trial[kThx], trial[kThy])) + std::fabs(trial[kZ]);
       }
       // The skirt's top for a ball centre and radius, the coordinates moved by trial (null = where they are): depth, normal, radius, and how its point moves with each coordinate
       void ProbeSkirt(const V3 &c, const double R, const double *const trial, Hit &h) const
@@ -243,11 +376,17 @@ namespace BumperGroup
          const double cb = rb > 1e-9 ? b.x / rb : 1.0, sb = rb > 1e-9 ? b.y / rb : 0.0;
          const JB::Revolve::Near nr = cfg.skirt0.Closest(rb, b.z, cfg.p.edgeMinMm * JB::MM);
          h.delta = R - nr.g;
-         // the depth's exact gradient, so the step's correction stays second order in the move (the sweep's radius tapers: the normal alone is out by that taper, and the correction would load the light tilt with it)
+         // the depth's gradient: the exact sweep's unit normal (Closest, paper 31), its length 1 to the rounding
          h.grad = std::sqrt(nr.gr * nr.gr + nr.gz * nr.gz);
          h.n = q.Rotate(V3(nr.gr * cb, nr.gr * sb, nr.gz) * (1.0 / h.grad));
          h.reff = KappaEff(R, nr);
          h.curvDist = rb;
+         h.nh = 0;
+         if (q.rv)   // massless: the tilt one rotation R(w) (2.2R b2-1a), and the depth's Hessian for the turning term (i3 piece 2)
+         {
+            ProbeSkirtRv(c, q, b, rb, cb, sb, nr, R, h);
+            return;
+         }
          // how a body point moves with each coordinate: the surface's point for its speed, the ball's centre for the depth's slope (the body turning moves the centre in its frame; the two agree where the gradient is the normal)
          const auto cols = [&q](const V3 &bq, V3 &vx, V3 &vy) {
             const V3 a(q.cy * bq.x + q.sy * bq.z, bq.y, -q.sy * bq.x + q.cy * bq.z);
@@ -256,9 +395,26 @@ namespace BumperGroup
             vy = V3(da.x, -q.sx * da.z, q.cx * da.z);
          };
          V3 vx, vy, cx, cy;
-         cols(b - V3(nr.nr * cb, nr.nr * sb, nr.nz) * nr.g, vx, vy);
-         cols(b, cx, cy);
+         const V3 piv(0.0, 0.0, q.off);   // (the levers from the pivot)
+         cols(b - V3(nr.nr * cb, nr.nr * sb, nr.nz) * nr.g - piv, vx, vy);
+         cols(b - piv, cx, cy);
          const V3 up(0.0, 0.0, 1.0);
+         if (sStop)   // (on the stop: the direction phi and the held size, each the tilts' columns times the tilts' change with it: d(tx, ty)/dphi = (-ty, tx), d/dsize = (tx, ty) / sB)
+         {
+            const double ex = -q.ty, ey = q.tx, rx = q.tx / sB, ry = q.ty / sB;
+            const V3 ax(1.0, 0.0, 0.0), ay(0.0, q.cx, q.sx);
+            h.nc = 2;
+            h.c[0].Set(kThx, ex * h.n.Dot(cx) + ey * h.n.Dot(cy), vx * ex + vy * ey, ax * ex + ay * ey);
+            h.c[1].Set(kThy, rx * h.n.Dot(cx) + ry * h.n.Dot(cy), vx * rx + vy * ry, ax * rx + ay * ry);
+            return;
+         }
+         if (massless)   // (no height: the two tilts only)
+         {
+            h.nc = 2;
+            h.c[0].Set(kThx, h.n.Dot(cx), vx, V3(1.0, 0.0, 0.0));
+            h.c[1].Set(kThy, h.n.Dot(cy), vy, V3(0.0, q.cx, q.sx));
+            return;
+         }
          h.nc = 3;
          h.c[0].Set(kZ, h.n.Dot(up), up, V3());
          h.c[1].Set(kThx, h.n.Dot(cx), vx, V3(1.0, 0.0, 0.0));
@@ -266,10 +422,13 @@ namespace BumperGroup
       }
 
       // ---- the group's interface ----
-      int NumDof() const override { return ringStop == 0 ? 4 : 3; }
-      int MaxDof() const override { return 4; }
+      int NumDof() const override { return (ringStop == 0 ? 4 : 3) - (massless ? 1 : 0) - (sStop ? 1 : 0); }
+      int MaxDof() const override { return massless ? 3 : 4; }
       int NumCoords() const override { return 4; }
-      int DofOf(const int c) const override { return c != kR || ringStop == 0 ? c : -1; }
+      int DofOf(const int c) const override { return c != kR || ringStop == 0 ? Unk(c) : -1; }
+      // the coordinate's place among its unknowns with the ring free: massless, the height has none (2.2R piece 1a: the two tilts only), so the rest move down one
+      // On the stop (2.2R d) kThx carries the direction phi (its unknown) and kThy the size, held (no unknown, given 0)
+      int Unk(const int c) const { return !massless ? c : c == kZ ? -1 : !sStop ? c - 1 : c == kThx ? 0 : c == kThy ? -1 : c - 2; }
       GroupStep::CoordInfo Coord(const int c) const override
       {
          GroupStep::CoordInfo q;
@@ -283,10 +442,20 @@ namespace BumperGroup
             q.blockedSide = ringStop;   // the rest stop blocks a smaller drop, the coil stop a larger one
             return q;
          }
+         if (sStop && c != kZ)   // (on the stop: kThx the direction phi, measured as the tilt's turn at the held size sB: invM 1 / (I sB^2), reach r_rim sB; kThy the size, held)
+         {
+            const double b2 = sB * sB;
+            q.rate = c == kThx ? (thx * wy - thy * wx) / b2 : 0.0;
+            q.invM = c == kThx ? invM[kThx] / b2 : invM[kThy];
+            q.invMFree = q.invM;
+            q.reach = c == kThx ? rRim * sB : rRim;
+            q.maxMove = c == kThx ? 0.05 / sB : 0.05;
+            return q;
+         }
          q.rate = c == kZ ? vz : c == kThx ? wx : wy;
-         q.invM = invM[c];
+         q.invM = massless && c == kZ ? 0.0 : invM[c];   // (massless: the height has no unknown, held at rest, given 0: no body a ball pushes off)
          q.invMFree = q.invM;
-         q.reach = c == kZ ? 1.0 : reach;
+         q.reach = c == kZ ? 1.0 : massless ? rRim : reach;
          q.maxMove = c == kZ ? 2e-3 : 0.05;
          return q;
       }
@@ -295,9 +464,11 @@ namespace BumperGroup
       // SeatK: the skirt seat's linear stiffness (N/m) for the squash term past it
       double RestJ() const { return restJ; }
       double SeatK() const { return kSeat; }
-      double KineticJ() const override { return 0.5 * m * vz * vz + 0.5 * I * (wx * wx + wy * wy) + 0.5 * mR * vr * vr; }
+      double KineticJ() const override { return massless ? 0.5 * mR * vr * vr : 0.5 * m * vz * vz + 0.5 * I * (wx * wx + wy * wy) + 0.5 * mR * vr * vr; }
       double Energy(const Ball *, int) const override
       {
+         if (massless)   // (2.2R: the skirt holds V(w) only)
+            return KineticJ() + MlV(thx, thy) + mR * set->g.z * dr + fReturn * dr + 0.5 * kReturn * dr * dr;
          const Pose q = PoseAt(nullptr);
          const double dq = D(q), s = zRest - z;
          return KineticJ() + VSmooth(q) + fSpring * s + 0.5 * kSpring * s * s + Seat(ALip(q), rLip * std::sqrt(q.A2)).V + Seat(-z, rRim * std::sqrt(q.A2)).V + fSpoon * dq + 0.5 * kSpoon * dq * dq + mR * set->g.z * dr + fReturn * dr + 0.5 * kReturn * dr * dr;
@@ -320,10 +491,18 @@ namespace BumperGroup
             else if (rate > 1e-9)
                f.Approach(-a - r * b, rate, om, whyGap);   // (touch_predict 0: today's bound)
          };
-         seat(true, ALip(q), rLip, omLip, 1, 2);
-         seat(false, -z, rRim, omRim, 3, 4);
-         if (tw > 1e-6)
+         if (!massless)   // (massless: no seats)
+         {
+            seat(true, ALip(q), rLip, omLip, 1, 2);
+            seat(false, -z, rRim, omRim, 3, 4);
+         }
+         if (tw > 1e-6 && !massless)   // (massless: no turn fact; its tilt has no inertia to carry a turn, the damper's time below sets its step)
             f.Turn(kTurnRadius, tw, 5);
+         if (massless)   // (2.2R b2-9: the tilt damper's time constant c_t / H over V's stiffest direction at the tilt now: V's Hessian's larger eigenvalue r_rim (F_t / s + K_F),
+         {               //  across w; along w r_rim (F_t beta_s^2 / s^3 + K_F) is the softer. 4.0 ms flat at the defaults)
+            const double s = std::sqrt(thx * thx + thy * thy + kBetaS * kBetaS);
+            f.TimeConstant(mlCt / (rRim * (mlFt / s + mlKF)), 9);
+         }
          // the coil: the pulse's end, the current's own time, the steep field on a moving ring
          if (pulseActive)
             f.TimeLeft(pulseLeft, 6);
@@ -337,14 +516,22 @@ namespace BumperGroup
       }
       bool BeginStep(const Ball *, int, const double h, double *x, const int off) override
       {
-         x[off + kZ] = vz * h;
-         x[off + kThx] = wx * h;
-         x[off + kThy] = wy * h;
+         if (!massless)
+            x[off + kZ] = vz * h;
+         if (sStop)
+            x[off + Unk(kThx)] = (thx * wy - thy * wx) / (sB * sB) * h;
+         else
+         {
+            x[off + Unk(kThx)] = wx * h;
+            x[off + Unk(kThy)] = wy * h;
+         }
          if (ringStop == 0)
-            x[off + kR] = vr * h;
+            x[off + Unk(kR)] = vr * h;
          gH = h;
          gCoilOn = CoilOn();
          gVolts = CoilVolts();
+         if (massless)   // (the step-start values below are the skirt with mass's: seats, spoon and the tilts' move identities, MoveOf; the massless rows read none)
+            return true;
          const Pose q = PoseAt(nullptr);
          gD0 = D(q);
          gLip0 = Seat(ALip(q), rLip * std::sqrt(q.A2)).V;
@@ -360,7 +547,11 @@ namespace BumperGroup
       bool Eval(const double *x, const int off, const double h, V3 *, V3 *, double *Res, GroupStep::Jac J) override
       {
          double r[3];
-         if (J)   // its own block by differences of its own rows: closed forms, so they are cheap, and the seats are C1 only. (A shared analytic form is a cost matter, rule 9)
+         if (massless)
+         {
+            MlRows(x, off, h, r, J);
+         }
+         else if (J)   // its own block by differences of its own rows: closed forms, so they are cheap, and the seats are C1 only. (A shared analytic form is a cost matter, rule 9)
          {
             double xp[3] = { x[off], x[off + 1], x[off + 2] }, rp[3], rm[3];
             StepLosses ignore;
@@ -381,8 +572,10 @@ namespace BumperGroup
             }
             slopeSet = true;
          }
-         Rows(x + off, h, r, gLoss);
-         {   // (the halved line's history: this evaluation, copies only)
+         if (!massless)
+            Rows(x + off, h, r, gLoss);
+         if (!massless)   // (the halved line's history: this evaluation, copies only; the skirt with mass's terms: the massless rows keep none)
+         {
             HistE &he = hist[histN % kHist];
             he.t = rt;
             he.hasSlope = slopeSet;
@@ -392,16 +585,17 @@ namespace BumperGroup
                histN = kHist + histN % kHist;
          }
          for (int a = 0; a < 3; a++)
-            Res[off + a] = r[a];
+            if (Unk(a) >= 0)
+               Res[off + Unk(a)] = r[a];
          // the ring: weight, return spring and viscous loss over the move; the coil and its force over the same move
          gDrive = gRingLoss = 0.0;
-         const double dx = ringStop == 0 ? x[off + kR] : 0.0;
+         const double dx = ringStop == 0 ? x[off + Unk(kR)] : 0.0;
          gCoil = CoilOver(dx, h);
          gFCoil = gCoil.force;
          if (ringStop != 0)
             return true;
          const double fe = fReturn + kReturn * (dr + 0.5 * dx) + mR * set->g.z;
-         Res[off + kR] = GroupStep::InertiaRow(dx, vr, mR, h) + h * (fe - gFCoil) + cRing * dx;
+         Res[off + Unk(kR)] = GroupStep::InertiaRow(dx, vr, mR, h) + h * (fe - gFCoil) + cRing * dx;
          gDrive = gFCoil * dx;
          gRingLoss = cRing * dx * dx / h;
          if (J)
@@ -409,13 +603,14 @@ namespace BumperGroup
             // (the coil's term by differences of the same closed form: the magnet's pull, a negative stiffness, and the closing speed's back EMF)
             const double e = 1e-9 + 1e-6 * std::fabs(dx);
             const double dF = gCoilOn || iCoil != 0.0 ? (CoilOver(dx + e, h).force - CoilOver(dx - e, h).force) / (2.0 * e) : 0.0;
-            J[off + kR][off + kR] += GroupStep::InertiaSlope(mR, h) + 0.5 * h * kReturn + cRing - h * dF;
+            J[off + Unk(kR)][off + Unk(kR)] += GroupStep::InertiaSlope(mR, h) + 0.5 * h * kReturn + cRing - h * dF;
          }
          return true;
       }
       void Loads(const double *q, const V3 &) override
       {
          gLoad = q[kR];
+         gLoadRad = sStop ? q[kThy] : 0.0;
          for (int a = 0; a < 3; a++)   // (diagnostics: the row terms' ctc)
             gCtcQ[a] = q[a];
       }
@@ -534,17 +729,27 @@ namespace BumperGroup
       // stops: bit 0 the ring's rest, bit 1 the end of its stroke
       double StopExcess(const double *x, const int off, const unsigned mask = ~0u) const override
       {
-         if (ringStop != 0)
-            return -INFINITY;
-         const double dx = x[off + kR], x1 = dr + dx;
-         const bool nearRest = x1 < 0.5 * stroke;
-         gArriving = nearRest ? GroupStep::EndRate(dx, vr, gH) < 0.0 : GroupStep::EndRate(dx, vr, gH) > 0.0;
-         double e = -INFINITY;
-         if (mask & 1u)
-            e = std::max(e, -x1);
-         if (mask & 2u)
-            e = std::max(e, x1 - stroke);
-         return e;
+         double e = -INFINITY, es = -INFINITY;
+         bool arrR = true, arrS = true;
+         if (ringStop == 0)
+         {
+            const double dx = x[off + Unk(kR)], x1 = dr + dx;
+            const bool nearRest = x1 < 0.5 * stroke;
+            arrR = nearRest ? GroupStep::EndRate(dx, vr, gH) < 0.0 : GroupStep::EndRate(dx, vr, gH) > 0.0;
+            if (mask & 1u)
+               e = std::max(e, -x1);
+            if (mask & 2u)
+               e = std::max(e, x1 - stroke);
+         }
+         // bit 2: the massless skirt's rigid stop (2.2R d), |w1| - beta_f; arriving while the size still grows at the move's end (w1 . dw > 0)
+         if (massless && !sStop && (mask & 4u))
+         {
+            const double dx = x[off + Unk(kThx)], dy = x[off + Unk(kThy)], w1x = thx + dx, w1y = thy + dy;
+            es = std::hypot(w1x, w1y) - mlBf;
+            arrS = w1x * dx + w1y * dy > 0.0;
+         }
+         gArriving = es > e ? arrS : arrR;
+         return std::max(e, es);
       }
       // touch_predict piece 3 (design 3.2a): the same stops at the step's start (bit 0 the rest, bit 1 the stroke's end) on dr, the ring's mass, each stop's own Hertz k
       // (contactbumper.h: cfg.kRest the rest's rubber, cfg.kCoil the stroke end's steel; the values its contact time takes) for d. None while on a stop (no unknown)
@@ -568,7 +773,7 @@ namespace BumperGroup
       {
          const bool arriving = gArriving;   // (what the last StopExcess found stays for ArrivingAtStop)
          unsigned m = 0u;
-         for (unsigned b = 1u; b <= 2u; b <<= 1)
+         for (unsigned b = 1u; b <= 4u; b <<= 1)
             if (StopExcess(x, off, b) > 0.0)
                m |= b;
          gArriving = arriving;
@@ -579,9 +784,29 @@ namespace BumperGroup
       // within d at the start (touch_predict: stopNear > 0) it is on the stop whatever its start rate
       bool PinOnStop(const double *x, const int off) override
       {
+         // every move read out of x first, in the layout the solve used (Unk changes with sStop); the state changes after, and only these locals are used then
+         const bool freeS = massless && !sStop, pastR = ringStop == 0 && StopExcess(x, off, 3u) > 0.0;
+         const double dx = freeS ? x[off + Unk(kThx)] : 0.0, dy = freeS ? x[off + Unk(kThy)] : 0.0, dxR = ringStop == 0 ? x[off + Unk(kR)] : 0.0;
+         bool pinS = false;
+         if (freeS)   // (the skirt at its stop at the start, the move past it: on the stop, its size held where it is; no rate of its own to test)
+         {
+            const double b0 = std::hypot(thx, thy);
+            if (b0 > mlBf - GroupStep::Group::kOnStop && std::hypot(thx + dx, thy + dy) > mlBf)   // (the group's one on-stop rule, kOnStop)
+            {
+               sStop = true;
+               sB = b0;
+               sEnter++;
+               pinS = true;
+            }
+         }
+         const bool pinR = pastR && PinRing(dxR);   // (the ring only when the move takes it past its own stop)
+         return pinR || pinS;
+      }
+      bool PinRing(const double dx)   // dx: the ring's move, read from x before any state changed
+      {
          if (ringStop != 0)
             return false;
-         const bool rest = dr + x[off + kR] < 0.5 * stroke;
+         const bool rest = dr + dx < 0.5 * stroke;
          if (!(stopNear > 0.0) && !gTriedFree && (rest ? vr > 0.0 : vr < 0.0))
             return false;
          gPendingStopJ += 0.5 * mR * vr * vr;
@@ -591,6 +816,23 @@ namespace BumperGroup
       }
       // On a stop, and the step's forces (coil, weight, spring, the ball) take it off: it has an unknown, and the step is solved again. Once a step: if that move presses it back, it stays for this step (PinOnStop)
       bool FreedByStep() override
+      {
+         bool freedS = false;
+         if (sStop && !gTriedFreeS)   // (2.2R d: the playfield's push P = the balls' moment along w less |grad V| at the held size; P <= 0: off the stop, solved again free. Once a step)
+         {
+            double g[2];
+            MlGrad(thx, thy, g, nullptr);
+            if (gLoadRad - std::hypot(g[0], g[1]) <= 0.0)
+            {
+               sStop = false;
+               gTriedFreeS = true;
+               sLeave++;
+               freedS = true;
+            }
+         }
+         return FreeRing() || freedS;
+      }
+      bool FreeRing()
       {
          if (ringStop == 0 || gTriedFree)
             return false;
@@ -604,15 +846,36 @@ namespace BumperGroup
       }
       void Accept(const double *x, const int off, const double h, const bool onStop, double &driveJ, double &lossJ, bool &through) override
       {
-         vz = GroupStep::EndRate(x[off + kZ], vz, h);
-         wx = GroupStep::EndRate(x[off + kThx], wx, h);
-         wy = GroupStep::EndRate(x[off + kThy], wy, h);
-         z += x[off + kZ];
-         thx += x[off + kThx];
-         thy += x[off + kThy];
+         // every move read out of x first, in the layout the solve used (Unk changes with sStop below); only these locals are used after
+         const double dzM = massless ? 0.0 : x[off + kZ], dxR = ringStop == 0 ? x[off + Unk(kR)] : 0.0;
+         // (massless: no inertia, the step's mean rate, the next step's first guess; the height has no unknown and stays)
+         double dtx = x[off + Unk(kThx)], dty = sStop ? 0.0 : x[off + Unk(kThy)];
+         if (sStop)   // (on the stop: the direction's move at the held size)
+         {
+            const double ph = std::atan2(thy, thx) + dtx;
+            dtx = sB * std::cos(ph) - thx;
+            dty = sB * std::sin(ph) - thy;
+         }
+         vz = massless ? 0.0 : GroupStep::EndRate(dzM, vz, h);
+         wx = massless ? dtx / h : GroupStep::EndRate(dtx, wx, h);
+         wy = massless ? dty / h : GroupStep::EndRate(dty, wy, h);
+         if (!massless)
+            z += dzM;
+         thx += dtx;
+         thy += dty;
+         if (massless && !sStop && onStop)   // (the step ended on the skirt's stop by the group's search: within kOnStop below beta_f, held there)
+         {
+            const double b1 = std::hypot(thx, thy);
+            if (b1 > mlBf - GroupStep::Group::kOnStop)   // (the group's one on-stop rule: the stop search ends within kOnStop of it)
+            {
+               sStop = true;
+               sB = b1;
+               sEnter++;
+            }
+         }
          t += h;
          cb.free = ringStop == 0;
-         cb.dx = cb.free ? x[off + kR] : 0.0;
+         cb.dx = dxR;
          cb.v0 = vr;
          cb.i0 = iCoil;
          cb.h = h;
@@ -622,7 +885,7 @@ namespace BumperGroup
          gPendingStopJ = 0.0;
          if (ringStop == 0)
          {
-            const double dx = x[off + kR];
+            const double dx = dxR;
             double v1 = GroupStep::EndRate(dx, vr, h);
             dr += dx;
             const bool rest = dr < 0.5 * stroke;
@@ -725,8 +988,9 @@ namespace BumperGroup
       void ScaleSpeeds(const double f) override { vz *= f; wx *= f; wy *= f; vr *= f; }
       void ExplicitMove(const double *Res, const int off, const double h, double *x) const override
       {
-         for (int a = 0; a < NumDof(); a++)
-            x[off + a] -= Res[off + a] * h * invM[a] * 0.5;
+         for (int c = 0; c < NumCoords(); c++)
+            if (const int d = DofOf(c); d >= 0 && !(massless && (c == kThx || c == kThy)))   // (massless: the tilts have no inertia to move them, b2-4c: no move here; the next solve finds their balance)
+               x[off + d] -= Res[off + d] * h * Coord(c).invM * 0.5;
       }
 
    private:
@@ -741,16 +1005,82 @@ namespace BumperGroup
       // the net force on the ring without its stops, this step's coil and ball, down positive
       double RingNetDown() const { return gFCoil - mR * set->g.z - (fReturn + kReturn * dr) + gLoad; }
       static constexpr double kTurnRadius = 0.125;   // with the group's turn limit of 2 deg: the skirt turns at most 0.25 deg a step (the design's first value)
+      // ---- the massless skirt's tilt as one rotation (2.2R b2-1a): w = (u, v, 0), R(w) x = C x + S w x x + T w (w.x), C, S, T of b^2 = |w|^2 and their two b^2-derivatives,
+      // the series below b^2 1e-6 (runs/2026-12-04-skirt-paper/p24b.py CST, Rot, dRot, d2Rot)
+      static void RvCST(const double q, double C[3], double S[3], double T[3])
+      {
+         if (q < 1e-6)
+         {
+            C[0] = 1.0 - q / 2.0 + q * q / 24.0 - q * q * q / 720.0; C[1] = -0.5 + q / 12.0 - q * q / 240.0; C[2] = 1.0 / 12.0 - q / 120.0;
+            S[0] = 1.0 - q / 6.0 + q * q / 120.0 - q * q * q / 5040.0; S[1] = -1.0 / 6.0 + q / 60.0 - q * q / 1680.0; S[2] = 1.0 / 60.0 - q / 840.0;
+            T[0] = 0.5 - q / 24.0 + q * q / 720.0 - q * q * q / 40320.0; T[1] = -1.0 / 24.0 + q / 360.0 - q * q / 13440.0; T[2] = 1.0 / 360.0 - q / 6720.0;
+            return;
+         }
+         const double b = std::sqrt(q), c = std::cos(b), Sv = std::sin(b) / b;
+         C[0] = c; C[1] = -Sv / 2.0;
+         S[0] = Sv; S[1] = (c - Sv) / (2.0 * q);
+         C[2] = -S[1] / 2.0;
+         S[2] = (C[1] - S[1]) / (2.0 * q) - (c - Sv) / (2.0 * q * q);
+         T[0] = (1.0 - c) / q; T[1] = (Sv / 2.0 - T[0]) / q; T[2] = (S[1] / 2.0 - T[1]) / q - (Sv / 2.0 - T[0]) / q / q;
+      }
+      static V3 RvRot(const double wu, const double wv, const V3 &x)
+      {
+         double C[3], S[3], T[3];
+         RvCST(wu * wu + wv * wv, C, S, T);
+         const V3 w(wu, wv, 0.0);
+         return x * C[0] + w.Cross(x) * S[0] + w * (T[0] * w.Dot(x));
+      }
+      // d(R(w) x)/dw_k, k = 0, 1
+      static void RvDRot(const double wu, const double wv, const V3 &x, V3 out[2])
+      {
+         double C[3], S[3], T[3];
+         RvCST(wu * wu + wv * wv, C, S, T);
+         const V3 w(wu, wv, 0.0), base = x * C[1] + w.Cross(x) * S[1] + w * (T[1] * w.Dot(x));
+         const double wk[2] = { wu, wv }, xk[2] = { x.x, x.y };
+         for (int k = 0; k < 2; k++)
+         {
+            const V3 e(k == 0 ? 1.0 : 0.0, k == 1 ? 1.0 : 0.0, 0.0);
+            out[k] = base * (2.0 * wk[k]) + e.Cross(x) * S[0] + (e * w.Dot(x) + w * xk[k]) * T[0];
+         }
+      }
+      // d2(R(w) x)/dw_k dw_l
+      static void RvD2Rot(const double wu, const double wv, const V3 &x, V3 out[2][2])
+      {
+         double C[3], S[3], T[3];
+         RvCST(wu * wu + wv * wv, C, S, T);
+         const V3 w(wu, wv, 0.0), b1 = x * C[1] + w.Cross(x) * S[1] + w * (T[1] * w.Dot(x)), b2 = x * C[2] + w.Cross(x) * S[2] + w * (T[2] * w.Dot(x));
+         const double wk[2] = { wu, wv }, xk[2] = { x.x, x.y };
+         const V3 E[2] = { V3(1.0, 0.0, 0.0), V3(0.0, 1.0, 0.0) };
+         for (int k = 0; k < 2; k++)
+            for (int l = 0; l < 2; l++)
+            {
+               V3 v = b1 * (k == l ? 2.0 : 0.0) + b2 * (4.0 * wk[k] * wk[l]);
+               v = v + (E[l].Cross(x) * S[1] + (E[l] * w.Dot(x) + w * xk[l]) * T[1]) * (2.0 * wk[k]);
+               v = v + (E[k].Cross(x) * S[1] + (E[k] * w.Dot(x) + w * xk[k]) * T[1]) * (2.0 * wk[l]);
+               out[k][l] = v + (E[k] * xk[l] + E[l] * xk[k]) * T[0];
+            }
+      }
       struct Pose
       {
-         double z, cx, sx, cy, sy, Cz, A2;   // A2: the tilt's sine squared; Cz its cosine
+         double z, cx, sx, cy, sy, Cz, A2;   // A2: the tilt's sine squared; Cz its cosine (with mass: the two angles' cosines and sines)
+         double tx = 0.0, ty = 0.0;          // the two angles (with mass); massless the rotation w = (tx, ty)
+         double off = 0.0;                   // the pivot above the profile's origin in the body: 0 with mass (the flat bottom's centre), tIn massless (its top centre, 2.2R b2-1)
+         bool rv = false;                    // massless: the tilt is one rotation R(w) (2.2R b2-1a), M its matrix (body to world, column j = R e_j)
+         double M[3][3] = {};
          V3 ToBody(const V3 &p) const
          {
-            const V3 r(p.x, p.y, p.z - z), a(r.x, cx * r.y + sx * r.z, -sx * r.y + cx * r.z);
-            return V3(cy * a.x - sy * a.z, a.y, sy * a.x + cy * a.z);
+            if (rv)
+            {
+               const V3 r(p.x, p.y, p.z - z - off);
+               return V3(M[0][0] * r.x + M[1][0] * r.y + M[2][0] * r.z, M[0][1] * r.x + M[1][1] * r.y + M[2][1] * r.z, M[0][2] * r.x + M[1][2] * r.y + M[2][2] * r.z + off);
+            }
+            const V3 r(p.x, p.y, p.z - z - off), a(r.x, cx * r.y + sx * r.z, -sx * r.y + cx * r.z);
+            return V3(cy * a.x - sy * a.z, a.y, sy * a.x + cy * a.z + off);
          }
          V3 Rotate(const V3 &b) const
          {
+            if (rv)
+               return V3(M[0][0] * b.x + M[0][1] * b.y + M[0][2] * b.z, M[1][0] * b.x + M[1][1] * b.y + M[1][2] * b.z, M[2][0] * b.x + M[2][1] * b.y + M[2][2] * b.z);
             const V3 a(cy * b.x + sy * b.z, b.y, -sy * b.x + cy * b.z);
             return V3(a.x, cx * a.y - sx * a.z, sx * a.y + cx * a.z);
          }
@@ -759,8 +1089,32 @@ namespace BumperGroup
       Pose PoseAt(const double *const dq, const double s = 1.0) const
       {
          Pose q;
-         const double tx = thx + (dq != nullptr ? s * dq[kThx] : 0.0), ty = thy + (dq != nullptr ? s * dq[kThy] : 0.0);
+         double tx = thx + (dq != nullptr ? s * dq[kThx] : 0.0), ty = thy + (dq != nullptr ? s * dq[kThy] : 0.0);
+         if (sStop && dq != nullptr)   // (on the stop: dq[kThx] the direction's move, the size held at sB; dq[kThy] is given 0)
+         {
+            const double ph = std::atan2(thy, thx) + s * dq[kThx];
+            tx = sB * std::cos(ph);
+            ty = sB * std::sin(ph);
+         }
+         q.tx = tx;
+         q.ty = ty;
          q.z = z + (dq != nullptr ? s * dq[kZ] : 0.0);
+         q.off = massless ? tIn : 0.0;
+         if (massless)   // (one rotation R(w): M = C I + S [w]x + T w w^T, w_z = 0; Cz = M_zz = C, A2 = 1 - C^2 = sin^2 |w|)
+         {
+            double C[3], S[3], T[3];
+            const double b2 = tx * tx + ty * ty;
+            RvCST(b2, C, S, T);
+            q.rv = true;
+            q.M[0][0] = C[0] + T[0] * tx * tx; q.M[0][1] = T[0] * tx * ty;        q.M[0][2] = S[0] * ty;
+            q.M[1][0] = T[0] * tx * ty;        q.M[1][1] = C[0] + T[0] * ty * ty; q.M[1][2] = -S[0] * tx;
+            q.M[2][0] = -S[0] * ty;            q.M[2][1] = S[0] * tx;             q.M[2][2] = C[0];
+            q.Cz = C[0];
+            q.A2 = S[0] * S[0] * b2;
+            q.cx = q.cy = 1.0;
+            q.sx = q.sy = 0.0;
+            return q;
+         }
          q.cx = std::cos(tx);
          q.sx = std::sin(tx);
          q.cy = std::cos(ty);
@@ -769,8 +1123,191 @@ namespace BumperGroup
          q.A2 = q.cx * q.cx * q.sy * q.sy + q.sx * q.sx;
          return q;
       }
+      // ProbeSkirt with the tilt one rotation w (massless, 2.2R b2-1a): the columns d(R(w) x)/dw_k (x the ball's centre from the pivot for the slope, the surface point for its
+      // speed), the spin per unit rate of w_k A(w) e_k = S e_k + T w x e_k + U w w_k (U = (1 - S) / b^2), and the depth's Hessian over (centre, columns) (2.2R i3 piece 2; paper
+      // 24b term 5 with paper 29's profile: H = -(Jq^T Hqq Jq + sum_i gq_i d2q_i), q = R(-w)(c - P); Hqq = gr Hr (the taper's round cone: nc_r Hr, its meridian flat, paper 31 item 1;
+      // lip flat: 0) plus on a vertex or the rim round Jrz^T (I - u u^T) / |p - v| Jrz; the piece the probe chose fixes the side at a boundary).
+      // The speed point is on the force's line (paper 30b): xs = q - nb (R - max(delta, 0) / 2) in the body frame from the pivot (q = b - piv, nb the probe's unit normal there),
+      // the point the shared law's lever reaches (groupstep.h: rA = -n (R - dm+ / 2)). The friction half's slopes over the same (centre, columns) (papers 30, 30b; Hit::tn, tv, tw):
+      // dn = -(I - n n^T) H_c / |g| (H_c the Hessian's centre rows); dV_k = d2R_kl(w) xs dw_l + dR_k(w) dxs, dxs = Jq - (R - dm+ / 2) dnb + nb ddelta^T / 2 (delta > 0),
+      // dnb = (I - nb nb^T) Hqq Jq / |gq|, ddelta = -Jq^T gq; dom_k / dw_l = 2 w_l (S' e_k + T' w x e_k + U' w w_k) + T e_l x e_k + U (e_l w_k + w d_kl), U' = -(S' + U) / b^2.
+      // On the stop each through w = sB (cos phi, sin phi), as the Hessian
+      void ProbeSkirtRv(const V3 &c, const Pose &q, const V3 &b, const double rb, const double cb, const double sb, const JB::Revolve::Near &nr, const double R, Hit &h) const
+      {
+         const V3 piv(0.0, 0.0, q.off), xb = b - piv;
+         const V3 nb = V3(nr.gr * cb, nr.gr * sb, nr.gz) * (1.0 / h.grad);   // (the probe's unit normal in the body frame)
+         const double lev = R - 0.5 * std::max(h.delta, 0.0);   // (the lever from the ball's centre to the speed point)
+         const V3 xs = xb - nb * lev;
+         const double wu = q.tx, wv = q.ty, b2 = wu * wu + wv * wv;
+         V3 cR[2], vR[2];
+         RvDRot(wu, wv, xb, cR);
+         RvDRot(wu, wv, xs, vR);
+         double C[3], S[3], T[3];
+         RvCST(b2, C, S, T);
+         const double U = b2 < 1e-6 ? 1.0 / 6.0 - b2 / 120.0 + b2 * b2 / 5040.0 : (1.0 - S[0]) / b2;
+         const V3 w(wu, wv, 0.0), E[2] = { V3(1.0, 0.0, 0.0), V3(0.0, 1.0, 0.0) };
+         V3 om[2];
+         for (int k = 0; k < 2; k++)
+            om[k] = E[k] * S[0] + w.Cross(E[k]) * T[0] + w * (U * (k == 0 ? wu : wv));
+         // the depth's Hessian over y = (c, w): q = R(-w) x, x = c - P (world, from the pivot)
+         const V3 x(c.x, c.y, c.z - q.z - q.off);
+         V3 dq[2], d2q[2][2], dqe[3][2];
+         RvDRot(-wu, -wv, x, dq);
+         RvD2Rot(-wu, -wv, x, d2q);
+         for (int j = 0; j < 3; j++)
+            RvDRot(-wu, -wv, V3(j == 0 ? 1.0 : 0.0, j == 1 ? 1.0 : 0.0, j == 2 ? 1.0 : 0.0), dqe[j]);
+         double Jq[3][5];   // d q / d y: R(-w) = M^T on the centre, -dRot(-w, x) on w
+         for (int i = 0; i < 3; i++)
+         {
+            for (int j = 0; j < 3; j++)
+               Jq[i][j] = q.M[j][i];
+            for (int k = 0; k < 2; k++)
+               Jq[i][3 + k] = -(i == 0 ? dq[k].x : i == 1 ? dq[k].y : dq[k].z);
+         }
+         const double gq[3] = { nr.gr * cb, nr.gr * sb, nr.gz };
+         double Hqq[3][3];
+         ProfileHqq(nr, rb, cb, sb, Hqq);   // (the profile's own Hessian: the rule the ring and body share)
+         double Hy[5][5];
+         for (int p = 0; p < 5; p++)
+            for (int r = 0; r < 5; r++)
+            {
+               double a = 0.0;
+               for (int i = 0; i < 3; i++)
+                  for (int j = 0; j < 3; j++)
+                     a += Jq[i][p] * Hqq[i][j] * Jq[j][r];
+               // sum_i gq_i d2q_i: centre-centre 0; centre j, w k: -dRot(-w, e_j)_k; w k, w l: d2Rot(-w, x)_kl
+               double s2 = 0.0;
+               if (p < 3 && r >= 3)
+                  s2 = -(gq[0] * dqe[p][r - 3].x + gq[1] * dqe[p][r - 3].y + gq[2] * dqe[p][r - 3].z);
+               else if (p >= 3 && r < 3)
+                  s2 = -(gq[0] * dqe[r][p - 3].x + gq[1] * dqe[r][p - 3].y + gq[2] * dqe[r][p - 3].z);
+               else if (p >= 3 && r >= 3)
+                  s2 = gq[0] * d2q[p - 3][r - 3].x + gq[1] * d2q[p - 3][r - 3].y + gq[2] * d2q[p - 3][r - 3].z;
+               Hy[p][r] = -(a + s2);
+            }
+         // the friction half's slopes over y = (c, w) (papers 30, 30b): the speed point dxs, the columns' point speeds dV_k, their spins dOm_k (the centre: none)
+         V3 dV[2][5], dOm[2][5];
+         {
+            const double nbv[3] = { nb.x, nb.y, nb.z };
+            double dxs[3][5];
+            for (int p = 0; p < 5; p++)
+            {
+               double HJ[3], nHJ = 0.0;   // Hqq Jq's column p, nb . of it
+               for (int i = 0; i < 3; i++)
+               {
+                  HJ[i] = Hqq[i][0] * Jq[0][p] + Hqq[i][1] * Jq[1][p] + Hqq[i][2] * Jq[2][p];
+                  nHJ += nbv[i] * HJ[i];
+               }
+               const double gy = -(gq[0] * Jq[0][p] + gq[1] * Jq[1][p] + gq[2] * Jq[2][p]);   // (d delta / dy_p)
+               for (int i = 0; i < 3; i++)
+                  dxs[i][p] = Jq[i][p] - lev * (HJ[i] - nbv[i] * nHJ) / h.grad + (h.delta > 0.0 ? 0.5 * nbv[i] * gy : 0.0);
+            }
+            V3 d2s[2][2];
+            RvD2Rot(wu, wv, xs, d2s);
+            const double U1 = b2 < 1e-6 ? -1.0 / 120.0 + 2.0 * b2 / 5040.0 : -(S[1] + U) / b2;   // (dU / d b^2)
+            const double wk[2] = { wu, wv };
+            for (int p = 0; p < 5; p++)
+            {
+               V3 o[2];
+               RvDRot(wu, wv, V3(dxs[0][p], dxs[1][p], dxs[2][p]), o);
+               for (int k = 0; k < 2; k++)
+               {
+                  dV[k][p] = p < 3 ? o[k] : o[k] + d2s[k][p - 3];
+                  if (p < 3)
+                     dOm[k][p] = V3();
+                  else
+                  {
+                     const int l = p - 3;
+                     dOm[k][p] = (E[k] * S[1] + w.Cross(E[k]) * T[1] + w * (U1 * wk[k])) * (2.0 * wk[l]) + E[l].Cross(E[k]) * T[0] + (E[l] * wk[k] + (k == l ? w : V3())) * U;
+                  }
+               }
+            }
+         }
+         // the normal's slope from the Hessian's centre rows (hs, written below in the probe's own columns): dn = -(I - n n^T) H_c / |g| (NormalSlope, the shared rule)
+         if (sStop)   // (on the stop: w = sB (cos phi, sin phi); columns phi and the held size: dw = Tm d(phi, size), Tm = [t, w / sB], t = (-wv, wu); second order gw . d2w)
+         {
+            const double tm[2][2] = { { -wv, wu / sB }, { wu, wv / sB } };   // tm[k][a]: d w_k / d col_a
+            double gw[2];
+            for (int k = 0; k < 2; k++)
+               gw[k] = gq[0] * (k == 0 ? dq[0].x : dq[1].x) + gq[1] * (k == 0 ? dq[0].y : dq[1].y) + gq[2] * (k == 0 ? dq[0].z : dq[1].z);   // d depth / dw_k = -gq . Jq_w = gq . dRot(-w, x)_k
+            const double d2w[2][2][2] = { { { -wu, -wv }, { -wv / sB, wu / sB } }, { { -wv / sB, wu / sB }, { 0.0, 0.0 } } };   // d2w / dcol_a dcol_b (k last)
+            double Hc[5][5];
+            for (int p = 0; p < 5; p++)
+               for (int r = 0; r < 5; r++)
+               {
+                  double a = 0.0;
+                  if (p < 3 && r < 3)
+                     a = Hy[p][r];
+                  else if (p < 3)
+                     a = Hy[p][3] * tm[0][r - 3] + Hy[p][4] * tm[1][r - 3];
+                  else if (r < 3)
+                     a = Hy[3][r] * tm[0][p - 3] + Hy[4][r] * tm[1][p - 3];
+                  else
+                  {
+                     for (int k = 0; k < 2; k++)
+                        for (int l = 0; l < 2; l++)
+                           a += tm[k][p - 3] * Hy[3 + k][3 + l] * tm[l][r - 3];
+                     a += gw[0] * d2w[p - 3][r - 3][0] + gw[1] * d2w[p - 3][r - 3][1];
+                  }
+                  Hc[p][r] = a;
+               }
+            for (int p = 0; p < 5; p++)
+               for (int r = 0; r < 5; r++)
+                  h.hs[p][r] = Hc[p][r];
+            NormalSlope(h, 5);
+            // the columns' V_a = sum_k V_k tm[k][a] and W_a the same: over the centre sum_k dV_k tm[k][a]; over column b sum_kl dV_k/dw_l tm[l][b] tm[k][a] + sum_k V_k d2w_k/da db
+            for (int a = 0; a < 2; a++)
+               for (int p = 0; p < 5; p++)
+               {
+                  V3 sv, sw;
+                  if (p < 3)
+                     for (int k = 0; k < 2; k++)
+                     {
+                        sv = sv + dV[k][p] * tm[k][a];
+                        sw = sw + dOm[k][p] * tm[k][a];
+                     }
+                  else
+                  {
+                     const int bc = p - 3;
+                     for (int k = 0; k < 2; k++)
+                     {
+                        for (int l = 0; l < 2; l++)
+                        {
+                           sv = sv + dV[k][3 + l] * (tm[l][bc] * tm[k][a]);
+                           sw = sw + dOm[k][3 + l] * (tm[l][bc] * tm[k][a]);
+                        }
+                        sv = sv + vR[k] * d2w[a][bc][k];
+                        sw = sw + om[k] * d2w[a][bc][k];
+                     }
+                  }
+                  h.tv[a][0][p] = sv.x; h.tv[a][1][p] = sv.y; h.tv[a][2][p] = sv.z;
+                  h.tw[a][0][p] = sw.x; h.tw[a][1][p] = sw.y; h.tw[a][2][p] = sw.z;
+               }
+            const double ex = -wv, ey = wu, rx = wu / sB, ry = wv / sB;
+            h.nc = 2;
+            h.nh = 5;
+            h.c[0].Set(kThx, ex * h.n.Dot(cR[0]) + ey * h.n.Dot(cR[1]), vR[0] * ex + vR[1] * ey, om[0] * ex + om[1] * ey);
+            h.c[1].Set(kThy, rx * h.n.Dot(cR[0]) + ry * h.n.Dot(cR[1]), vR[0] * rx + vR[1] * ry, om[0] * rx + om[1] * ry);
+            return;
+         }
+         for (int p = 0; p < 5; p++)
+            for (int r = 0; r < 5; r++)
+               h.hs[p][r] = Hy[p][r];
+         NormalSlope(h, 5);
+         for (int k = 0; k < 2; k++)
+            for (int p = 0; p < 5; p++)
+            {
+               h.tv[k][0][p] = dV[k][p].x; h.tv[k][1][p] = dV[k][p].y; h.tv[k][2][p] = dV[k][p].z;
+               h.tw[k][0][p] = dOm[k][p].x; h.tw[k][1][p] = dOm[k][p].y; h.tw[k][2][p] = dOm[k][p].z;
+            }
+         h.nc = 2;
+         h.nh = 5;
+         h.c[0].Set(kThx, h.n.Dot(cR[0]), vR[0], om[0]);
+         h.c[1].Set(kThy, h.n.Dot(cR[1]), vR[1], om[1]);
+      }
       double ALip(const Pose &q) const { return q.z + q.Cz * tIn - zBase; }
-      // touch_predict (K2-K4, runs/2026-11-23-touch-p3paper/s_paper.py): a seat's gap (m, > 0 open), lip: -ALip - rLip b, rim: z - rRim b, b = sqrt(A2) (StepFacts' own form)
+      // touch_predict (K2-K4, runs/2026-11-23-touch-p3paper/s_paper.py): a seat's gap (m, > 0 open), lip: -ALip - rLip b, rim: z - rRim b, b = sqrt(A2) (StepFacts' own form).
+      // The skirt with mass only (its pivot the flat bottom's centre): the massless skirt has no seats (2.2R d; its rim meets the playfield through its stop at beta_f)
       double SeatGap(const Pose &q, const bool lip) const { return lip ? -ALip(q) - rLip * std::sqrt(q.A2) : q.z - rRim * std::sqrt(q.A2); }
       // its signed closing rate vc = -(grad g . qdot) and closing acceleration ac = -(grad g . qddot + qdot' H qdot) in the coordinates (z, thx, thy); v, a: qdot, qddot.
       // g = -sz z - tL Cz - r b (+ const), sz +1 lip / -1 rim, tL = tIn lip / 0 rim; Cz = cx cy, b = sqrt(1 - Cz^2) (A2 = 1 - Cz^2 identically). With c_k = dCz/dth_k:
@@ -803,6 +1340,8 @@ namespace BumperGroup
       // that coordinate's closing acceleration alone, SeatClosing with no rate (at the cone point any tilt acceleration closes), > 0: held, 0. One opening it keeps its own
       void SteadyHold(double *acc) const override
       {
+         if (massless)   // (2.2R d: the massless skirt has no seats; the playfield is its rigid stop, through the stop interface)
+            return;
          const Pose q = PoseAt(nullptr);
          const double v3[3] = {};
          bool hold[3] = { false, false, false };
@@ -835,7 +1374,7 @@ namespace BumperGroup
       // Spring) is left out of this step's solve (gSeatOut: its force and Jacobian zero; step work)
       int SpringsOut(GroupStep::SpringOut *out, const int max) override
       {
-         if (NumDof() == 0)
+         if (NumDof() == 0 || massless)   // (massless: no seats, 2.2R d. Left on, the rim seat's gap z - rRim sin|w| is 0 exactly at beta_f under the single rotation and its go-back cut every step at the stop to ~1e-9 us)
             return 0;
          const Pose q = PoseAt(nullptr);
          int n = 0;
@@ -865,7 +1404,7 @@ namespace BumperGroup
       // the seat's exact gap and signed closing rate at the solved end (why 2 lip, 4 rim: StepFacts' whyGap)
       bool SpringGapEnd(const int why, const double *const dq, const double *const rate, double &gap, double &closing) const override
       {
-         if (why != 2 && why != 4)
+         if (massless || (why != 2 && why != 4))   // (massless: no seats, 2.2R d)
             return false;
          const Pose q = PoseAt(dq);
          const double v3[3] = { rate[kZ], rate[kThx], rate[kThy] }, a3[3] = {};
@@ -1032,6 +1571,58 @@ namespace BumperGroup
       // The part's own rows over the move dq (RowsTerms), with VPX_SKIRT_ROW_TRACE its terms for the trace
       // (the terms are kept at every main evaluation, not the Jacobian's differences: a failed attempt's last round goes to the halved line, KeepFailNote; copies only)
       void Rows(const double *dq, const double h, double *r, StepLosses &l) const { RowsTerms(dq, h, r, l, &l == &gLoss ? &rt : nullptr); }
+      // the massless skirt's own rows (JetBumperDesign 2.2R b2-4b, b2-9; piece i3 1a; on its stop, 2.2R d, the direction's row alone, first branch below): free, the tilts' rows h [gradbar V(w0, w1) + c_t (w1 - w0) / h], no inertia
+      // row; the balls' contacts are added by the group through the shared path. gradbar V: Gonzalez's discrete gradient, V's mid-step slope closed along the move to V's exact
+      // change (its work over the move is exactly V1 - V0), the closure dropped inside V's rounding (the band's guard, cordfixed.h 3088-3089). Its EXACT slope (paper 24b term 2):
+      // Hm/2 + dw (g1 - gm - Hm dw/2)^T / |dw|^2 + sV (I / |dw|^2 - 2 dw dw^T / |dw|^4), sV = dV - gm.dw; the damper c_t I. The height has no unknown (lead's decision 2,
+      // 12-07: no unneeded unknowns): r[kZ] is 0 and goes nowhere. The damper's loss c_t |dw|^2 / h is booked as the part's loss (gLoss.viscous)
+      void MlRows(const double *x, const int off, const double h, double *r, GroupStep::Jac J)
+      {
+         const int u = off + Unk(kThx);   // (the two tilts' unknowns, in a row; on the stop the direction's alone)
+         if (sStop)   // (2.2R d: the size held at sB, V's gradient along w drops out of the direction's row; the damper's moment c_t (w1 - w0) / h on w1's turn
+         {            //  sB t1: c_t sB^2 sin dphi / h; its loss booked as the row's work over dphi. The stop's push lies along the mean direction: no work, not in the row)
+            const double dp = x[u], b2 = sB * sB;
+            r[kZ] = r[kThy] = 0.0;
+            r[kThx] = mlCt * b2 * std::sin(dp);
+            gLoss = StepLosses();
+            gLoss.viscous = mlCt * b2 * std::sin(dp) * dp / h;
+            if (J)
+               J[u][u] += mlCt * b2 * std::cos(dp);
+            return;
+         }
+         const double dq[3] = { 0.0, x[u], x[u + 1] };
+         const double w0[2] = { thx, thy }, dw[2] = { dq[kThx], dq[kThy] }, wm[2] = { thx + 0.5 * dw[0], thy + 0.5 * dw[1] }, w1[2] = { thx + dw[0], thy + dw[1] };
+         double gm[2], Hm[2][2], g1[2];
+         MlGrad(wm[0], wm[1], gm, Hm);
+         MlGrad(w1[0], w1[1], g1, nullptr);
+         // V's change without cancellation: s1 - s0 = (b1^2 - b0^2) / (s1 + s0), b1^2 - b0^2 = dw . (2 w0 + dw)
+         const double db2 = dw[0] * (2.0 * w0[0] + dw[0]) + dw[1] * (2.0 * w0[1] + dw[1]);
+         const double s0 = std::sqrt(w0[0] * w0[0] + w0[1] * w0[1] + kBetaS * kBetaS), s1 = std::sqrt(w1[0] * w1[0] + w1[1] * w1[1] + kBetaS * kBetaS);
+         const double dV = rRim * (mlFt * db2 / (s1 + s0) + 0.5 * mlKF * db2);
+         const double V0 = MlV(w0[0], w0[1]), V1 = V0 + dV;
+         const double gmdw = gm[0] * dw[0] + gm[1] * dw[1], sV = dV - gmdw, dn = dw[0] * dw[0] + dw[1] * dw[1];
+         const double roundV = std::numeric_limits<double>::epsilon() * (std::fabs(V1) + std::fabs(V0) + 2.0 * std::hypot(gm[0], gm[1]) * std::hypot(wm[0], wm[1]));   // (the terms' size: |gm||wm|, not gm.dw, which cancels for a move across w)
+         const bool closeOn = dn > 1e-24 && std::fabs(sV) > roundV;
+         const double cl = closeOn ? sV / dn : 0.0;
+         r[kZ] = 0.0;
+         for (int a = 0; a < 2; a++)
+            r[kThx + a] = h * (gm[a] + cl * dw[a]) + mlCt * dw[a];
+         gLoss = StepLosses();
+         gLoss.viscous = mlCt * dn / h;
+         if (!J)
+            return;
+         for (int a = 0; a < 2; a++)
+            for (int b = 0; b < 2; b++)
+            {
+               double d = 0.5 * Hm[a][b];
+               if (closeOn)
+               {
+                  const double hdw = 0.5 * (Hm[b][0] * dw[0] + Hm[b][1] * dw[1]);
+                  d += dw[a] * (g1[b] - gm[b] - hdw) / dn + sV * ((a == b ? 1.0 : 0.0) / dn - 2.0 * dw[a] * dw[b] / (dn * dn));
+               }
+               J[u + a][u + b] += h * d + (a == b ? mlCt : 0.0);
+            }
+      }
       // the step's change of each function of the tilt the rows take a difference of, from the move by exact identities, so each carries the rounding of its own
       // size and not of the near-1 value it is the change of (Cz = cos thx cos thy is 1 - 9e-5 at 0.78 deg: one ulp of it is a tilt move of 8e-15 rad; bumper2/results.md W1):
       // cos a - cos b = -2 sin((a + b) / 2) sin((a - b) / 2), sin a - sin b = 2 cos((a + b) / 2) sin((a - b) / 2) (the mean angle is the mid-step pose's), a1 b1 - a0 b0 =
@@ -1184,6 +1775,9 @@ namespace BumperGroup
 
       const GroupStep::Settings *set = nullptr;
       double invM[4] = { 0.0, 0.0, 0.0, 0.0 };
+      bool massless = false;                          // skirt_massless (JetBumperDesign 2.2R)
+      double mlFt = 0.0, mlKF = 0.0, mlBf = 0.0;      // F_t (N), K_F (N/rad), beta_f (rad): 2.2R c, d
+      double mlCt = 0.0;                              // c_t (N m s/rad): the tilt damper, skirt_damping_ns_per_m x r_rim^2 (b2-9)
       double mR = 0.0, stroke = 0.0, bobbin = 0.0, fReturn = 0.0, kReturn = 0.0, cRing = 0.0;
       double restJ = 0.0;   // Energy at Reset's rest (one-pass bound: RestJ)
       double m = 0.0, I = 0.0, cmZ = 0.0, tIn = 0.0, zRest = 0.0, zBase = 0.0, rLip = 0.0, rRim = 0.0, Lt = 0.0, kSpring = 0.0, fSpring = 0.0, aSpring = 0.0, kSeat = 0.0, cSeat = 0.0, kSpoon = 0.0, fSpoon = 0.0, cSpoon = 0.0, cZ = 0.0, cTilt = 0.0, taWall = 1.0, w = 0.0, dClose = 0.0, dOpen = 0.0, omLip = 0.0, omRim = 0.0;
@@ -1222,11 +1816,26 @@ namespace BumperGroup
          h.reff = KappaEff(R, nr);
          h.curvDist = rho;
          h.grad = 1.0;
+         // the depth's Hessian and the normal's slope (paper 33, runs/2026-12-04-skirt-paper sum33; Hit::nh, hs, tn): the query point q = (c.x, c.y, c.z + drop) moves with
+         // the centre and, along z, with the ring's drop (q linear in them: E = [I3 | e_z], no second-order term), so hs = -E^T Hqq E over (centre, drop), nh 4 (the drop's
+         // row and column repeat z's); the fixed body hs = -Hqq over the centre, nh 3. tn = -(I - n n^T) hs_c / |g|. Every entry the hit's nh covers is written here
+         double Hqq[3][3];
+         ProfileHqq(nr, rho, cphi, sphi, Hqq);
+         const int nh = owner != nullptr ? 4 : 3;
+         for (int p = 0; p < nh; p++)
+            for (int r = 0; r < nh; r++)
+               h.hs[p][r] = -Hqq[p < 3 ? p : 2][r < 3 ? r : 2];   // (E's column 3 is e_z)
+         NormalSlope(h, nh);
+         h.nh = nh;
          if (owner != nullptr)
          {
             const V3 down(0.0, 0.0, -1.0);
             h.nc = 1;
             h.c[0].Set(Part::kR, h.n.Dot(down), down, V3());
+            // the drop is a translation: its point speed V = down and spin W = 0 are the same at every point and every state, so their slopes are zero (sum33 item 4)
+            for (int i = 0; i < 3; i++)
+               for (int p = 0; p < nh; p++)
+                  h.tv[0][i][p] = h.tw[0][i][p] = 0.0;
          }
       }
    };

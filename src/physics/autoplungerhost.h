@@ -65,8 +65,7 @@ namespace AutoPlungerHost
       RubberContact::BallSI ball;
       long failedSteps = 0, aloneSteps = 0, energySteps = 0;   // the part alone: a step not solved (rule 8), steps taken (cost), of them taken on energy alone (rule 8)
       int bookMs = 0;
-      double tipSlope = 1.0;
-      V3 mid;            // the head's reference point at the middle of the stroke (the host's box, Origin)
+      V3 mid;           // the head's reference point at the middle of the stroke (the host's box, Origin)
       double headR = 0.0;   // every point of the head within this of its reference point
 
       // axis: +s (toward the ball); up: the playfield's normal; cradle: the centre of a ball that touches the head at s = 0
@@ -82,7 +81,6 @@ namespace AutoPlungerHost
          }
          else
          {
-            tipSlope = part.prof.Slope();
             headR = BumperGroup::FarR(part.prof);
             mid = part.tipApex + axis * (0.5 * part.stroke);
          }
@@ -190,7 +188,6 @@ namespace AutoPlungerHost
          const double s = std::min(std::max((c - base).Dot(part.axis), cullLo), cullHi);
          return (c - (base + part.axis * s)).Length() - headR;
       }
-      double GroupPathSlope(int) const override { return part.head == AutoPlunger::Head::Fork ? 1.0 : tipSlope; }   // a sphere's distance moves at most 1:1 with the slide
       const RubberContact::RubberParams *GroupLaw(int, double &layerM) const override
       {
          if (part.head == AutoPlunger::Head::Fork)

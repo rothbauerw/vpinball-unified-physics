@@ -229,6 +229,7 @@ namespace ContactLaw
       double RollC(const double k, const double R) const { return R * Damper(shearTan, k, mRoll); }
       double TwistC(const double k, const double R) const { return R * Damper(shearTan, k, mTwist); }
       double TwistCSlope(const double k, const double R) const { return R * DamperSlope(shearTan, k, mTwist); }
+      double RollCSlope(const double k, const double R) const { return R * DamperSlope(shearTan, k, mRoll); }   // (fix2b piece 1b: the rolling damper's slope in k, as the twist's)
       // piece 1d: per power of u (patch_path's means take them: the damper's mean is cU times the mean of u^p), Prep's constants: no root
       double ShearCU() const { return cShearU; }
       double RollCU(const double R) const { return cRollU * R; }
@@ -566,6 +567,7 @@ namespace ContactLaw
       double KrP(const Pt &p) const { const double a = AP(p); return krA * a * a * a; }
       double KtwP(const Pt &p) const { const double a = AP(p); return kTwistK * krA * a * a * a; }
       double KtwSlopeP(const Pt &p) const { const double a = AP(p); return a > 0.0 ? 3.0 * KtwP(p) * ASlopeP(p) / a : 0.0; }   // dKtw/dd = 3 Ktw a' / a (Ktw ~ a^3)
+      double KrSlopeP(const Pt &p) const { const double a = AP(p); return a > 0.0 ? 3.0 * KrP(p) * ASlopeP(p) / a : 0.0; }     // dKr/dd = 3 Kr a' / a (Kr ~ a^3; fix2b piece 1b)
       // piece 1d: the springs' dampers at a point from its s and q (no root): shearTan sqrt(KtU u^0.5 mt) = cShearU q; sqrt(KrU u^1.5 1.4 mRed R^2) = cRollU R s q; the twist's
       // cTwistU R s q. The bend across (ktb > 0): Kt is no power of u, its damper takes its own root (ShearC)
       double ShearCP(const Pt &p) const { return ktb > 0.0 ? ShearC(KtP(p)) : cShearU * p.q; }

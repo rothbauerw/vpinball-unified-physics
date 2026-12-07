@@ -45,8 +45,6 @@ namespace JetBumper
       void Build(const Params &prm, const V3 &foot)
       {
          gp.Configure(prm, partSet);
-         slopeSkirt = gp.cfg.skirt0.Slope();   // (the part finder: the profiles' largest slopes, for the path test)
-         slopeRing = gp.cfg.ring0.Slope();
          origin = foot;
          m_reach = 0.5 * prm.skirtOdMm * MM + 2.0e-3;
          const double edgeMin = prm.edgeMinMm * MM;
@@ -58,7 +56,10 @@ namespace JetBumper
          skirtSpan = SpanOf(gp.cfg.skirt0);   // (the region, design part-cull 2J)
          ringSpan = SpanOf(gp.cfg.ring0);
          bodySpan = SpanOf(gp.cfg.body0);
-         skirtLever = std::sqrt(skirtSpan.rMax * skirtSpan.rMax + std::max(skirtSpan.hLo * skirtSpan.hLo, skirtSpan.hHi * skirtSpan.hHi));
+         {
+            const double hc = gp.Massless() ? gp.SkirtTIn() : 0.0;   // (the pivot in the profile's frame: massless its top centre, else the flat bottom's centre)
+            skirtLever = std::sqrt(skirtSpan.rMax * skirtSpan.rMax + std::max((skirtSpan.hLo - hc) * (skirtSpan.hLo - hc), (skirtSpan.hHi - hc) * (skirtSpan.hHi - hc)));
+         }
          // the path test: the fixed centre body's profile revolved into facets (world frame, once at load); the ring and skirt move with the part (build 3)
          std::vector<double> r, z, rr;
          for (const Revolve::Vtx &v : gp.cfg.body0.v)
@@ -97,8 +98,6 @@ namespace JetBumper
 
       // the part finder, the path test's motion term (group A; GroupStep::Shape::PathMotion), P in the table's frame: 0 the skirt (BumperGroup::Part::SkirtMotion), 1 the ring:
       // it moves along the axis only, |d dr|; 2 the body is fixed (its own test, GroupPathReach)
-      double slopeSkirt = 1.0, slopeRing = 1.0;   // Revolve::Slope of the skirt's and the ring's profiles (Build)
-      double GroupPathSlope(const int surface) const override { return surface == 0 ? slopeSkirt : surface == 1 ? slopeRing : 1.0; }
       double GroupPathMotion(const int surface, const V3 &P, const double dLen, const double *const trial) const override
       {
          if (surface == 0)
@@ -112,7 +111,8 @@ namespace JetBumper
       double RegionDist(const V3 &c) const override
       {
          const JetBumper::Bumper &b = gp.cfg;
-         const double fr = std::max(BumperGroup::FarR(b.body0), std::max(BumperGroup::FarR(b.ring0) + std::max(b.p.ringStrokeMm * JetBumper::MM, std::fabs(gp.dr)), BumperGroup::FarR(b.skirt0) + std::fabs(gp.z)));
+         const double skirtUp = gp.Massless() ? std::fabs(gp.PivotH()) + gp.SkirtTIn() : std::fabs(gp.z);   // (massless: it turns about its top centre, tIn above the profile's origin)
+         const double fr = std::max(BumperGroup::FarR(b.body0), std::max(BumperGroup::FarR(b.ring0) + std::max(b.p.ringStrokeMm * JetBumper::MM, std::fabs(gp.dr)), BumperGroup::FarR(b.skirt0) + skirtUp));
          return (c - origin).Length() - fr;
       }
       // the region over a cycle (design part-cull 2J): each body's extent from its built profile, once at load (Build): r_max, the largest distance from
@@ -145,7 +145,8 @@ namespace JetBumper
          Moves(E, T, dR, dZ, dT, nullptr);
          const double th = std::min(std::hypot(gp.thx, gp.thy) + dT, 0.5 * GroupStep::kPi), s = std::sin(th);
          const Span &a = skirtSpan;
-         k[0] = { a.rMax + std::max(std::fabs(a.hLo), std::fabs(a.hHi)) * s, gp.z - dZ + std::min(a.hLo, 0.0) - a.rMax * s, gp.z + dZ + std::max(a.hHi, 0.0) + a.rMax * s };
+         const double hc = gp.Massless() ? gp.SkirtTIn() : 0.0, zp = gp.Massless() ? gp.PivotH() : gp.z, lo = a.hLo - hc, hi = a.hHi - hc;   // (massless: the heights from its top-centre pivot)
+         k[0] = { a.rMax + std::max(std::fabs(lo), std::fabs(hi)) * s, zp - dZ + std::min(lo, 0.0) - a.rMax * s, zp + dZ + std::max(hi, 0.0) + a.rMax * s };
          k[1] = { ringSpan.rMax, ringSpan.hLo - gp.dr - dR, ringSpan.hHi - gp.dr + dR };
          k[2] = { bodySpan.rMax, bodySpan.hLo, bodySpan.hHi };
       }
