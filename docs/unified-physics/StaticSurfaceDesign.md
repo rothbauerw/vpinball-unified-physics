@@ -87,3 +87,42 @@ surface through vertices and normals against the exact cylinder it approximates 
 - A table with no static mesh, and a second play in the same process: nothing built / rebuilt per play.
 - Snapshot self-test: feature ids replace patch memory in the kept state and the hash.
 - Feel: tables whose authors tuned against the strips' feel get the smooth surface (S6: the right physics over the old feel).
+
+## 7. Code plan (lead 24, 2026-12-07; the user's go; piece 1 BUILT: runs/2026-12-07-surface-p1/piece1.md)
+Facts: runs/2026-12-07-surface-lead/log.md (code map, file:line). Baseline for every piece: HEAD 5a67a82a9, the lane counts (runs/2026-12-07-lane-cost/counts.md).
+7.1 What exists and where the change plugs in
+- Reused, not rewritten: coresurfaces.h (core piece 2, ceb4bd2a0, [Contact] core_surfaces, default 0) already builds at load the flat regions (plane through all
+  vertices, outline, regrown within the float band), crease neighbours, rims and arcs, hole walls from declared sizes, rubber tori, T-junction and profile
+  checks, and a geometry check (core_surfaces 2). Load 225 / 87 ms (Gorgar / stress). The feature build extends it: one geometry for today's engine and the core.
+- One seam: every reader of a static mesh goes through ContactSurfaceHost::ProbePatches (CS:2428), ProbeNearest (push-out), PathReach, QueryRoom, OnePlane,
+  StepPieces, LinkWindows. The feature read answers the same calls, with feature ids in place of face / edge ids (S4: law and solver unchanged).
+- The ids are the coupling: friction groups (SharePiece, LinkUnion), B-lin (PieceAdj, geoDepth), grip memory (pm, in the snapshot hash), compact_contact and
+  local_hit's one-face test (PieceGeo kind 3), step-piece ridges. Each is adapted to feature ids in piece 4, not before.
+- Lost at the cut today: the groove's radius and axis, the slot ends, the chamfer cone (meshholes.cpp keeps only triangles; round holes keep theirs,
+  DrawnHole::round). Piece 1 keeps them.
+7.2 Slopes and sides (no paper: CLAUDE.md 4, user 2026-12-07; checked in the engine)
+- Pieces 1-4 need no new slope term: a flat (no turn), a convex edge (r > 0 about its axis), a corner (a point, r > 0), a crease (two planes) are the forms
+  PeakHessian (groupstep.h:458) already takes. Piece 5's curves need both principal curvatures (inside a cylinder r < 0, a torus, a PN surface): coded in
+  the engine from the surface's shape operator, gated by the per-contact check (VPX_GROUP_JAC_MODE, groupstep.h:772, 12730) on groove contacts.
+- Q3: an open mesh is touched from either side; a feature keeps its signed crease angle and the read decides convex or concave from the ball's side (as
+  today's fold test does relative to c, and core piece 2d's edgeSide).
+7.3 Pieces (each measured against the piece before; work counts, not wall time on a busy machine)
+- 1. Features at load, nothing reads them: flat regions, convex edges (edge radius), convex corners (sphere), crease features; a box index over the
+  features. Gate: ball paths byte-identical; the geometry check (closed-form distance to the features against the nearest face: equal within the float
+  band everywhere, the geometry being the same); the index finds every feature a full scan finds; feature counts and load time on Gorgar and stress.
+- 2. The feature read (pure SI, ModelStandards 2e), in the engine as a compare mode only (diagnostic switch): each mesh read also read by features,
+  differences counted by kind. Gate: same on flat interiors, edges, corners and wide folds (paper 1); every
+  difference at an internal edge, a crease or a curve, none elsewhere.
+- 3. Per-cycle feature lists: the ball's query returns features (kept while the ball stays inside its margin, S7). Gate: no feature missed against the face
+  query (check mode), lane near-pass list from 83.7 faces toward the flat playfield's 2.2.
+- 4. The switch ([Contact] static_features, default 1 while tested; 0 = today unchanged): ProbePatches and the other readers take features; the id users
+  adapted; curves still read as their crease chain. Gate: 750-hit bench, stress, Gorgar C1 / MB (no failed steps, stuck balls, energy steps), snapshot 0,
+  lane cost (full-law share, StepPieces entries, patch-group time per call against the flat playfield).
+- 5. Curves: the cuts' declared shapes kept by meshholes (groove cylinder and rim, slot ends, chamfer cone), the curve test and fit (primitive within
+  0.1 um, else PN), the curvature slopes. Gate: the groove's rest (one contact, paper 2's height and stiffness), a shot up
+  the lane, the stress set (rule 10) for curves, cost; the per-contact check clean on curve contacts.
+- 6. Translating meshes (SlideMesh, contactmovingpart.h:66-174: stand-up face, drop target): their mesh is read in its rest frame at the ball's centre
+  less the part's move, so they take the same features and read; the slope along the move stays n . a. Gate: the stand-up stress set, snapshot 0.
+- 7. Deletion once you accept (DevelopmentRules 6, Q4): BarsTriangles, MergeBars, FoldSum, the ridge term, cut B, StepPieces' flood, face-id memory.
+7.4 Not covered (DevelopmentRules 7): meshes that turn or are moved by the script (to-do 1.13); a mesh whose curve fit fails (falls back to regions, WARN + notice);
+  the cup lip's real mesh breaks (sw15, gaps.md 2) stay edges.

@@ -106,12 +106,7 @@ struct RubberSurface
    int offNx = 0, offNy = 0;
    // shared_finder (to-do 1.34, piece P1; runs/2026-11-11-finder/design.md sections 1-2): the finder's index over these faces, built once before the first cycle (ContactSurfaceHost::FinderBuild).
    // Each face's tight box is SurfaceTri lo / hi (the triangle's corners; rounding zero for a mesh). In P1 only check mode (VPX_FINDER_CHECK=1) reads the index.
-   struct FinderNode
-   {
-      RubberContact::V3 lo, hi;     // the box over its items' boxes, m
-      int left = -1, right = -1;    // children (inner node); left < 0 = a leaf
-      int first = 0, count = 0;     // a leaf's items: order[first .. first + count)
-   };
+   using FinderNode = RubberContact::FinderNode;   // (rubbercontact.h: the box tree, shared with coresurfaces.h)
    std::vector<FinderNode> fnodes;  // the box tree over the faces (median split on the longest side, 4 faces per leaf, ties by face index); fnodes[0] is the root
    std::vector<int> forder;         // face indices in the tree's leaf order
    std::vector<int> piece;          // per face: its mesh piece (faces joined through shared edges, nb), numbered by each piece's first face in load order

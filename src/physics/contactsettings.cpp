@@ -175,7 +175,7 @@ namespace
             s.squashFirst = on;
          else if (key == "law_fixes")
             s.lawFixes = on;
-         else if (key == "core_surfaces" && num)   // core piece 2 (CoreSurf::g_on, coresurfaces.h: 0 off, 1 build at load, 2 also the geometry check); a load-time setting
+         else if (key == "core_surfaces" && num)   // core piece 2 + static features piece 1 (CoreSurf::g_on, coresurfaces.h: 0 off, nothing built; 1 (default) build the held surfaces and the features at load; 2 also the geometry and feature checks); a load-time setting
             CoreSurf::g_on = std::clamp((int)std::lround(d), 0, 2);
          else if (key == "local_hit")   // reads piece 5 (lead 22, 2026-12-07): its end opens the contact (LawOpen), which needs the zero point: treated as off until decided
          {
@@ -270,8 +270,8 @@ namespace
 void ContactSettings::StartPlay(const std::filesystem::path& tableFile)
 {
    cur = ContactSettings();
-   CoreSurf::Reset();   // core piece 2: nothing kept from the last table; core_surfaces 0 unless the file sets it
-   CoreSurf::g_on = 0;
+   CoreSurf::Reset();   // core piece 2: nothing kept from the last table; core_surfaces 1 (default) unless the file sets it
+   CoreSurf::g_on = 1;
    path = PhysicsIni::FindUnified(tableFile);
    loaded = true;
    if (!path.empty())

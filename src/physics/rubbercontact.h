@@ -2516,4 +2516,81 @@ namespace RubberContact
       }
       return pr;
    }
+
+   // The box tree (shared_finder P1, runs/2026-11-11-finder/design.md sections 1-2; static features piece 1, coresurfaces.h): one node of a tree over items with boxes, built
+   // once at load (BuildTree) and read by QueryTree. Plain SI (m).
+   struct FinderNode
+   {
+      V3 lo, hi;                    // the box over its items' boxes, m
+      int left = -1, right = -1;    // children (inner node); left < 0 = a leaf
+      int first = 0, count = 0;     // a leaf's items: order[first .. first + count)
+   };
+   inline double BoxD2(const V3 &lo, const V3 &hi, const V3 &c)
+   {
+      const double dx = std::max(std::max(lo.x - c.x, c.x - hi.x), 0.0), dy = std::max(std::max(lo.y - c.y, c.y - hi.y), 0.0), dz = std::max(std::max(lo.z - c.z, c.z - hi.z), 0.0);
+      return dx * dx + dy * dy + dz * dz;
+   }
+   // A box tree over items with boxes (box(i, lo, hi)): split at the median of the box centres along the longest side of the node's box, ties by item index; leafSize items per leaf.
+   template <class BoxOf> int BuildTree(std::vector<FinderNode> &nodes, std::vector<int> &order, const BoxOf &box, const int first, const int count, const int leafSize)
+   {
+      FinderNode n;
+      n.lo = V3(INFINITY, INFINITY, INFINITY);
+      n.hi = V3(-INFINITY, -INFINITY, -INFINITY);
+      for (int k = first; k < first + count; k++)
+      {
+         V3 lo, hi;
+         box(order[k], lo, hi);
+         n.lo = V3(std::min(n.lo.x, lo.x), std::min(n.lo.y, lo.y), std::min(n.lo.z, lo.z));
+         n.hi = V3(std::max(n.hi.x, hi.x), std::max(n.hi.y, hi.y), std::max(n.hi.z, hi.z));
+      }
+      const int self = (int)nodes.size();
+      nodes.push_back(n);
+      if (count <= leafSize)
+      {
+         nodes[self].first = first;
+         nodes[self].count = count;
+         return self;
+      }
+      const V3 ext = n.hi - n.lo;
+      const int axis = ext.x >= ext.y && ext.x >= ext.z ? 0 : ext.y >= ext.z ? 1 : 2;
+      const auto comp = [](const V3 &v, const int a) { return a == 0 ? v.x : a == 1 ? v.y : v.z; };
+      auto key = [&](const int i) { V3 lo, hi; box(i, lo, hi); return comp(lo, axis) + comp(hi, axis); };
+      const int mid = first + count / 2;
+      std::nth_element(order.begin() + first, order.begin() + mid, order.begin() + first + count, [&](const int a, const int b) { const double ka = key(a), kb = key(b); return ka < kb || (ka == kb && a < b); });
+      const int l = BuildTree(nodes, order, box, first, mid - first, leafSize);
+      const int r = BuildTree(nodes, order, box, mid, first + count - mid, leafSize);
+      nodes[self].left = l;
+      nodes[self].right = r;
+      return self;
+   }
+   // The items whose box lies within r of c (r2 = r^2: an exact box distance, a true lower bound on the item's distance), appended to out in tree order
+   template <class BoxOf> void QueryTree(const std::vector<FinderNode> &nodes, const std::vector<int> &order, const BoxOf &box, const V3 &c, const double r2, std::vector<int> &out)
+   {
+      if (nodes.empty())
+         return;
+      int stack[128];
+      int sp = 0;
+      stack[sp++] = 0;
+      while (sp > 0)
+      {
+         const FinderNode &n = nodes[stack[--sp]];
+         if (BoxD2(n.lo, n.hi, c) > r2)
+            continue;
+         if (n.left < 0)
+         {
+            for (int k = n.first; k < n.first + n.count; k++)
+            {
+               V3 lo, hi;
+               box(order[k], lo, hi);
+               if (BoxD2(lo, hi, c) <= r2)
+                  out.push_back(order[k]);
+            }
+         }
+         else if (sp + 2 <= 128)
+         {
+            stack[sp++] = n.right;
+            stack[sp++] = n.left;
+         }
+      }
+   }
 }
