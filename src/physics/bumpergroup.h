@@ -126,14 +126,19 @@ namespace BumperGroup
       double coilOnS = 0.0, coilOnMaxS = 0.0;   // how long the coil has been commanded on, this episode and the longest (a detector's)
       double gPendingStopJ = 0.0;   // the ring's energy a stop took in PinOnStop, booked by the next Accept (a retake's Accept books it too)
       bool sStop = false;   // the massless skirt on its rigid stop (JetBumperDesign 2.2R d): the tilt's size held at sB, its direction the one unknown
-      double sB = 0.0;      // the held tilt size on the stop (rad): the size it reached the stop at, within the group's kOnStop below beta_f (no snap)
+      double sB = 0.0;      // the held tilt size on the stop (rad): beta_f exactly (2.2R d2: pinned whatever the start size, the arrival step's size moving to it, given)
       long sEnter = 0, sLeave = 0;   // diagnostics: the skirt's stop entries and leaves
+      // pinned on its stop from a free start (2.2R d2, PinOnStop): b0 = |w0|, the tilt's size at the arrival step's start, the size's move sB - b0 still to make and book; -1: none
+      // (b0 = sB). State, not step work: kept by SaveState / RestoreState and the snapshot, so an energy step or a retake after the pin starts from the pinned pose with that
+      // move still to book; set by PinOnStop, cleared by Accept (the move made): -1 between steps unless a step ended with no Accept after the pin (an energy step's turn-back)
+      double gArrB0 = -1.0;
    };
    struct BumperStepWork
    {
       bool gTriedFree = false;   // FreedByStep freed the ring in this step: once a step
       bool gTriedFreeS = false;  // FreedByStep freed the skirt from its stop in this step: once a step
       bool gSeatOut[2] = { false, false };   // touch_predict design 3.8f: the seat (0 lip, 1 rim) left out of this step's solve (SpringsOut, from the start state; SpringIn puts it back)
+      double gArrDphi = 0.0;     // with it: the direction's move of the free solve that crossed beta_f (PinOnStop), the re-solve's first guess (BeginStep)
    };
    struct BumperAttemptWork
    {
@@ -141,6 +146,8 @@ namespace BumperGroup
       bool gCoilOn = false;
       mutable bool gArriving = true;
       double gLoadRad = 0.0;   // the massless skirt on its stop: the balls' moment along the tilt (the radial coordinate's generalised force, Loads), N m
+      double gStopP = 0.0;     // the massless skirt on its stop: the playfield's push P on the size at this evaluation (MlRows, 2.2R d2), N m; FreedByStep: P < 0 frees it
+      double gSizeW = 0.0;     // with it: the balls' work on the size's given move db, Q_b db (J): received by the part (Accept's drive), as the group books it as a drive on the balls
       double gLoad = 0.0;   // the balls' load on the ring at this attempt's evaluation (Loads); a step alone has no ball, so none (as a hinge's ClearLoads)
       double gH = 1e-6, gVolts = 0.0, gFCoil = 0.0, gDrive = 0.0, gRingLoss = 0.0;
       double gD0 = 0.0, gLip0 = 0.0, gRim0 = 0.0, gALip0 = 0.0, gCz0 = 1.0, gA20 = 0.0;
@@ -257,6 +264,7 @@ namespace BumperGroup
          thx = thy = vz = wx = wy = t = 0.0;
          sStop = false;
          sB = 0.0;
+         gArrB0 = -1.0;
          sEnter = sLeave = 0;
          closed = false;
          closures = 0;
@@ -321,6 +329,9 @@ namespace BumperGroup
       double PivotH() const { return z + tIn; }    // the pivot (its top centre) above the playfield, m
       double SkirtTIn() const { return tIn; }      // the skirt's centre thickness: the pivot above the profile's origin (the flat bottom's centre), m
       double TiltNow() const { return std::hypot(thx, thy); }   // the tilt's size now, rad
+      // on the stop (2.2R d2): the tilt's size at the step's start b0 (pinned in this step from a free start: |w0|, PinOnStop; else sB) and the size's given move db = sB - b0
+      double StopB0() const { return gArrB0 >= 0.0 ? gArrB0 : sB; }
+      double StopDb() const { return gArrB0 >= 0.0 ? sB - gArrB0 : 0.0; }
       // the skirt's pose as the renderer's two angles (rad; world = Rx(ax) Ry(ay) body). The tilt is one rotation R(w), w = (thx, thy) (2.2R b2-1a), its size |w| the tilt exactly;
       // read from R(w)'s entries as Rx(ax) Ry(ay)'s: ay = atan2(M_02, M_00), ax = atan2(M_21, M_11). Not the same rotation: Rx Ry has M_01 = 0 where R(w) has T u v, so the drawn
       // skirt is off the model's by about 0.08 mm at a diagonal full tilt (audit1 #18, INFERRED); exact along either axis
@@ -365,7 +376,8 @@ namespace BumperGroup
          if (trial == nullptr)
             return 0.0;
          const double zm = z + 0.5 * trial[kZ] + (massless ? tIn : 0.0);   // (the pivot)
-         return (std::sqrt(P.x * P.x + P.y * P.y + (P.z - zm) * (P.z - zm)) + 0.5 * dLen) * (sStop ? sB * std::fabs(trial[kThx]) : std::hypot(trial[kThx], trial[kThy])) + std::fabs(trial[kZ]);
+         // (on the stop the tilt's path is at most sB |dphi| + |db|, db the size's given move: 0, or the arrival step's, 2.2R d2)
+         return (std::sqrt(P.x * P.x + P.y * P.y + (P.z - zm) * (P.z - zm)) + 0.5 * dLen) * (sStop ? sB * std::fabs(trial[kThx]) + std::fabs(trial[kThy]) : std::hypot(trial[kThx], trial[kThy])) + std::fabs(trial[kZ]);
       }
       // The skirt's top for a ball centre and radius, the coordinates moved by trial (null = where they are): depth, normal, radius, and how its point moves with each coordinate
       void ProbeSkirt(const V3 &c, const double R, const double *const trial, Hit &h) const
@@ -399,9 +411,9 @@ namespace BumperGroup
          cols(b - V3(nr.nr * cb, nr.nr * sb, nr.nz) * nr.g - piv, vx, vy);
          cols(b - piv, cx, cy);
          const V3 up(0.0, 0.0, 1.0);
-         if (sStop)   // (on the stop: the direction phi and the held size, each the tilts' columns times the tilts' change with it: d(tx, ty)/dphi = (-ty, tx), d/dsize = (tx, ty) / sB)
+         if (sStop)   // (on the stop: the direction phi and the size, each the tilts' columns times the tilts' change with it: d(tx, ty)/dphi = (-ty, tx), d/dsize = the pose's direction (ux, uy), 2.2R d2)
          {
-            const double ex = -q.ty, ey = q.tx, rx = q.tx / sB, ry = q.ty / sB;
+            const double ex = -q.ty, ey = q.tx, rx = q.ux, ry = q.uy;
             const V3 ax(1.0, 0.0, 0.0), ay(0.0, q.cx, q.sx);
             h.nc = 2;
             h.c[0].Set(kThx, ex * h.n.Dot(cx) + ey * h.n.Dot(cy), vx * ex + vy * ey, ax * ex + ay * ey);
@@ -442,10 +454,11 @@ namespace BumperGroup
             q.blockedSide = ringStop;   // the rest stop blocks a smaller drop, the coil stop a larger one
             return q;
          }
-         if (sStop && c != kZ)   // (on the stop: kThx the direction phi, measured as the tilt's turn at the held size sB: invM 1 / (I sB^2), reach r_rim sB; kThy the size, held)
-         {
-            const double b2 = sB * sB;
-            q.rate = c == kThx ? (thx * wy - thy * wx) / b2 : 0.0;
+         if (sStop && c != kZ)   // (on the stop: kThx the direction phi, measured as the tilt's turn at the held size sB: invM 1 / (I sB^2), reach r_rim sB; kThy the size, no
+         {                       //  unknown, its given move db = sB - b0 over the arrival step (2.2R d2), 0 after: the group books the balls' work on it, groupstep.h Eval's given move)
+            const double b2 = sB * sB, b0 = StopB0();
+            q.rate = c == kThx ? (b0 > 0.0 ? (thx * wy - thy * wx) / (b0 * b0) : 0.0) : 0.0;   // (w0 x w0' / |w0|^2; a zero tilt has no direction to turn: 0)
+            q.given = c == kThy ? StopDb() : 0.0;
             q.invM = c == kThx ? invM[kThx] / b2 : invM[kThy];
             q.invMFree = q.invM;
             q.reach = c == kThx ? rRim * sB : rRim;
@@ -518,8 +531,8 @@ namespace BumperGroup
       {
          if (!massless)
             x[off + kZ] = vz * h;
-         if (sStop)
-            x[off + Unk(kThx)] = (thx * wy - thy * wx) / (sB * sB) * h;
+         if (sStop)   // (on the stop: the direction's move at its rate; pinned in this step (2.2R d2): the direction the free solve reached, PinOnStop)
+            x[off + Unk(kThx)] = gArrB0 >= 0.0 ? gArrDphi : (thx * wy - thy * wx) / (sB * sB) * h;
          else
          {
             x[off + Unk(kThx)] = wx * h;
@@ -610,7 +623,7 @@ namespace BumperGroup
       void Loads(const double *q, const V3 &) override
       {
          gLoad = q[kR];
-         gLoadRad = sStop ? q[kThy] : 0.0;
+         gLoadRad = sStop ? q[kThy] : 0.0;   // (Q_b: the size column is the pose's direction, ProbeSkirtRv)
          for (int a = 0; a < 3; a++)   // (diagnostics: the row terms' ctc)
             gCtcQ[a] = q[a];
       }
@@ -780,6 +793,8 @@ namespace BumperGroup
          return m;
       }
       bool ArrivingAtStop() const override { return gArriving; }
+      // bit 2, the massless skirt's rigid stop (2.2R d2): its tilt has no inertia, so reaching beta_f is no impact; the ring's stops (bits 0, 1) are impacts
+      bool StopsMassless(const unsigned mask) const override { return massless && mask != 0u && (mask & ~4u) == 0u; }
       // On its stop and the move just solved would take it past: it stays, the small speed it had goes. Stop rule 1 (bounce), runs/2026-11-22-touch-predict/design.md 3.2d:
       // within d at the start (touch_predict: stopNear > 0) it is on the stop whatever its start rate
       bool PinOnStop(const double *x, const int off) override
@@ -788,16 +803,16 @@ namespace BumperGroup
          const bool freeS = massless && !sStop, pastR = ringStop == 0 && StopExcess(x, off, 3u) > 0.0;
          const double dx = freeS ? x[off + Unk(kThx)] : 0.0, dy = freeS ? x[off + Unk(kThy)] : 0.0, dxR = ringStop == 0 ? x[off + Unk(kR)] : 0.0;
          bool pinS = false;
-         if (freeS)   // (the skirt at its stop at the start, the move past it: on the stop, its size held where it is; no rate of its own to test)
+         // (2.2R d2: a free move that ends past beta_f is on the stop whatever its start size: no inertia, no impact; the same step is solved again on it, the size moving
+         //  from b0 = |w0| to beta_f, given (Coord), the direction the unknown, first guessed where this solve took it. Freed by FreedByStep in this step and past again: it stays)
+         if (freeS && std::hypot(thx + dx, thy + dy) > mlBf)
          {
-            const double b0 = std::hypot(thx, thy);
-            if (b0 > mlBf - GroupStep::Group::kOnStop && std::hypot(thx + dx, thy + dy) > mlBf)   // (the group's one on-stop rule, kOnStop)
-            {
-               sStop = true;
-               sB = b0;
-               sEnter++;
-               pinS = true;
-            }
+            sStop = true;
+            sB = mlBf;
+            gArrB0 = std::hypot(thx, thy);
+            gArrDphi = std::remainder(std::atan2(thy + dy, thx + dx) - std::atan2(thy, thx), 2.0 * GroupStep::kPi);
+            sEnter++;
+            pinS = true;
          }
          const bool pinR = pastR && PinRing(dxR);   // (the ring only when the move takes it past its own stop)
          return pinR || pinS;
@@ -818,11 +833,9 @@ namespace BumperGroup
       bool FreedByStep() override
       {
          bool freedS = false;
-         if (sStop && !gTriedFreeS)   // (2.2R d: the playfield's push P = the balls' moment along w less |grad V| at the held size; P <= 0: off the stop, solved again free. Once a step)
+         if (sStop && !gTriedFreeS)   // (2.2R d2: the playfield's push P on the size, as the solve just found it (MlRows); P < 0: off the stop, solved again free. Once a step)
          {
-            double g[2];
-            MlGrad(thx, thy, g, nullptr);
-            if (gLoadRad - std::hypot(g[0], g[1]) <= 0.0)
+            if (gStopP < 0.0)
             {
                sStop = false;
                gTriedFreeS = true;
@@ -850,7 +863,7 @@ namespace BumperGroup
          const double dzM = massless ? 0.0 : x[off + kZ], dxR = ringStop == 0 ? x[off + Unk(kR)] : 0.0;
          // (massless: no inertia, the step's mean rate, the next step's first guess; the height has no unknown and stays)
          double dtx = x[off + Unk(kThx)], dty = sStop ? 0.0 : x[off + Unk(kThy)];
-         if (sStop)   // (on the stop: the direction's move at the held size)
+         if (sStop)   // (on the stop: the direction's move to w1 = sB e(phi0 + dphi), from w0 whatever its size: the arrival step's too, 2.2R d2)
          {
             const double ph = std::atan2(thy, thx) + dtx;
             dtx = sB * std::cos(ph) - thx;
@@ -863,16 +876,7 @@ namespace BumperGroup
             z += dzM;
          thx += dtx;
          thy += dty;
-         if (massless && !sStop && onStop)   // (the step ended on the skirt's stop by the group's search: within kOnStop below beta_f, held there)
-         {
-            const double b1 = std::hypot(thx, thy);
-            if (b1 > mlBf - GroupStep::Group::kOnStop)   // (the group's one on-stop rule: the stop search ends within kOnStop of it)
-            {
-               sStop = true;
-               sB = b1;
-               sEnter++;
-            }
-         }
+         gArrB0 = -1.0;   // (the arrival's given move is done, |w| = sB now: the queries between steps (Coord, PoseAt, BeginStep) read b0 = sB, never this step's start)
          t += h;
          cb.free = ringStop == 0;
          cb.dx = dxR;
@@ -947,7 +951,9 @@ namespace BumperGroup
          bk.spoonJ += gLoss.spoon;
          bk.springJ += gLoss.spring;
          bk.viscousJ += gLoss.viscous;
-         driveJ = gDrive;
+         // the coil's work; and the balls' work on the skirt's size over its given move (2.2R d2, gSizeW = Q_b db), which the group books as a drive on the balls
+         // (groupstep.h Eval: driveW -= qF qEnd for a coordinate with no unknown): it arrives here and goes into V, the damper and the stop (gLoss), so the size's move is no drive
+         driveJ = gDrive + gSizeW;
          lossJ = gLoss.lip + gLoss.rim + gLoss.spoon + gLoss.spring + gLoss.viscous + stopJ + gRingLoss;
          through = false;
          coilOnS = gCoilOn ? coilOnS + h : 0.0;
@@ -1065,6 +1071,7 @@ namespace BumperGroup
          double z, cx, sx, cy, sy, Cz, A2;   // A2: the tilt's sine squared; Cz its cosine (with mass: the two angles' cosines and sines)
          double tx = 0.0, ty = 0.0;          // the two angles (with mass); massless the rotation w = (tx, ty)
          double off = 0.0;                   // the pivot above the profile's origin in the body: 0 with mass (the flat bottom's centre), tIn massless (its top centre, 2.2R b2-1)
+         double ux = 1.0, uy = 0.0;          // massless on the stop: the tilt's direction e(phi) at this pose, d w / d size (2.2R d2; the size column, ProbeSkirtRv)
          bool rv = false;                    // massless: the tilt is one rotation R(w) (2.2R b2-1a), M its matrix (body to world, column j = R e_j)
          double M[3][3] = {};
          V3 ToBody(const V3 &p) const
@@ -1090,11 +1097,17 @@ namespace BumperGroup
       {
          Pose q;
          double tx = thx + (dq != nullptr ? s * dq[kThx] : 0.0), ty = thy + (dq != nullptr ? s * dq[kThy] : 0.0);
-         if (sStop && dq != nullptr)   // (on the stop: dq[kThx] the direction's move, the size held at sB; dq[kThy] is given 0)
-         {
-            const double ph = std::atan2(thy, thx) + s * dq[kThx];
-            tx = sB * std::cos(ph);
-            ty = sB * std::sin(ph);
+         if (sStop)   // (on the stop: dq[kThx] the direction's move, dq[kThy] the size's given move (Coord: db = sB - b0 over the arrival step, else 0; 2.2R d2);
+         {            //  the size sB - (db - s dq[kThy]): sB exactly at the end, b0 at the start; the direction phi0 + s dq[kThx]; the state now (dq null): w0, its direction)
+            const double ph = std::atan2(thy, thx) + (dq != nullptr ? s * dq[kThx] : 0.0);
+            q.ux = std::cos(ph);
+            q.uy = std::sin(ph);
+            if (dq != nullptr)
+            {
+               const double b = sB - (StopDb() - s * dq[kThy]);
+               tx = b * q.ux;
+               ty = b * q.uy;
+            }
          }
          q.tx = tx;
          q.ty = ty;
@@ -1224,13 +1237,13 @@ namespace BumperGroup
             }
          }
          // the normal's slope from the Hessian's centre rows (hs, written below in the probe's own columns): dn = -(I - n n^T) H_c / |g| (NormalSlope, the shared rule)
-         if (sStop)   // (on the stop: w = sB (cos phi, sin phi); columns phi and the held size: dw = Tm d(phi, size), Tm = [t, w / sB], t = (-wv, wu); second order gw . d2w)
-         {
-            const double tm[2][2] = { { -wv, wu / sB }, { wu, wv / sB } };   // tm[k][a]: d w_k / d col_a
+         if (sStop)   // (on the stop: w = b (cos phi, sin phi), b the pose's size (sB, or over the arrival step between b0 and sB, 2.2R d2); columns phi and the size:
+         {            //  dw = Tm d(phi, size), Tm = [t, u], t = (-wv, wu), u = (cos phi, sin phi) the pose's direction (no division by b: b0 may be 0); second order gw . d2w)
+            const double tm[2][2] = { { -wv, q.ux }, { wu, q.uy } };   // tm[k][a]: d w_k / d col_a
             double gw[2];
             for (int k = 0; k < 2; k++)
                gw[k] = gq[0] * (k == 0 ? dq[0].x : dq[1].x) + gq[1] * (k == 0 ? dq[0].y : dq[1].y) + gq[2] * (k == 0 ? dq[0].z : dq[1].z);   // d depth / dw_k = -gq . Jq_w = gq . dRot(-w, x)_k
-            const double d2w[2][2][2] = { { { -wu, -wv }, { -wv / sB, wu / sB } }, { { -wv / sB, wu / sB }, { 0.0, 0.0 } } };   // d2w / dcol_a dcol_b (k last)
+            const double d2w[2][2][2] = { { { -wu, -wv }, { -q.uy, q.ux } }, { { -q.uy, q.ux }, { 0.0, 0.0 } } };   // d2w / dcol_a dcol_b (k last): -w, u' = (-uy, ux), 0
             double Hc[5][5];
             for (int p = 0; p < 5; p++)
                for (int r = 0; r < 5; r++)
@@ -1283,7 +1296,7 @@ namespace BumperGroup
                   h.tv[a][0][p] = sv.x; h.tv[a][1][p] = sv.y; h.tv[a][2][p] = sv.z;
                   h.tw[a][0][p] = sw.x; h.tw[a][1][p] = sw.y; h.tw[a][2][p] = sw.z;
                }
-            const double ex = -wv, ey = wu, rx = wu / sB, ry = wv / sB;
+            const double ex = -wv, ey = wu, rx = q.ux, ry = q.uy;
             h.nc = 2;
             h.nh = 5;
             h.c[0].Set(kThx, ex * h.n.Dot(cR[0]) + ey * h.n.Dot(cR[1]), vR[0] * ex + vR[1] * ey, om[0] * ex + om[1] * ey);
@@ -1579,17 +1592,27 @@ namespace BumperGroup
       void MlRows(const double *x, const int off, const double h, double *r, GroupStep::Jac J)
       {
          const int u = off + Unk(kThx);   // (the two tilts' unknowns, in a row; on the stop the direction's alone)
-         if (sStop)   // (2.2R d: the size held at sB, V's gradient along w drops out of the direction's row; the damper's moment c_t (w1 - w0) / h on w1's turn
-         {            //  sB t1: c_t sB^2 sin dphi / h; its loss booked as the row's work over dphi. The stop's push lies along the mean direction: no work, not in the row)
-            const double dp = x[u], b2 = sB * sB;
+         if (sStop)   // (2.2R d, d2: on the stop w(s) = b(s) e(phi0 + s dphi), b from b0 = |w0| to sB = beta_f (given; b0 = sB once on it), dphi the unknown; w1 = sB e(phi1).
+         {            //  V has no direction part: the direction's row is the damper's moment c_t (w1 - w0) / h on w1's turn sB t1, (w1 - w0) . sB t1 = sB b0 sin dphi;
+                      //  its slope c_t sB b0 cos dphi (exact). The size's row is the playfield: P = Q_b - (V(sB) - V(b0)) / db - c_t (w1 - w0) . e1 / h, (w1 - w0) . e1 =
+                      //  sB - b0 cos dphi = db + 2 b0 sin^2(dphi / 2) (no cancellation); (V(sB) - V(b0)) / db = r_rim (sB + b0) [F_t / (s1 + s0) + K_F / 2], s = sqrt(b^2 + beta_s^2)
+                      //  (MlRows' dV divided through: no division by db; at db = 0 V's derivative at beta_f). The rows' work: the damper c_t (sB b0 sin dphi dphi + (db + 2 b0
+                      //  sin^2(dphi / 2)) db) / h (each >= 0), the stop P db (its loss, >= 0 while it holds), so the balls' work Q_phi dphi + Q_b db = dV + the losses exactly)
+            const double dp = x[u], b0 = StopB0(), db = StopDb(), sh = std::sin(0.5 * dp), rad = db + 2.0 * b0 * sh * sh;
+            const double s0 = std::sqrt(b0 * b0 + kBetaS * kBetaS), s1 = std::sqrt(sB * sB + kBetaS * kBetaS);
+            const double dVdb = rRim * (sB + b0) * (mlFt / (s1 + s0) + 0.5 * mlKF);
             r[kZ] = r[kThy] = 0.0;
-            r[kThx] = mlCt * b2 * std::sin(dp);
+            r[kThx] = mlCt * (sB * b0) * std::sin(dp);
+            gStopP = gLoadRad - dVdb - mlCt * rad / h;
+            gSizeW = gLoadRad * db;
             gLoss = StepLosses();
-            gLoss.viscous = mlCt * b2 * std::sin(dp) * dp / h;
+            gLoss.viscous = (mlCt * (sB * b0) * std::sin(dp) * dp + mlCt * rad * db) / h;
+            gLoss.rim = gStopP * db;   // (the stop's loss: the rim on the playfield)
             if (J)
-               J[u][u] += mlCt * b2 * std::cos(dp);
+               J[u][u] += mlCt * (sB * b0) * std::cos(dp);
             return;
          }
+         gStopP = gSizeW = 0.0;
          const double dq[3] = { 0.0, x[u], x[u + 1] };
          const double w0[2] = { thx, thy }, dw[2] = { dq[kThx], dq[kThy] }, wm[2] = { thx + 0.5 * dw[0], thy + 0.5 * dw[1] }, w1[2] = { thx + dw[0], thy + dw[1] };
          double gm[2], Hm[2][2], g1[2];

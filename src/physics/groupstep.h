@@ -1207,6 +1207,10 @@ namespace GroupStep
       virtual bool SpringGapEnd(int /*why*/, const double * /*dq*/, const double * /*rate*/, double & /*gap*/, double & /*closing*/) const { return false; }
       double stopNear = 0.0;   // touch_predict: > 0 only while the group accepts a step that ended within d of a predicted stop (Accept(h, true)): that d (its coordinate's units), the 'at the stop' nearness of this event (design 2.4); 0: the part's own
       virtual bool ArrivingAtStop() const { return true; }               // the move last tested by StopExcess is closing on what it came near
+      // every stop in mask (bit k = the part's stop k) is reached by a coordinate with no inertia (a property of the stop: JetBumperDesign 2.2R d2, the massless skirt's
+      // rigid stop): reaching it is no impact (no speed changes, only which equation holds), so a step whose move crosses it is solved again on it over the same step
+      // (Step's pin check: on it at any crossing, PinOnStop), never ended on it by the stop search. Default false: today's rule (on it within kOnStop or a predicted d)
+      virtual bool StopsMassless(unsigned /*mask*/) const { return false; }
       virtual bool PinOnStop(const double *, int) { return false; }      // on its hard stop already and the move x just solved would take it on past: it stays there. False: nothing changed
       virtual bool FreedByStep() { return false; }                       // a body with no unknown: the forces of the step just solved take it off, so it has one and the step is solved again
       // the balls' reaction on it in this evaluation, before its Eval: per coordinate (one with no unknown too), and the force on the whole part (a pivot's friction goes with its load). Only a part carrying a surface hears it
@@ -7109,7 +7113,7 @@ namespace GroupStep
                         if (sp.p == p && (sp.s.id & crossS[p]) != 0u && sp.s.gap <= sp.d)
                            nearD = std::max(nearD, sp.d);
                      }
-                     onIt = onIt || nearD > 0.0;
+                     onIt = onIt || nearD > 0.0 || part[p]->StopsMassless(crossS[p]);   // (a stop reached with no inertia: on it at any crossing, Part::StopsMassless)
                      if (part[p]->StopExcess(x, partOff[p], crossS[p]) > 0.0 && onIt)   // (the solved move tested last: ArrivingAtStop and PinOnStop may use what it found)
                      {
                         part[p]->stopNear = nearD;
