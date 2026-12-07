@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="750" height="440" viewBox="0 0 750 440" role="img">
+<title>Jet bumper switch: stem tip in the spoon's cone, at rest and at 1 deg tilt (6 px per mm; draft 2026-12-06)</title>
+<style>.th{font:500 14px sans-serif;fill:#2C2C2A}.ts{font:12px sans-serif;fill:#5F5E5A}.leader{stroke:#888780;stroke-width:0.5;stroke-dasharray:3 3;fill:none}.gray{fill:#F1EFE8;stroke:#5F5E5A;stroke-width:0.5}</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<text class="th" x="190" y="50" text-anchor="middle">At rest</text>
+<text class="th" x="560" y="50" text-anchor="middle">Tilted 1 deg: switch just closes</text>
+<!-- LEFT: at rest -->
+<path d="M135.7 279.8 L135.7 122 L143 116 L150 122 L157 116 L164.3 122 L164.3 279.8 A14.3 14.3 0 0 1 135.7 279.8 Z" fill="#D3D1C7" stroke="#5F5E5A" stroke-width="0.5"/>
+<polyline fill="none" stroke="#5F5E5A" stroke-width="3" points="104,262 112,262 150,300 188,262 320,262"/>
+<polyline fill="none" stroke="#D85A30" stroke-width="1.5" points="200,267 320,267"/>
+<polyline fill="none" stroke="#D85A30" stroke-width="1.5" points="200,286 320,286"/>
+<circle cx="214" cy="271" r="3" fill="#D85A30"/>
+<circle cx="214" cy="282" r="3" fill="#D85A30"/>
+<rect class="gray" x="320" y="236" width="40" height="64" rx="2"/>
+<line class="leader" x1="134" y1="200" x2="112" y2="200"/>
+<text class="ts" x="10" y="190">Stem 3/16 in</text>
+<text class="ts" x="10" y="206">rounded tip</text>
+<text class="ts" x="10" y="222">r 2.38 mm (est.)</text>
+<line class="leader" x1="136" y1="288" x2="80" y2="318"/>
+<text class="ts" x="10" y="334">Cone 1/2 in across, 45 deg</text>
+<text class="ts" x="196" y="250">Spoon blade (flexes)</text>
+<text class="ts" x="340" y="226" text-anchor="middle">Stack</text>
+<line class="leader" x1="270" y1="287" x2="270" y2="334"/>
+<text class="ts" x="230" y="350">Switch blades</text>
+<line class="leader" x1="218" y1="277" x2="200" y2="370"/>
+<text class="ts" x="130" y="386">Contact gap 1/32 in (default)</text>
+<!-- RIGHT: tilted 1 deg; tip 0.78 mm right, spoon 0.79 mm down, to scale -->
+<g transform="rotate(-1 524.7 279.8)"><path d="M510.4 279.8 L510.4 122 L517.7 116 L524.7 122 L531.7 116 L539 122 L539 279.8 A14.3 14.3 0 0 1 510.4 279.8 Z" fill="#D3D1C7" stroke="#5F5E5A" stroke-width="0.5"/></g>
+<polyline fill="none" stroke="#5F5E5A" stroke-width="3" points="474,266.8 482,266.8 520,304.8 558,266.8 610,266.8 690,262"/>
+<polyline fill="none" stroke="#D85A30" stroke-width="1.5" points="570,271.8 610,271.8 690,267"/>
+<polyline fill="none" stroke="#D85A30" stroke-width="1.5" points="570,286 690,286"/>
+<circle cx="584" cy="275.8" r="3" fill="#D85A30"/>
+<circle cx="584" cy="282" r="3" fill="#D85A30"/>
+<rect class="gray" x="690" y="236" width="40" height="64" rx="2"/>
+<line x1="505" y1="316" x2="535" y2="316" stroke="#D85A30" stroke-width="2" marker-end="url(#arrow)"/>
+<text class="ts" x="515" y="336" text-anchor="middle">Tip slides 0.78 mm</text>
+<text class="ts" x="515" y="352" text-anchor="middle">up the 45 deg wall</text>
+<line x1="600" y1="234" x2="600" y2="260" stroke="#D85A30" stroke-width="2" marker-end="url(#arrow)"/>
+<text class="ts" x="560" y="224">Cone pushed down 0.79 mm</text>
+<line class="leader" x1="589" y1="284" x2="650" y2="360"/>
+<text class="ts" x="600" y="376">Contacts touch: closed</text>
+<text class="ts" x="375" y="416" text-anchor="middle">To scale, 6 px per mm; stem cut (44.9 mm from tip to pivot). A ball pushing the skirt's left edge down moves the tip right.</text>
+</svg>

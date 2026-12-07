@@ -45,6 +45,229 @@ Bodies and surfaces (all owned by the engine, none from stock):
 -------------------------------------------------------
 2.1 Ball on the skirt. The ball touches the sloped top or the rim. Law: the existing Hertz + Hunt-Crossley + Mindlin friction contact (plastic on steel, material values
     [guess]). The surface velocity at the contact comes from the skirt's motion (v + omega x r), the reaction goes to the skirt as force and torque.
+2.2R Skirt, rev 4 (DRAFT 2026-12-04, bumper lead, from the user's chat 12-04; for review section by section; replaces 2.2, 2.2a, 2.3 and 2.4 once agreed). Nothing built.
+  Figures (user 12-06: include them; the force and spring pictures and the graph 'seem logical'; the cross-section is closer but not yet 100 % right):
+    figures/jetbumper_cross_section.svg  the parts: pivot up-stop at the top centre, spring under the centre (end coil on the skirt), stem, spoon blade with its
+                                         45 deg cone, switch blades below the spoon. The spring's lower seat is ASSUMED (not in PartData).
+    figures/jetbumper_forces.svg         the forces on the skirt for the model: ball (push + friction, lever ~31 mm), spring end coil (ring ~4.75 mm), pivot
+                                         (force, no tilting moment), rim on the playfield (full tilt only), stem tip (none).
+    figures/jetbumper_spring_liftoff.svg the spring's end coil: flat (equal preload), small tilt (uneven), past lift-off (high side free), and its moment vs tilt.
+    figures/jetbumper_switch.svg         the switch: stem tip in the 45 deg cone, at rest and at 1 deg (tip 0.78 mm sideways, spoon 0.79 mm down, contacts close).
+                                         User 12-06: "not exactly correct, but I think the equations are close enough" (blade placement assumed).
+  [12-06, user] Breakdown agreed: full tilt 5.8 deg at the default 1/8 in gap (the playfield is the only stop); the switch closes at 1.0 deg at the default
+    1/32 in gap (e., D = L (sin beta + cos beta - 1)).
+  [12-06, user] Sensitive default: a ball placed against the skirt on a 3 deg playfield tilts it to FULL tilt. The 12-04 forces in f (0.045 N start, 0.075 N full)
+    are in question. Jive Time (PartData) is the stiff reference only.
+  [12-06, user] "the spoon will add resistance too": reopens e (12-04: spoon = switch only, no force). Figures: jetbumper_skirt_force_curves.svg (placed-ball push
+    vs default and Jive Time shapes), jetbumper_spring_spoon_vs_push.svg (plain end-coil spring, 1.25 mm wire est., plus spoon and switch blades ASSUMED 10 N/m each).
+  [12-06, user] "there's no preload accounted for": the point pivot cancels any preload. Preload resists tilt only off the axis: the skirt rocking over the edge of
+    a finite up-stop (lever = stop radius) and the preloaded spoon (tip on one cone wall, lever 44.9 mm). Figure jetbumper_spoon_preload.svg: preload 0.028 N gives a
+    0.04 N step at 0 deg, then the blade's rise (stiffness ASSUMED). Open: how to round the step without the rejected stiff contacts.
+  [12-06, user] The spoon rests on the upper switch blade; bumper blades 1/4 in x 0.2 - 0.25 mm x 1.15 in: 56 - 110 N/m at the tip (PartData). The default
+    switch gap STAYS 1/32 in (user 12-06, correcting a 1/64 in default agreed minutes earlier; 1/64 is a realistic sensitive setting). Sizing for behaviour
+    now, sensitivity tuned later (user).
+  [12-06, user: "seems reasonable and consistent with what I saw on Jive Time"] Resistance SHAPE (force down at the edge vs tilt), from the parts:
+    1 a step at 0 deg (spoon preload on one cone wall; main-spring preload over the up-stop's edge if the stop has width), rounding still open;
+    2 a gentle rise (main spring end coil, 0.8 - 0.9 mm wire ~0.01 N/deg; upper switch blade under the spoon, 56 - 110 N/m);
+    3 NO kink at switch closing (user 12-06: nothing that can confuse the solver, not a feel matter; "if we need to, we can keep the 2nd blade out").
+      AGREED 12-06 (user): second blade out, one linear blade all the way (speed to bottom the skirt about 0.10 - 0.15 m/s instead of 0.12 - 0.2);
+    4 the playfield at full tilt.
+    AGREED 12-06 (user: "Keep the quick rise"): the curve starts at zero force at zero tilt, rises quickly to the threshold over about 0.1 deg (the seat: the
+    give of the parts carrying the preload), then follows the straight slope of the main spring (0.8 - 0.9 mm wire) plus one switch blade (0.2 - 0.25 mm,
+    56 - 110 N/m). Smooth everywhere: no jump, no corner. Threshold size open (no data; 0.02 N assumed in figures/jetbumper_resistance_rounded_step.svg).
+    [12-06, user] Two settings: the threshold, default 0.02 N (feel value, no data), and the stiffness of the rest of the curve. Lead proposes keeping the
+    12-04 keys: skirt_threshold_n 0.02 and skirt_full_tilt_n 0.38 (from the parts: spring 0.85 mm + one 0.2 mm blade); the seat's 0.1 deg is fixed, not a
+    setting. AGREED 12-06 (user: "Yes, use them"). Section c to be rewritten on this curve and reviewed.
+    The blades bend all the way to full tilt: about 0.75 - 1.6 mJ of the ball's energy, so a ball over about 0.12 - 0.2 m/s bottoms the skirt; a slow or placed
+    ball closes the switch (sensitive setting) and stops a little past it. This replaces "a placed ball reaches full tilt" (12-06 earlier).
+  [12-06, user] The lumped threshold (M0 at zero tilt, c) is dropped: the spring's end-coil ring with its preload gives the moment (rises from zero tilt, levels off
+  where the light side lifts). Sections b, c and i2 to be rewritten on that basis and reviewed again.
+  a. [AGREED 12-04] What it is. The skirt is a MASSLESS rigid plate that rocks about a fixed point, its top centre (the clearance setting plus the skirt's 2.27 mm centre thickness above the playfield [skirt.obj]). No
+     height coordinate, no sideways motion. Its only job is spring resistance against the ball: with no mass it cannot chatter or vibrate against the ball (user 12-04).
+     Its tilt follows the balance of the ball's push and its own resistance at every instant. Physical basis [derived]: tilt inertia ~1.9 g at the rim against an 80 g ball.
+  b. [AGREED 12-06 (user); replaces the nested balance (12-04) and the flat/free events (papers 7-15): both put switch points inside the solve, the source of every
+     fault since] ONE force balance, no modes. The tilt w = (u, v) (rotation about a horizontal axis along w, beta = |w|) is two massless unknowns of the group's one
+     Newton solve whenever a ball is in the bumper's group (none: w = 0). Equation, at the step's end (the engine's massless rule, groupstep.h MasslessPush/EndNormal;
+     energy by MasslessEnergy): the moment about the pivot of every ball-skirt contact force (normal, damping, friction, rolling: the shared contact path, as the ring's
+     contacts), plus the rim on the playfield (d), balances the seat-and-spring moment grad V(w) (c). The pivot takes every force and the moment about the vertical.
+     Flat and tilted are the same equation: below the threshold the seat holds the skirt (stiff), above it the spring does (soft). Cartesian (u, v): grad V is linear
+     near w = 0, so there is no |w| kink and no direction to choose (paper 7's reason for polar coordinates is gone).
+  b2-1. [AGREED 12-07 (user "Agree")] Unknowns: the skirt's two tilts about the top-centre pivot, mass zero, on the head's part-coordinate path (the skirt with
+     mass, bumpergroup.h, minus its height z). Not the stand-up's massless rows. b2 below (time-rule options) is SUPERSEDED, kept until b2 is rewritten step by step.
+  b2-2. [AGREED 12-07 (user: "that look right"); figures/jetbumper_force_path.svg] Force path: the resistance (c: main spring + spoon and blade) acts as a moment
+     r F(beta) on the two tilt rows; the skirt (massless) tilts until the contact squash force N times its lever about the pivot equals it; N comes from the shared
+     contact law's squash (microns) and the ball gets the same N back. The pivot takes the forces, no moment.
+  b2-3. [AGREED 12-07 (user)] The skirt's push is a force on the ball like gravity, but varying; mass has nothing to do with it. It is treated as every force on
+     the ball: averaged over the step's move, so its work is exact.
+  b2-4. [AGREED 12-07 (user, "in principle")] At any ball position the solve tries, the tilt is found from the balance there, with the contact's damping and
+     friction (they depend on the ball's speed over the step). Papers 17-20 ran frictionless and paper 19's damping-off run did not change the halvings, so neither
+     caused the trouble (the stand-up's energy correction and the stiff rim did). WATCH (user 12-07, corrected: "I really meant squash"): the contact's squash in
+     every later check (it is ~10,000 x stiffer than the skirt: about 1e5 N/m vs 31.5 N/m at the edge).
+     No step end at release (user 12-07: "why does a step need to end exactly there?"): with the tilt always what the ball's position gives, a ball leaving
+     mid-step is like leaving any spring; the averaged force hands back the stored energy.
+  b2-5. [AGREED 12-07 (user)] The averaged force: the force at the step's midpoint (tilt found there), closed along the move so its work equals exactly the change of
+     the stored energy (V of c + the contact's squash) between the start and end (tilts found there): the band's method (cordfixed.h 452-466). Damping and friction
+     averaged by the shared contact law and booked as its losses. WATCH: paper 19 saw damping make a weak closure term (0.015 N at a 1e-11 m move).
+  b2-6. [AGREED 12-07 (user)] The stop inside the balance: where the balance at a ball position would tilt past beta_f (5.8 deg), the tilt is held at beta_f
+     (its direction still from the balance) and the playfield takes the rest; the ball then feels only the contact's squash, as on a fixed surface (d).
+  b2-4a. [AGREED 12-07 (user), replaces b2-4's inner solve and paper 22's spec] The tilt is a FORMULA, no solve: the total moment about the pivot of every ball's
+     force on the skirt (each its contact force from the squash, averaged over the step; one ball or several, the terms add), read backwards on the resistance
+     curve (c, with the damper b2-9) for the size, its direction the moment's direction; past beta_f held at beta_f (d).
+  b2-4b. [AGREED 12-07 (user)] That formula IS the equation of b2-1's two tilt unknowns in the one outer solve: resistance + damper = the sum of the balls'
+     moments, solved with the balls' own rows. NO inner solve (b2-4's inner balance and papers 21-22's inner solves are dropped; they were the lead's addition
+     and the source of their failures).
+  b2-4c. [AGREED 12-07 (user: "your proposal makes sense")] Each contact's averaged force spreads its small work-closing nudge over the coordinates that moved, by
+     one over their mass (groupstep.h 13508); the tilt has none, so its share uses the real skirt's inertia, about 1.8e-6 kg m^2, as that weight only (no
+     inertia in the motion). Checked in paper 23.
+  b2-4d. [12-07, user "Rerun them"; paper 26 CONFIRMED] The solver measures each tilt row like a coordinate with mass (groupstep.h 8342, CoordRes2: Res x invM x
+     reach) with invM = 1 / 1.8e-6 kg m^2 and reach 31.5 mm, FIXED for the step, in the line search and the convergence test (not the massless rows' own
+     re-taken Jacobian diagonal, which swings 3x as a contact opens or closes mid-step). Papers 24a-26: guard on V's difference (cordfixed.h 3088-3089), no ball
+     touching -> free before a stop solve, stop push along the mean direction: all cases 0 halvings, energy <= 2.1e-8 J per step; worst 62 Newton rounds in one
+     cycle at a ball's impact on the stopped skirt (WATCH on the bench: cost).
+  b2-7. [AGREED 12-07 (user)] The switch reads the tilt found at the step's end: closed while it is >= 1.02 deg at the default gap (e).
+  b2-8. [12-07, user: "we use the exact slope, not numerical stand ins"] The solver's slope of the averaged force is the EXACT one, derived: the tilt's response to
+     the ball from the balance itself (implicit), the turning term, the closure's own slope. Finite differences only on paper, to check it; never in the code.
+  b2-9. [12-07, user: "Add damping now"; replaces g's "no damper of its own"] Tilt damping: a moment -c_t dw/dt on the tilt (the same in every direction), the real
+     skirt's losses (spring, spoon and blade, plastic). Over a step the rate is (w1 - w0) / h, so the balance at the step's end is grad V(w1) + c_t (w1 - w0) / h =
+     the balls' contact moments; its loss c_t |w1 - w0|^2 / h is booked as the skirt's loss. The tilt now keeps a little history (w0): a fast ball leaves before
+     the skirt is back, and the damper takes what is left. Size [TUNED, not measured]: ball on the skirt about 31.5 N/m at the edge (paper 21 d), rolling ball
+     0.113 kg: 16.7 rad/s; half of critical, c_t = 1.9e-3 N m s/rad (1.9 N s/m at the rim): a placed ball settles within a few swings. Time constant c_t / (r K_F)
+     about 17 ms, far longer than a step. Paper 21 also left out the ball's playfield contact (rolling loss, friction): the next paper includes it as the engine has it.
+  b2. [SUPERSEDED 12-07 by b2-1; DRAFT 12-06] How the tilt enters the solve, from the physics. Replaces b's "the engine's massless rule ... MasslessEnergy": the head's massless
+     rows, end push and energy correction came from the stand-up work (commit 0297e048e, 11-19) and are not used (user 12-06). b's physics stays: one force balance
+     of every ball-skirt contact force (normal, damping, friction, rolling) against grad V, no modes, two balls share the one tilt.
+     Code read for this (lead, 12-06): groupstep.h 1069-1074 (one inertia law for every body: a part's forces over the move), cordfixed.h 452-466 and 3080-3089
+     (the band's solved-out massless state: Gonzalez closure of the exact difference of V).
+     1. The time rule, three candidates (lead's derivation; no paper yet):
+        A. END rule: the balance holds at the step's end, grad V(w1) = the end contact moments; the ball gets the same end force. Energy: the skirt stores
+           V(w1) - V(w0) but receives grad V(w1) . dw, so each step LOSES 1/2 dw.H.dw >= 0 (H = V's curvature); never creates energy. A ball leaving: w1 = 0 at once
+           and the last V is lost. Size: at most V at full tilt per push and again per release (about 0.6 mJ at the defaults; 0.5 % of a 2 m/s ball's energy,
+           up to about 8 % of a 0.15 m/s ball's), first order in the step: a numerical loss, not physics. Stable: no correction, nothing divided by a move.
+        B. MEAN rule (the group's inertia law with mass 0; V's discrete gradient): energy exact, but a massless coordinate under the mean rule has an undamped
+           flip: with no contact force at the step's end, grad-bar V(w0, w1) = 0 gives w1 = -w0 (the skirt flips to the opposite tilt at release). Wrong physics.
+        C. SOLVED OUT, as the band (Phi(x) = min over w of V + the contacts' elastic energies; Gonzalez closure of the exact Phi): energy exact and no pole, but
+           only the elastic forces can be in Phi: friction and damping would not tilt the skirt. Wrong physics (b keeps them; a pivot holds no moment).
+        Recommended: A. The only one that is both stable and keeps every contact force in the balance; its loss is numerical, bounded, never a gain.
+     2. With A, no energy correction of any kind (the stand-up's MasslessEnergy and its pole, papers 18-20, do not exist here). The books: the step's loss
+        1/2 dw.H.dw is booked as the skirt's numerical loss, so the energy check closes.
+     3. The stop (d) under A: free solve; past beta_f, the same with |w| = beta_f and the direction as the unknown; P >= 0 checked before a stop solve (no ball
+        or P <= 0: free). A's end rule gives the playfield's push no work by construction (it acts at the end, where |w| no longer changes).
+     4. Code: the skirt's tilt rows written for the skirt (the part's own rows, from the shared contact law's end force at each ball contact: contactlaw.h,
+        not the stand-up's EndNormal/MasslessPush); to be read and laid out with the user before any brief.
+     To check on paper before any brief, each with its expected result stated: A's loss per push and release (expect 1/2 dw.H.dw summed, under 0.6 mJ);
+     no halvings in papers 17-20's cases (expect 0: no correction, smooth V, the stop decided before its solve); a resting ball (expect 0.49 deg).
+  c. [AGREED 12-06 (user "Agree section c"); rewritten from the 12-06 breakdown; replaces the 12-04 text (M0 jump at zero tilt) and the 12-06 piecewise seat]
+     Resistance. SETTINGS (ini, per bumper, f): the threshold force F_t (skirt_threshold_n) and the force at full tilt F_full (skirt_full_tilt_n).
+       DEFAULTS: F_t = 0.02 N, F_full = 0.38 N (both down at the rim). Everything else in c is fixed or follows from these two.
+     One smooth curve, the same in every direction, stated as the force F down at the rim (r_rim, as f) against the tilt beta = |w|:
+       F(beta) = F_t beta / sqrt(beta^2 + beta_s^2) + K_F beta,   K_F = (F_full - F_t beta_f / sqrt(beta_f^2 + beta_s^2)) / beta_f
+     beta_f the full tilt (d; 5.77 deg at 1/8 in). Stored energy and its gradient (the moment), smooth at w = 0 (no division by beta):
+       V(w) = r_rim [ F_t (sqrt(beta^2 + beta_s^2) - beta_s) + 1/2 K_F beta^2 ],   grad V = r_rim [ F_t / s + K_F ] w,   s = sqrt(beta^2 + beta_s^2)
+       Hessian = r_rim [ (F_t / s + K_F) I - F_t w w^T / s^3 ]: eigenvalues r_rim (F_t beta_s^2 / s^3 + K_F) and r_rim (F_t / s + K_F), both > 0: convex, no corner.
+     Where each part comes from (user 12-06; the parts are folded into the two settings, none is modelled on its own):
+       - Quick rise to the threshold F_t: the preloads carried off the axis. The spoon's preload acts on one cone wall as soon as the skirt tilts (lever 44.9 mm);
+         the main spring's preload acts over the up-stop's edge if the stop has width. A preload through the axis resists nothing (the up-stop takes it).
+       - Its width beta_s = 0.1 deg [ASSUMED, FIXED in code, not a setting]: the give of the parts carrying the preload (the seat). Steepest point at beta = 0:
+         (F_t / beta_s + K_F) / r_rim = 477 N/m at the rim, far below the ball contact's stiffness. Gradient and Hessian vs finite differences of V:
+         1.3e-9 worst relative error (lead check 12-06, scratch script, 4 points incl. w = 0).
+       - Slope K_F: the main spring's end coil tilting (0.8 - 0.9 mm wire [user estimate], 1.5 - 2.5 kN/m: about 0.01 N/deg at the rim) plus ONE switch blade
+         under the spoon (PartData: 1/4 in x 0.2 - 0.25 mm x 1.15 in, 56 - 110 N/m; moves as far as the stem tip pushes the spoon [user: "the assumption is fine"];
+         about 0.06 - 0.12 N/deg at the rim). The second blade (after the contacts touch) is left out: no kink for the solver (user 12-06).
+     Where the defaults come from (AGREED 12-06, user "Yes, use them"): F_t 0.02 N [feel value, no data]; F_full 0.38 N [from the parts: 0.85 mm wire + one
+       0.2 mm blade].
+     What the defaults give [derived 12-06]: K_F 0.062 N/deg; 0.083 N at the rim when the switch closes (1.02 deg, 1/32 in gap); a ball placed on 3 deg stalls at
+       about 0.35 deg, but a run-up of about 0.2 mm closes the switch (Jive Time needed 6 - 13 mm: PartData); a ball over about 0.10 - 0.15 m/s bottoms the skirt.
+     Figures: jetbumper_skirt_force_curves.svg, jetbumper_spring_spoon_vs_push.svg, jetbumper_spoon_preload.svg, jetbumper_resistance_rounded_step.svg (the agreed shape).
+  d. [AGREED 12-06 (user "Agree section d"); replaces the 12-04 stiff contact] Playfield: a RIGID stop. The rim's flat bottom meets the playfield at the full tilt
+     beta_f set by the skirt's height above the playfield (a setting, 1/8 - 3/16 in [user]; 5.77 deg at 1/8 in [derived], user 12-06: 5.8 deg at the default).
+     Why (user 12-06): "the stiff contact adds nothing to the macro level behavior". Paper 17 (sum17.md): the rim's Hertz contact (11 - 45 um deep) is where plain
+     Newton stalled, the stiffness jumping from about 500 N/m to 1e5 - 1e6 N/m within microns, and it would force steps of about 0.35 ms while a ball drives the
+     skirt into the playfield. Gives up: only the rim's micron-scale squash; the edge's own flex is not modelled either.
+     - Free: |w| < beta_f, w = (u, v) two massless unknowns (b).
+     - On the stop: |w| = beta_f held; one massless unknown left, the direction phi (w = beta_f (cos phi, sin phi)); its row is the balls' moments across w
+       (grad V of c is along w, so it drops out); the playfield takes the rest: P = (the balls' moment along w) - |grad V| at beta_f, P >= 0.
+     - The switch is decided after each solve, as the engine does for parts' stops: a free solve that ends past beta_f is solved again on the stop; a solve on
+       the stop whose P comes out negative is solved again free. No impact law, no rest rule, no bounce of its own (massless): a ball meets the skirt as a
+       fixed surface through the shared contact path, and its own contact gives any bounce. V is unchanged while on the stop: the stop stores and returns nothing.
+     - To check on paper before the brief: that the free/on decision cannot flip back and forth inside one step (one ball, two balls), and the energy books.
+  e. [AGREED 12-04; force wording updated 12-06 to match c] Switch. The spoon and switch blade push back on the skirt (user 12-06: "the spoon will add resistance too"),
+     but that force is folded into c's curve (the threshold and the slope); the switch itself is only a test on the tilt, no force term of its own. The stem tip
+     (44.89 mm below the pivot, rides the 45 deg cone) moves the spoon by
+     D = L (sin beta + cos beta - 1); the switch is closed while D >= the switch gap (a setting, default 1/32 in = 0.79 mm [user; user 12-06: 1/32 stays the
+     default, 1/64 in is a realistic sensitive setting]; beta_c = 1.02 deg at the default [derived]) and open while D < the gap (user 12-04; no hysteresis: the
+     massless skirt has no swing to cross the gap twice). The gap does not change c's curve (the second blade is left out, c).
+  f. [AGREED 12-04 keys; values AGREED 12-06 (user "Yes, use them"), replacing 0.045 / 0.075 N] Default values. Two ini keys per bumper ([Bumpers] default,
+     [Bumper:<name>]), both as the force down at the rim (31.5 mm):
+     skirt_threshold_n 0.02 (end of c's quick rise; feel value, no data) and skirt_full_tilt_n 0.38 (the rim reaches the playfield; from the parts: 0.85 mm spring
+     wire + one 0.2 mm switch blade, c). K_F follows from the two and the full-tilt angle (0.062 N/deg at 1/8 in). The 0.1 deg width of the quick rise is fixed in
+     code, not a key. Sensitivity is tuned later (user 12-06: size for the behaviour now): softer = lower skirt_full_tilt_n or a 1/64 in switch gap (e).
+     What the defaults give [derived 12-06, c]: 0.083 N at the rim when the switch closes; a ball placed on 3 deg stalls at about 0.35 deg, a run-up of about
+     0.2 mm closes the switch; a ball over about 0.10 - 0.15 m/s bottoms the skirt. Reference only: Jive Time (PartData 3) needed a 1/4 - 1/2 in roll on 3 deg
+     (0.26 - 0.52 mJ), a much stiffer skirt. The 12-04 "a placed ball fires on 3 deg" check used the old 0.045 N threshold and no switch blade; superseded.
+  g. [AGREED 12-04] Energy. V is stored and returned (conservative); no mass, no kinetic energy, no damper of its own: losses are the ball contact's (damping, slip). Energy enters only
+     through the ball. A nudge cannot close it (no mass): Requirements D4 holds by construction.
+  h. [AGREED 12-04] What it gives up / breaks (rule 7), to check on paper:
+     - No skirt wobble after the ball leaves: it returns flat at once (animation only).
+     - Two balls on opposite sides cannot press it down or close the switch together (real: possible but very stiff and unlikely, user 12-04); the second ball meets a
+       skirt that only tilts back, i.e. stiff, as the user felt.
+     - [12-06, follows c] No dead zone: any touch tilts the skirt a little (about 0.1 deg by the threshold, 55 um at the rim, far below the switch's 1.02 deg).
+       No events, no hover flicker: every force sits on one smooth curve. Requirement D12's 'flat/free switches are events between steps' to be rewritten if agreed.
+     - Requirements to rewrite with the user if agreed: D9 (centre spring may be pushed down), D10 (two balls drop the centre), D12 (impact law and rest rule for the
+       up-stop and the rim), D14 (wording).
+  i3. [AGREED 12-07 (user "Agree i3"); replaces i2 below] Code plan on the agreed design (b2-*), each piece measured against the one before.
+     Start: a new worktree from the branch head (head moved 12-07, d440467d4: every line number re-read). Carried by hand from cost1_worktree_clean.patch: the ini
+     keys (skirt_massless; skirt_threshold_n 0.02, skirt_full_tilt_n 0.38, f), the render about the top-centre pivot (bumper.cpp), the pivot in the contact part's
+     profile (contactbumperpart.h), the tilt-to-angles helper. Not carried: the rim-on-playfield values (d is a rigid stop now). No stand-up or head massless-only
+     code (Massless/MasslessPush/EndNormal/MasslessEnergy/mlCol/MasslessGuess and the 8342 massless branch).
+     1. The skirt in bumpergroup.h behind skirt_massless 1 (0 = today's skirt with mass): two tilt coordinates about the top-centre pivot (z dropped), declared
+        with invM 1/1.8e-6 and reach 31.5 mm (measure and closure weight only, b2-4c/d); its own rows h [grad-bar V(w0, w1) + c_t (w1 - w0)/h] (V of c, the
+        cancellation-free difference and the band's rounding guard, cordfixed.h 3088-3089; c_t 1.9e-3, b2-9), no inertia row; the balls' contacts through the
+        shared path (the group adds their reaction as for a coordinate with mass); the exact own-row Jacobian (paper 24b terms 1-2). The rigid stop through the
+        engine's stop interface (StopExcess, CrossingStops, PinOnStop, FreedByStep): on the stop the direction is the unknown, the push along the mean direction,
+        no ball touching -> free before a stop solve, leave on P <= 0; stop-search tries start from the last try (paper 28). Switch from |w| at the step's end (e).
+        Gate: VPX_GROUP_JAC_MODE=1 on the skirt's own rows, rel 1e-6. Bench d_lean, d_ring, Gorgar drive_FG at 1 and 0: failed 0, halvings 0, energy steps 0,
+        rounds, steps/ms, mean and worst cycle; then one load of Gorgar (failed steps, depth warnings, stuck balls, cost).
+     2. Shared path: the contact Jacobian for a part's turning columns (head: kn gm gm^T only, no turning term) gets the turning term and the friction-stretch
+        turning (papers 24b term 5, 25b), for every part with such columns. Gate: VPX_GROUP_JAC_MODE=1 on every part's rows, rel 1e-6; piece 1's bench again,
+        and the other parts' benches unchanged in outcome.
+     3. On the bench only: the tilt's first guess (keep each contact's squash) and the stop-search tolerance (tries at 1e-12 BF cost 2 rounds), if the worst
+        cycle (35 rounds on paper at a stop entry) shows in the cost.
+  i2. [AGREED 12-06 (user "Agree i2"), SUPERSEDED by i3 once agreed] Code plan, each piece measured against the one before.
+     [12-06, user "Yes, start fresh"] Start from the unified-physics branch head in a new worktree, not wt-bench-3: the nested balance, the dependent coordinate
+     and the temporary diagnostics are never brought over. Carried over by hand from runs/2026-12-04-lead-bumper/cost1/cost1_worktree_clean.patch (about 100
+     lines): the ini keys (skirt_massless, skirt_threshold_n, skirt_full_tilt_n, new defaults f), the render about the top-centre pivot (bumper.cpp), the pivot in
+     the contact part's profile (contactbumperpart.h), the rim-on-playfield material values, the tilt-to-angles helper. skirt_massless 1 = the new skirt, 0 =
+     today's skirt (no value 2: the nested balance is a dropped idea, DevelopmentRules 6).
+     [12-06, user "Yes, swap them"] Pieces 1 and 2 swapped: the turning term needs a part on the head's massless path to be checked on, and the massless skirt is
+     not on the head (the old worktree skirt was a nested 'dependent coordinate', never on that path; the head's only massless user is the unfinished standup).
+     1. Skirt behind skirt_massless 1: (u, v) massless with V of c, the playfield as a rigid stop (d, 12-06), the balls' contacts through the shared path (the
+        part gives the surface and its slopes over (u, v)), first guess from the last tilt, switch from beta (e). Run first with VPX_GROUP_JAC_MODE=2 (the
+        solve uses the difference Jacobian, groupstep.h:745-747), so the missing analytic term cannot hide a fault in the skirt.
+        Bench d_lean, d_ring, Gorgar drive_FG at 1 and 0: failed 0, energy steps 0, halvings 0, rounds, steps/ms, mean and worst cycle vs the tens-of-us target.
+     2. Shared path: the massless row's Jacobian (head groupstep.h:11408-11420, only h s1 dN1/dd1 g1) gets the turning-column term h N1 d(s1 grad1)/d(c, w)
+        (paper 15 vs FD 9.5e-8; re-tied to the head 12-06: every modelled formula identical). Gate: VPX_GROUP_JAC_MODE=1 on the skirt's rows, rel 1e-6;
+        then piece 1's bench again at mode 0.
+     3. Step rule only if the bench shows the massless skirt forcing short steps.
+  i. [AGREED 12-05, SUPERSEDED by i2 once agreed] Code plan (2026-12-05; detail runs/2026-12-04-lead-bumper/plan.md, papers runs/2026-12-04-skirt-paper 1-4). All behind [Bumpers] skirt_massless (1 while
+     tested, 0 = today's skirt). Pieces in order, each measured against its baseline before the next:
+     0. Paper from the code's own forms: the engine sums energy contact by contact; with w a function of the balls that sum misses V(w) changes, the leftover goes
+        through the existing massless energy correction (paper 1 found it unsafe with w an unknown). Check it, the fold of the skirt's columns onto the balls, and
+        the friction moment taken one Newton round late. 30 min, no build.
+     1. Group step (shared): a DEPENDENT coordinate: no unknown, no mass; its value w*(x) and slope dw*/dx come from the part's balance each evaluation (new
+        Part::Balance); its Jacobian columns fold onto the balls'. No part uses it yet: bytes unchanged (trap 117: a smoke run per part).
+     2. Skirt part behind skirt_massless: the balance (threshold, K, rim on the playfield), switch from D(w*), state w; today's skirt (height and tilts with mass,
+        lip and rim seats, conical spring, spoon spring, tilt damper) kept unchanged for skirt_massless = 0, deleted only in piece 5 after the user accepts.
+        Offline test against paper numbers.
+     3. Wiring: ini keys, render and script readouts from w, energy reach, rest, snapshot. Bench drives + snapshot self-test.
+     4. Step rule: a skirt stiffness fact from U's Hessian (1 ms while tilting) and the rim landing as a predicted approach; until then the skirt steps on the ball
+        contact's own clock (correct, more steps). Today's engine has no 1 ms / hit rule of its own (that is the core's, EngineDesign 8).
+     5. Promotion: 750 bench jet hits, stress set, one Gorgar load; old skirt and key deleted after the user accepts.
+     Balance bound (user 2026-12-05): every balance call, in any condition, in about the mean's time (~11 us one ball); a slower call is a fault in the model.
+     Cost target (user 2026-12-05): the skirt's worst cycle in the tens of us, not hundreds of ms (measured 164 ms on Gorgar drive_FG, from a stalled balance).
+     Cost (ModelStandards 1d, 4b; estimate from the papers, INFERRED): 1 - 5 steps/ms while a ball works the skirt (1 ms while tilting, hit steps only at the rim
+     landing), each evaluation one bracketed balance (20 - 35 iterations, up to 70 with two balls); nothing at rest. Measured with 1, 2 and 6 balls in pieces 3-5
+     against DevelopmentRules 5 (worst frames). Step sweep (ModelStandards 5a): offline in piece 2/4, energy may only fall at every step size.
+
 2.2 Skirt. Rigid body, mass m_s [guess ~7 g from the volume: wafer + stem], inertia from the same geometry. CORRECTED 2026-11-23 (user; geometry and statics:
     runs/2026-11-23-lead19/skirt): the skirt turns about its TOP CENTRE; the centre has an up-stop (cannot move up) and a coil spring under it (about 1/2 in across,
     rate and preload to be measured) that it can be pushed down against. The centre body sits a little above the skirt and is NOT a stop. Forces: gravity; the centre

@@ -15,7 +15,7 @@ G4. Contact system runs once per 1 ms cycle, not per stock sub-interval.
 Core (1.55): EngineDesign 8 approved; pieces 1 (law) and 2 (surfaces) committed ceb4bd2a0; hit/step patches there off until decided.
 Core next: ring out of hold. Later: rest friction at 1 ms (F4). Now: Keep 2.8 contact table committed, its old path deleted. Next: remove every unnecessary read in a cycle, zero point -> P6 3.5 push-out with it (user 12-06; runs/2026-12-06-lead22/inventory.md). K0/K0b/K5a in wt-bench uncommitted.
 Touch prediction (1.52): design 3.8 + ball touches on the go-back pushed (6988fb3e1; a9ee0bd50 comment pushed with bca6c9925); Gorgar load clean. Worst Gorgar cycle = BottomJet ring kick on its contact clock, on and off (1.40, parked by the user).
-Jet skirt (1.40): massless skirt, JetBumperDesign 2.2R, in wt-bench-3 (not merged): wiring in, 3d2b-4 checks, then bench. Log runs/2026-12-04-lead-bumper.
+Jet skirt (1.40): design agreed (JetBumperDesign 2.2R b2-*); next: rewrite i2, review, code brief (fresh worktree, no stand-up code). runs/2026-12-04-lead-bumper.
 Step halvings (1.42, 1.50): averaged push (push_average, bca6c9925) cleared stress v2 76690 and 249784 (tested on 2df841ee4, not on 6988fb3e1). Snapshot test and cost not run. Rest: 1.50 below. runs/2026-11-23-lead19/log.md.
 Drop targets: branch drop-axis (wt-drop-axis, not merged). PAUSED (user 11-22): hits 15-30x over 30 us. To be rewritten on the shared path to ModelStandards; drop-axis code not reused (user 11-22). DropTargetDesign 6 STATUS.
 N7. Stress v2 bench: ball travel energy +2 % at 57 ms; spin not counted. Check total energy in the saved run (no new run).

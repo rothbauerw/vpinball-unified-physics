@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="380" viewBox="0 0 680 380" role="img">
+<title>Forces on the massless skirt for the model (6 px per mm; 2026-12-06)</title>
+<style>.th{font:500 14px sans-serif;fill:#2C2C2A}.ts{font:12px sans-serif;fill:#5F5E5A}.leader{stroke:#888780;stroke-width:0.5;stroke-dasharray:3 3;fill:none}.gray{fill:#F1EFE8;stroke:#5F5E5A;stroke-width:0.5}</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<line x1="20" y1="232.7" x2="236" y2="232.7" stroke="#444441" stroke-width="1.5"/>
+<line x1="264" y1="232.7" x2="660" y2="232.7" stroke="#444441" stroke-width="1.5"/>
+<circle class="gray" cx="496" cy="151.7" r="81"/>
+<text class="th" x="510" y="130" text-anchor="middle">Ball</text>
+<text class="ts" x="512" y="154" text-anchor="middle">push + friction</text>
+<rect x="236" y="213.6" width="28.6" height="146" rx="3" fill="#D3D1C7" stroke="#5F5E5A" stroke-width="0.5"/>
+<polygon points="59.5,213.6 440.5,213.6 440.5,210.6 384.7,200 115.3,200 59.5,210.6" fill="#9FE1CB" stroke="#0F6E56" stroke-width="0.5"/>
+<line x1="472" y1="186" x2="444" y2="208" stroke="#D85A30" stroke-width="2" marker-end="url(#arrow)"/>
+<circle cx="250" cy="200" r="4" fill="#2C2C2A"/>
+<line x1="250" y1="160" x2="250" y2="194" stroke="#534AB7" stroke-width="2" marker-end="url(#arrow)"/>
+<text class="ts" x="250" y="148" text-anchor="middle">Pivot: takes force, no tilting moment</text>
+<line x1="221.5" y1="262" x2="221.5" y2="218" stroke="#1D9E75" stroke-width="2" marker-end="url(#arrow)"/>
+<line x1="278.5" y1="262" x2="278.5" y2="218" stroke="#1D9E75" stroke-width="2" marker-end="url(#arrow)"/>
+<line class="leader" x1="219" y1="264" x2="160" y2="286"/>
+<text class="ts" x="40" y="300">Spring end coil, ring at 4.75 mm</text>
+<line x1="434" y1="262" x2="434" y2="218" stroke="#D85A30" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+<text class="ts" x="444" y="266">Rim on playfield, full tilt only</text>
+<line x1="250" y1="312" x2="440" y2="312" stroke="#444441" stroke-width="0.5" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+<text class="ts" x="345" y="330" text-anchor="middle">Lever about 31 mm</text>
+<line class="leader" x1="265" y1="350" x2="300" y2="356"/>
+<text class="ts" x="306" y="360">Stem tip: no force on skirt</text>
+</svg>
