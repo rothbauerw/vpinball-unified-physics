@@ -336,3 +336,12 @@ K. LONG STEPS THROUGH CONTACTS (to-do 1.55; all items AGREED with the user 2026-
 8. Long contacts: a ball pushed, carried or resting moves with what holds it, smoothly, and leaves when the push stops; the contact's own vibration is not resolved.
 9. Settling: a bouncing ball comes to rest; never an endless chain of ever smaller bounces.
 10. Several contacts at once (a corner, a pinched ball, a hit into a pile, a part on its stop): taken together; no stuck ball, no energy gained, no ball inside another.
+
+L. STATIC SURFACES (to-do 1.64; all items AGREED with the user 2026-12-07; design StaticSurfaceDesign.md)
+1. Built once: a static mesh's contact geometry (its flat regions, their real edges and corners, any exact curved surface) is made at load.
+2. Read by feature: in play a read measures the ball against features, not triangles; its cost does not grow with how finely a flat region is triangulated.
+3. One feature, one contact: a feature has a stable identity from step to step and cycle to cycle; its friction stretch and roll angles belong to it.
+4. Same law and solver: ContactCore and the group step are unchanged; only the geometry they are given changes.
+5. Exact shapes the engine makes: playfield cuts (groove, kicker holes, slots) keep their exact curved surfaces.
+6. Same physics: flat faces, convex edges and corners give today's law (paper check); the groove gets its true one-point contact.
+7. Nothing per step that can be read: a ball's feature list is kept until it moves past its margin.
