@@ -24,8 +24,9 @@ Sections: 1 zero point out, push-out in; 2 cycle start; 3 between steps; 4 cycle
   check's start value take it instead of reading.
 - Read again only when: the ball was placed (NotePlaced); the contact is new; the ball's face set changed (compare what the query found, not that it ran:
   FinderRun bumps ver every run); a settings reload (ReloadChangedIni, contactsystem.cpp:183-196: on focus gain when the ini file changed; drop every kept read).
-- No part marker: parts move only inside the group of a ball that reads them; a part stepped alone (PartAdvance, rest of the cycle) has no ball reading it
-  (its rows parked). Script or animation moves are section 1's non-physical events.
+- Moving parts (CORRECTED 2026-12-07, code check): only a row that was in the ball's group at the last Accept keeps its read (the part moved only
+  inside that group). A row outside the group (the part may have moved alone, PartAdvance contactparthost.cpp:53-56) has no kept read: section 6's gap
+  bound decides whether it is read at all. Script or animation moves are section 1's non-physical events.
 - Proof: a kept read equals a fresh read on the same faces (byte-identical ball paths).
 
 ## 3. Between steps: the accepted round's result is written, not read again (AGREED by the user 2026-12-06)
@@ -33,7 +34,14 @@ Sections: 1 zero point out, push-out in; 2 cycle start; 3 between steps; 4 cycle
   (today: discarded by stamp++, GS:13453, and read again by the next step's ChooseStep, GS:6079-6083: 27.4 reads, 17.4 us per C1 cycle).
 - Needs: the result kept for every contact (today only the layered ones, h1c/hmc); the step pieces (StepPieces) built at Accept from it, so the probe's
   segment data is kept with it; a moving part's cycle list left on after Accept (commit d1686ab7f: list vs every piece bit-identical); every solve exit
-  accepting the last round's position (converge branch GS:12788-12802 checked; the others to check).
+  accepting the last round's position.
+- Exactness (code check 2026-12-07, runs/2026-12-06-lead22/log.md): the result is copied inside Eval from its own read (h1), never from the trial cache
+  (h1c/hmc, qEnd/qMid: an untaken trial, InRange or a stick-zone trial, overwrites them after the last Eval, GS:12962-13016, 8882-8902); the two exits that
+  end on another point than their last read (line search with nothing in range GS:12913-12915: accepted at the move's start with the rejected guess's
+  data, up to a whole solver move apart, frequency unknown: counted in the first build; noise stop with tolEndRes > 0 GS:13162-13164: a body part and a
+  rubber-layer contact in one group, below the noise threshold) get a final Eval at x (user 2026-12-07: fixed here, no separate to-do item); trial poses computed exactly as Accept's (button cap q + dq, buttoncap.h:248; bat pivot P + d1, batgroup.h:180, 304, 627-628); a drop target
+  changing phase in the step gets a fresh read; ChooseStep takes the part's cycle-list read (hinge piece sum: termArrival, GS:6154-6166); an energy step's
+  Restore drops the written results (GS:12197-12206).
 - Read fresh: a contact out of reach in the last step (no result), a contact joined mid-step, every contact after an energy step (it moves the balls).
 - Retries of a step reference the start results (no copies); a moving part is not re-read per retry; the law is taken once per step.
 
@@ -58,11 +66,17 @@ Sections: 1 zero point out, push-out in; 2 cycle start; 3 between steps; 4 cycle
 - A direct link from each ball pair's record to its balls (KeepDesign 2.3, agreed): no FindPair search (about 9 per pair per cycle).
 - Once per cycle, not per group / part: the magnet pulls copy (CS:2917-2927), gravity + nudge (PartGravitySI), Sources' ExternalVelocityIncrement (twice today).
 - Diagnostics only when their switch is on: lastHosts joined/left counters, g_partWorkMax keyed by type name every round, the trace's island search.
-- The grouping's part read (ReachLinks mp->Probe, CS:1675) takes section 2's kept read; fresh only under section 2's rules (a different probe function:
-  its equality with the group's read is to be proven).
+- The grouping's part read (ReachLinks mp->Probe, CS:1668-1676, every ball-part row every cycle) (CHANGED with the user 2026-12-07): a row in the
+  ball's group takes its kept read (gap = minus the largest kept per-surface depth; same geometry function, code check 2026-12-07; a part off or not solid:
+  infinite gap). A row outside the group keeps its last measured gap and lowers it each cycle by the ball's travel bound and the part's surface move
+  bound (both from the energy bound, already computed); it is read only when that bound can no longer rule out a touch this cycle. Count those reads.
 
 ## Before any code brief
-- Section 1: P6Design's paper check of the push-out (M82, M91; no energy added, nothing deepened); CordFixed's d0 (stored zero or geometry).
-- Section 3: every solve exit accepts the last round's position. Section 6: ReachLinks' probe against the group's.
+- Section 1: P6's check C7 is done (runs/2026-12-05-p6/C_c7_out.txt, FAILS: none; extra cases runs/2026-12-06-pushout-paper). Open on paper: several
+  balls squeezed together (C7's search and net are one-ball only); a ball placed past the middle of a thin wall (pushed out the far side). The brief names
+  who sets the allowed depth for every surface kind (moving parts and band post rings included) and searches every surface within reach of the whole move.
+  CordFixed d0 (band_path 1): a value stored where the ball was found, no energy (bandpath.h never reads it): set to 0; the post rings' zero goes with the
+  item zero; band_path 0 is deleted (to-do 3.9). Stale 'C7 not done' lines to fix: P6Design:368, EngineDesign ~531.
+- Sections 3 and 6: code checked 2026-12-07 (changes above).
 - Pieces (each measured against the baseline before the next; order for the user): exact pieces first (sections 3, 4, 6; then 2), proven by
   byte-identical ball paths; then section 1 (byte-identical in normal play + an overlap shot); then section 5 (bench + stress).
