@@ -81,9 +81,8 @@ public:
    // every live host, so a solve can include the surfaces near the ball
    static std::vector<ContactHost *> &Registry();
    static std::vector<ContactHost *> &AllHosts() { return Registry(); }
-   int m_tableIdx = -1;   // contact_table (KeepDesign 2.8a): this host's place in the registry, numbered by FinderBuild (with or without mesh hosts): a ball's host -> slot lookup is indexed by it; -1 = not numbered
-   static inline uint64_t s_tableEpoch = 1;   // contact_table: +1 each time FinderBuild numbers m_tableIdx (a ball's lookup made before is rebuilt)
-   int m_regOrder = 0;   // shared_finder P2b: this host's place in the registry when the finder was built (a ball's surfaces are kept in this order, as the registry loops gave them)
+   int m_tableIdx = -1;   // contact table (KeepDesign 2.8a): this host's place in the registry, numbered by FinderBuild (with or without mesh hosts): a ball's host -> slot lookup is indexed by it; -1 = not numbered
+   static inline uint64_t s_tableEpoch = 1;   // contact table: +1 each time FinderBuild numbers m_tableIdx (a ball's lookup made before is rebuilt)
    // Hosts that are still registered: called when a new physics engine starts, where there must be none (a host the previous table did not release is tested against every
    // ball of this one). Empty if there are none, else "N (kind name, ...)".
    static std::string LeftoverHosts();

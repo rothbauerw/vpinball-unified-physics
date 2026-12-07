@@ -82,8 +82,8 @@ struct SurfaceContact
    void *finderQ = nullptr;       // shared_finder: the ball's per-cycle query (contactsurfacehost.cpp FinderBallQ), set at each cycle's gather and at engagement (ContactSurfaceHost::FinderBind); null = none
    const std::vector<int> *qFaces = nullptr;   // shared finder P2b: this static mesh object's faces in the ball's query (Faces reads it in place of cand / candV); null = today's lists
    RubberContact::V3 probeC;
-   bool outRow = false;           // contact_table (KeepDesign 2.8c): a moving part left out of the ball's group at the gather (partOut), kept as its row and reset as a new row is; out of the
-                                  // solve (BallContact::Rows skips it) until the next cycle's part test takes it back or frees it. Never set at contact_table 0
+   bool outRow = false;           // contact table (KeepDesign 2.8c): a moving part left out of the ball's group at the gather (partOut), kept as its row and reset as a new row is; out of the
+                                  // solve (BallContact::Rows skips it) until the next cycle's part test takes it back or frees it
 };
 
 class ContactSurface

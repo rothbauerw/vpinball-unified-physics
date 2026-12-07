@@ -135,15 +135,12 @@ struct BallContact
    int steps = 0;                        // substeps taken
    double delta0 = 0.0, rewound = 0.0;   // start overlap (m) and how far back the touch was found (s)
    Vertex3Ds posStart;                   // where the ball was at engagement, VPX units
-   Vertex3Ds regatherPos;                // where the surfaces near the ball were last collected, and when (Regather is a Verlet list: it rescans after 5 U of travel or 10 ms)
-   uint32_t regatherMs = 0;
-   bool regathered = false;
    double reachS = -1.0;                 // one entry per ball: the ball's energy reach (m) its query used, and the table time it was set (the stock net's log: why a surface was not kept); -1 = never set
    uint32_t reachMs = 0;
    double endStored = -1.0;              // the energy check: what its contacts held at the end of the last cycle, J (< 0 = no cycle yet)
    bool groupLoop = false;               // ring_model: the last cycle went through the group step, so the touches' state is in SurfaceContact::gs (GroupStepDesign 14.4)
    std::vector<const void *> lastHosts;  // one entry per ball counters: the items' hosts before this cycle's gather (diagnostics only)
-   // contact_table (KeepDesign 2.8a): items are fixed slots (r == nullptr: free). slotUse[i]: slot i's reuse counter (+1 each time it is freed). A new row takes the lowest free slot,
+   // contact table (KeepDesign 2.8a): items are fixed slots (r == nullptr: free). slotUse[i]: slot i's reuse counter (+1 each time it is freed). A new row takes the lowest free slot,
    // else appends; rows are never moved or sorted. slotOf: per host (ContactHost::m_tableIdx) its slot, -1 none; rebuilt from the rows when the hosts are numbered again
    // (slotOfEpoch), the registry's size changes (slotOfN) or rows were added outside the table (slotUse shorter than items). cand / candBands: this cycle's one tree query
    // (2.8c): the non-mesh hosts and the cord bands (g_cullBands indices) within R + the table bound; candAll: no bound this cycle, every enabled object is a candidate
@@ -155,7 +152,7 @@ struct BallContact
    std::vector<int> candBands;
    bool candAll = true;
    uint64_t candCycle = 0;               // the contact table's cycle count when cand was made (BandQuery reads it only from this cycle's query)
-   // the solve's rows (2.8f): every occupied slot in slot order, a row out of the solve (outRow) skipped; at contact_table 0 every item (no free slot, no outRow)
+   // the solve's rows (2.8f): every occupied slot in slot order, a row out of the solve (outRow) skipped
    template <class T> struct RowRange
    {
       T *b = nullptr, *e = nullptr;
@@ -175,7 +172,7 @@ struct BallContact
    RowRange<const SurfaceContact> Rows() const { return { items.data(), items.data() + items.size() }; }
    size_t RowCount() const { size_t n = 0; for (const SurfaceContact &it : items) n += it.r != nullptr && !it.outRow ? 1 : 0; return n; }
 };
-// contact_table: a row on r in the ball's solve (the host -> slot lookup; contact_table 0: today's search over the items); r need not be a host
+// the contact table: a row on r in the ball's solve (the host -> slot lookup); r need not be a host
 bool BallHasRow(const BallContact &e, const ContactSurface *r);   // (a caller's surface of any kind: a cast to find the host; not for step code)
 bool BallHasRow(const BallContact &e, const class ContactHost *o);   // a host's row, with no cast (ModelStandards 4d: every caller in step code that holds a host)
 
@@ -263,16 +260,14 @@ public:
    static void FinderAccepted(void *q, const RubberContact::V3 &c);
    static void *FinderQOf(const HitBall *ball);   // the ball's cycle query (a FinderBallQ) for FinderAccepted, nullptr when the finder is off or the ball has none
    static void FinderHosts(const HitBall *ball, std::vector<ContactHost *> &out);
-   // contact_table (KeepDesign 2.8b-c): the finder's object tree also holds every non-mesh host (TableBox: band < 0, its m_hitBBox in metres) and every cord band with its cull box
+   // contact table (KeepDesign 2.8b-c): the finder's object tree also holds every non-mesh host (TableBox: band < 0, its m_hitBBox in metres) and every cord band with its cull box
    // (band = its g_cullBands index), built whole by TableTree over the mesh objects and these (FinderObjIndex keeps its meaning: mesh objects only). TableQuery: a ball's one query
    // of the cycle, every item within r of c (switched-off objects filtered: m_enabled; the caller filters m_set.contact): the non-mesh hosts to hosts, the bands to bands, the mesh objects
-   // kept as the ball's candidates for FinderQuery's walk this cycle. TableCandAll: no bound, FinderQuery walks the whole tree. FinderCheckHosts (check mode): the mesh hosts
-   // today's FinderQuery walk would find for the ball's query as it stands, nothing written
+   // kept as the ball's candidates for FinderQuery's walk this cycle. TableCandAll: no bound, FinderQuery walks the whole tree
    struct TableBox { ContactHost *host = nullptr; int band = -1; RubberContact::V3 lo, hi; };
    static void TableTree(const std::vector<TableBox> &items);
    static size_t TableQuery(const HitBall *ball, const RubberContact::V3 &c, double r, std::vector<ContactHost *> &hosts, std::vector<int> &bands);
    static void TableCandAll(const HitBall *ball);
-   static void FinderCheckHosts(const HitBall *ball, std::vector<ContactHost *> &out);
    // shared_finder re-engage (runs/2026-11-13-finder-reengage/design.md): an object the inside check's re-query found that is not among the ball's surfaces is recorded for engagement;
    // the group step takes it (FinderTakeReachable: the recorded hosts the step's path can reach) and joins it mid-step. FinderPendAny: some ball has one recorded. One not taken by the ball's next query is
    // a fault, logged and counted ("not handled"). FinderJoinNote: counters of the joins (kind: the host's surface kind; ns: the join's own time, 0 when not timed)
@@ -373,7 +368,7 @@ private:
    // the inside check itself (q: a FinderBallQ), one rule for FinderInside and FinderInsideBall: every point they check is a solver trial (a probe, a path test, an attempt's end), not a
    // ball state: outside the query it is re-queried and, for an energy query, counted (trial re-queries); a fault is only an accepted position outside the bound (FinderAccepted)
    static void FinderInsideQ(void *q, const RubberContact::V3 &c, const RubberContact::V3 &move);
-   static void FinderRun(void *q, double r, bool cand = false);   // cand (contact_table): walk only the ball's candidate mesh objects of this cycle's TableQuery, not the tree   // the query itself (q: a FinderBallQ), radius r around its centre
+   static void FinderRun(void *q, double r, bool cand = false);   // cand (contact table): walk only the ball's candidate mesh objects of this cycle's TableQuery, not the tree   // the query itself (q: a FinderBallQ), radius r around its centre
    std::shared_ptr<RubberSurface> m_surface;   // a wall / primitive host: its faces (m_pts is then empty)
    int m_linkOver = 0;                         // edges on more than two faces, counted when the faces' shared edges are built at load (Link)
    mutable bool m_linkNoticed = false;        // that count reported (log and screen) at the first ball near the surface, once
