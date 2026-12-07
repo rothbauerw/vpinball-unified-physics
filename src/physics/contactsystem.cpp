@@ -1950,6 +1950,9 @@ struct ContactSystemImpl
    }
    static inline uint64_t s_bandBallCycles = 0;   // ball-cycles held by a band (FindIslands), either key: the take rule's cost (diagnostics)
    static inline uint64_t s_bandSecond = 0;   // takes of a ball by a second band while another holds it (BandQuery; diagnostics)
+   static inline uint64_t s_bandPairCycles = 0;   // pair-cycles of a ball pair touching inside a band island (at the cycle's start or a step's end; CordIsland; diagnostics)
+   static inline uint64_t s_bandPairEvents = 0;   // ball pair hit events delivered from band islands (CordIsland; diagnostics)
+   static inline uint64_t s_bandPartEvents = 0;   // moving-part hit events delivered from band islands (CordIsland; diagnostics)
    // after the energy reach (ReachLinks), each ball's band membership is its query's: a ball whose travel (reachS) reaches the band (BandQueryGap <= reachS, the grouping's
    // own test) is taken, a held one that no longer reaches it is let go (no hit: BandHit fires at the first touch, ContactSurfaceHost::CordFinish). A take links the band's balls and feeds
    // the cord's energy to the group (ReachEnergy), so the reach is grown again until no ball joins: a fixed point (the releases on the first pass only, so it ends). Returns whether the
@@ -3378,12 +3381,9 @@ struct ContactSystemImpl
       if (ContactSystem::s_aircoreInStep && Magnets::Active())
          g.AddForce(&aircorePull);
       cy.cs->ToStep(g.set);   // the engine's step settings and floor, as a part alone gets them (GroupStep::EngineSettings)
-      g.set.pair = cy.rpBall;
-      if (ring)   // (cy.rpBall holds the old loop's halved modulus, and the group halves it for a pair itself; its rolling resistance is on the pair's radius, R / 2)
-      {
-         g.set.pair.eMpa = cy.cs->ballEMpa;
-         g.set.pair.rollingMu = 0.5 * cy.cs->ballRollingResistance;
-      }
+      g.set.pair = cy.rpBall;   // every island, band or ring: one pair law (cy.rpBall holds the old loop's halved modulus, and the group halves it for a pair itself;
+      g.set.pair.eMpa = cy.cs->ballEMpa;   // its rolling resistance is on the pair's radius, R / 2)
+      g.set.pair.rollingMu = 0.5 * cy.cs->ballRollingResistance;
       const bool hasPart = IslandHasGroupPart(cy, isl);
       static std::vector<HitBall *> balls;
       balls.resize(isl.members.size());
@@ -3702,35 +3702,35 @@ struct ContactSystemImpl
       static std::vector<BallHit> ringPairs;
       ringParts.clear();
       ringPairs.clear();
-      if (ring || hasPart)
+      static std::vector<char> pairTouched;   // (the band-island pair counter: a ball pair touching at the cycle's start or at any step's end)
+      pairTouched.assign(g.ni, 0);
+      vStep = v0;   // every island, band or ring: a ball pair's kept stretch and its hit event; a part's hit event
+      for (int k = 0; k < g.ni; k++)
       {
-         vStep = v0;
-         for (int k = 0; k < g.ni; k++)
+         GroupStep::Item &it = g.item[k];
+         if (it.b < 0)
+            hitOn[k] = isSurf(it.s) && (static_cast<const SurfaceShape *>(g.shape[it.s])->mp != nullptr ? it.touching : static_cast<const SurfaceShape *>(g.shape[it.s])->it->touching);
+         else
          {
-            GroupStep::Item &it = g.item[k];
-            if (it.b < 0)
-               hitOn[k] = isSurf(it.s) && (static_cast<const SurfaceShape *>(g.shape[it.s])->mp != nullptr ? it.touching : static_cast<const SurfaceShape *>(g.shape[it.s])->it->touching);
-            else if (ring)
+            const int rec = pairRecOf(it.a, it.b);
+            const BallPairState *const ps = rec >= 0 ? &g_ballPairs[(size_t)rec] : nullptr;
+            hitOn[k] = ps != nullptr && ps->inContact;
+            pairTouched[k] = it.touching ? 1 : 0;
+            if (hitOn[k] && it.touching)
             {
-               const int rec = pairRecOf(it.a, it.b);
-               const BallPairState *const ps = rec >= 0 ? &g_ballPairs[(size_t)rec] : nullptr;
-               hitOn[k] = ps != nullptr && ps->inContact;
-               if (hitOn[k] && it.touching)
-               {
-                  it.xi = ps->st.xi;
-                  it.ra = ps->st.ra;
-                  it.lasting = ps->st.lasting;   // (lasting_rule: kept with the stretch)
-               }
+               it.xi = ps->st.xi;
+               it.ra = ps->st.ra;
+               it.lasting = ps->st.lasting;   // (lasting_rule: kept with the stretch)
             }
          }
       }
       const auto ringStep = [&]() {
-         if (!ring && !hasPart)
-            return;
          for (int k = 0; k < g.ni; k++)
          {
             const GroupStep::Item &gi = g.item[k];
-            if (!ring && (gi.b >= 0 || !isSurf(gi.s) || static_cast<const SurfaceShape *>(g.shape[gi.s])->mp == nullptr))   // (a cord island: a part's touches only)
+            if (gi.b >= 0 && gi.touching)
+               pairTouched[k] = 1;
+            if (!ring && gi.b < 0 && (!isSurf(gi.s) || static_cast<const SurfaceShape *>(g.shape[gi.s])->mp == nullptr))   // (a cord island: its static touches' events at the cycle's end, below)
                continue;
             if (gi.touching && gi.b < 0 && isSurf(gi.s))
                const_cast<SurfaceContact *>(static_cast<const SurfaceShape *>(g.shape[gi.s])->it)->cycleTouched = true;   // (one entry per ball counters)
@@ -4477,12 +4477,9 @@ struct ContactSystemImpl
                   pairNew[key] = rec;
             }
             BallPairState &ps = g_ballPairs[(size_t)rec];
-            if (ring)
-            {
-               ps.st.xi = gi.xi;
-               ps.st.ra = gi.ra;
-               ps.st.lasting = gi.touching && gi.lasting;
-            }
+            ps.st.xi = gi.xi;   // every island, band or ring
+            ps.st.ra = gi.ra;
+            ps.st.lasting = gi.touching && gi.lasting;
             ps.inContact = gi.touching;
             ps.used = true;
             KeepRead(ps.kr, g, k, cy.cycleNo, balls[gi.a], true);   // (reads piece 4: for the next cycle's start)
@@ -4562,10 +4559,17 @@ struct ContactSystemImpl
          }
       }
       cy.steps = (int)g.books.steps;   // this island's own steps, a band's island too (WriteBack adds them to each contact's count; a band island added the last ring island's)
+      cy.partHits.insert(cy.partHits.end(), ringParts.begin(), ringParts.end());   // every island, band or ring (a cord island's static touches' events are above, not in ringParts)
+      cy.hitEvents.insert(cy.hitEvents.end(), ringPairs.begin(), ringPairs.end());
+      if (!ring)   // (the band-island counters, told in the 'Bands:' running line)
+      {
+         for (int k = 0; k < g.ni; k++)
+            s_bandPairCycles += g.item[k].b >= 0 && pairTouched[k] ? 1 : 0;
+         s_bandPairEvents += ringPairs.size();
+         s_bandPartEvents += ringParts.size();
+      }
       if (ring)
       {
-         cy.partHits.insert(cy.partHits.end(), ringParts.begin(), ringParts.end());
-         cy.hitEvents.insert(cy.hitEvents.end(), ringPairs.begin(), ringPairs.end());
          g_last.substeps += cy.steps;
          g_last.maxSteps = std::max(g_last.maxSteps, cy.steps);
       }
@@ -5210,7 +5214,8 @@ void ContactSystemImpl::StepBalls(const double dt)
    {
       nextLogMs = g_pplayer->m_time_msec - g_pplayer->m_time_msec % 10000 + 10000;
       QueryEngageLog("running");
-      PLOGI << "Bands: " << s_bandBallCycles << " ball-cycles held by a band, " << s_bandSecond << " second-band takes";
+      PLOGI << "Bands: " << s_bandBallCycles << " ball-cycles held by a band, " << s_bandSecond << " second-band takes, " << s_bandPairCycles << " band-island pair cycles, " << s_bandPairEvents << " band-island pair events, "
+              << s_bandPartEvents << " band-island part events";
       if (PairCheckOn())
          PLOGI << "Pair check (VPX_PAIR_CHECK): " << s_pairCheckTests << " every-pair tests, " << s_pairCheckMissed << " pairs the sorted list missed";
    }
