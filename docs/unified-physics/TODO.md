@@ -15,7 +15,6 @@ G4. Contact system runs once per 1 ms cycle, not per stock sub-interval.
 Core (1.55): EngineDesign 8 approved; pieces 1 (law) and 2 (surfaces) committed ceb4bd2a0; hit/step patches there off until decided.
 Core next: ring out of hold. Later: rest friction at 1 ms (F4). Now: Keep 2.8 contact table committed, its old path deleted. K0/K0b/K5a in wt-bench uncommitted.
 Touch prediction (1.52): design 3.8 + ball touches on the go-back pushed (6988fb3e1; a9ee0bd50 comment pushed with bca6c9925); Gorgar load clean. Worst Gorgar cycle = BottomJet ring kick on its contact clock, on and off (1.40, parked by the user).
-Bands (3.5): Part D committed 999443c55 (band_path 1): stress, snapshot done; cost 168 -> ~24 us mean / 120 p99 per band-cycle vs committed 12 / 87; cost paused 12-06 (user). Next: user plays Gorgar; target stays no more than committed.
 Jet skirt (1.40): massless skirt, JetBumperDesign 2.2R, in wt-bench-3 (not merged): wiring in, 3d2b-4 checks, then bench. Log runs/2026-12-04-lead-bumper.
 Step halvings (1.42, 1.50): averaged push (push_average, bca6c9925) cleared stress v2 76690 and 249784 (tested on 2df841ee4, not on 6988fb3e1). Snapshot test and cost not run. Rest: 1.50 below. runs/2026-11-23-lead19/log.md.
 Drop targets: branch drop-axis (wt-drop-axis, not merged). PAUSED (user 11-22): hits 15-30x over 30 us. To be rewritten on the shared path to ModelStandards; drop-axis code not reused (user 11-22). DropTargetDesign 6 STATUS.
@@ -66,10 +65,8 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 ## 3. Bands and slings
 2. One Switch event instead of SwitchClosed/Opened.
 3. SlingTrigger to the jet bumper Solenoid form (check).
-5. Band law above the cord: a ball from the side with its centre above the cord meets a wall, never lifted (cordfixed.h:199-205, Touch::top); replace with the round cord's push along the centres' line for every ball (user 12-02). Parked: trace the paper overflow (paper/report.md case 5).
-6. Faults in the committed band (0d7d26faa) found during the new-design work (12-02 to 12-04): list them, check each against the code (user 12-05).
-7. Cost work of 12-04: can it apply to the committed band, and what would it save (user 12-05).
-8. Band Part D: no step halvings at the plate edges (user 12-05: every band model so far had them). Paper check first, then engine shots.
+8. Band Part D: no step halvings at the plate edges (user 12-05: every band model so far had them). Part D's stress set crossed no plate edge: one engine shot across each sling plate edge, halvings counted.
+9. Bands closed (user 12-06): delete band_path 0 and the old band law (Touch::top, cordfixed.h:199-212 and what only it uses).
 
 ## 5. Gates and spinners
 1. Cases not covered: gate_hold, gap_back, overlap, spinner switches on a table, two-way and plate gates.
