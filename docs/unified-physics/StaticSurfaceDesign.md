@@ -45,7 +45,8 @@ f. From the paper (parts 2-3, 2026-12-07; for review):
      0.17 deg at 32). Anything else is a crease.
    - The groove (paper 2): the cylinder of the cut (R 15.875 mm, depth 0.188 in at the plunger fading linearly to 0 at the far end, user 11-10),
      its rim at the table's edge_radius_mm. One contact, reff 34.84 mm; today's strips: two contacts, sideways stiffness 6211 against 330 N/m.
-     The floor-to-rim join changes reff 34.84 -> a few mm: built only after to-do 1.65 (the law must follow a changing reff without energy).
+     The floor-to-rim join changes reff 34.84 -> a few mm; a touch keeps its start radius (SurfaceShape heldReff, contactsystem.cpp ~2333, 3280),
+     so no energy is made there; the radius's accuracy across a join is to-do 1.66.
 
 ## 4. Open questions (DECIDED with the user 2026-12-07)
 Q1. Author meshes that draw a curve as thin strips (ramp floors, cylinders, round toys): the same polygon fault as the groove, common on tables.
@@ -70,7 +71,8 @@ surface through vertices and normals against the exact cylinder it approximates 
   nearer face, symmetric. DECIDED with the user: a convex corner is a sphere of the edge radius (reff R rho / (R + rho), 0.931 mm; today a tube,
   3.544 mm); a near-flat concave fold is one contact where the ball's contact patch spans the crease (fold tilt below about sqrt(2 d / R): ~179 deg
   at rest, ~170 deg at a 50 um hit): part 3 sets the rule. Shared by both, a law fault, not geometry: across the blend band the stored energy changes
-  up to 49 % at a held depth with no work (the force omits the reff slope term): to-do 1.65.
+  up to 49 % at a held depth with no work (the force omits the reff slope term). CORRECTED (lead, 2026-12-07): that is the paper's per-position
+  radius; the engine holds a touch's radius from its start (heldReff), so it makes no energy in play: no fault (to-do 1.65 deleted). Accuracy: 1.66.
 
 ## 6. What it breaks (DevelopmentRules 7) (AGREED by the user 2026-12-07)
 - Other sources of the same case: moving meshes and parts keep their own probes (out of scope); ramps (ramphardsurface.cpp) and every other static

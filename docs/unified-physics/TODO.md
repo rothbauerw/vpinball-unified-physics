@@ -14,6 +14,7 @@ G4. Contact system runs once per 1 ms cycle, not per stock sub-interval.
 ## Now
 Core (1.55): EngineDesign 8 approved; pieces 1 (law) and 2 (surfaces) committed ceb4bd2a0; hit/step patches there off until decided.
 Core next: ring out of hold. Later: rest friction at 1 ms (F4). Reads (ReadsDesign): all built; open: timing (no gain seen in play). K0/K0b/K5a in wt-bench.
+Static surfaces (1.64, StaticSurfaceDesign, all sections agreed): paper 1-3 done (runs/2026-12-07-static-paper); next: the code plan in measured pieces. Reads timing waits for an idle machine.
 Touch prediction (1.52): design 3.8 + ball touches on the go-back pushed (6988fb3e1; a9ee0bd50 comment pushed with bca6c9925); Gorgar load clean. Worst Gorgar cycle = BottomJet ring kick on its contact clock, on and off (1.40, parked by the user).
 Jet skirt (1.40): design agreed (JetBumperDesign 2.2R b2-*); next: rewrite i2, review, code brief (fresh worktree, no stand-up code). runs/2026-12-04-lead-bumper.
 Step halvings (1.42, 1.50): averaged push (push_average, bca6c9925) cleared stress v2 76690 and 249784 (tested on 2df841ee4, not on 6988fb3e1). Snapshot test and cost not run. Rest: 1.50 below. runs/2026-11-23-lead19/log.md.
@@ -48,8 +49,8 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 53. One 'on the stop' rule for the engine (design 1.52 Q7): 35 checks and 5+ nearness constants decide it today (runs/2026-11-21-onstop-read/onstop.md). Paper first.
 57. Jet ring geometry (user 2026-12-02): measured OD 62.23, ID 46.99, rise 7.87 mm (45.9 deg; PartData 3); the code has mesh values 63.5 / 45 / 7.7 (39.8 deg, contactbumper.h:182-183). Set the measured values.
 56. Jet ring stops (user 11-23): pinned dead or bounce? Today elasticity 0.4 rest / 0.3 coil stop, code defaults, not measured (contactbumper.h:58). Kept on the bounce rule (piece 3, design 3.2d rule 1) until investigated.
-64. Static surfaces (user 12-07): StaticSurfaceDesign agreed, paper done; next: the code plan (after 65).
-65. Edge blend (paper 1): stored energy changes 49 % at held depth, no work: energy outside a drive.
+64. Static surfaces (user 12-07): StaticSurfaceDesign agreed, paper done; next: the code plan.
+66. Contact radius accuracy (runs/2026-12-07-static-paper 5-7): EffectiveRadius lacks Hertz's elliptic correction (7-14 % soft on oval contacts); KappaEff (bumper, cap, rod, autoplunger) is not Hertz (+36-150 %); a touch keeps its start radius across an edge (rule along the ball-centre path).
 58. Rolling resistance on every hard surface (user 12-05): only the playfield has the 0.003 floor (contacthost.h:44).
 55. Cost of a ball: 21 us/cycle on the bench (stock 2.5), ~90 in play; worst-cycle steps: bounces 49 %, seats 21 % (1.40), approach 17 % (1.52), steady 11 % (step-inventory). Bounce: one impulse at touch. Evaluations per object per cycle up to 598 (Hgo2_19, time3).
 
