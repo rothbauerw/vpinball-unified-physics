@@ -212,6 +212,15 @@ Bodies and surfaces (all owned by the engine, none from stock):
        work: damper c_t beta_f b0 sin dphi dphi / h + c_t (beta_f - b0 cos dphi) db / h (each >= 0), stop P db. Then the balls' work = dV + losses exactly.
      What it breaks (rule 7, INFERRED until the gates): two balls arriving together (P sums both moments: same rule); a ball leaving in the arrival step (P < 0: freed);
        freed and past again (stays on: no loop); snapshot (b0 is step work, not state: the self-test checks it); restart (Reset clears sStop); skirt_massless 0 (untouched).
+  d3. [12-07, user: "those spring values are wrong" (the with-mass skirt keys), "Yes" to the bounds below] The massless skirt's speed and energy bounds from its own
+     model (audit1 #2: SurfaceSpeedBound, EnergyMove / Moves, EnergyCap read skirtMass, skirtKNPerM, preload, I, SeatK; up to 6x under the model's own return speed).
+     [AGREED 12-07 (user "Yes, use both"), after the coder found SurfaceSpeedBound unused (contactparthost.cpp:113 has no caller); the re-looks use EnergyCap,
+     EnergyMove / Moves (contactsystem.cpp 1450, 1527)]
+     - Move in a cycle (Moves): the tilt can never leave |w| <= beta_f, so its move is at most |w| + beta_f: a geometric bound, no speed, no ball term, always true.
+       (Not chosen: speed x time with a pushing ball's term: needs a lever and an energy the part cannot reach.)
+     - Energy (EnergyMove, EnergyCap): at most V(w) now (Energy()'s massless branch): no drive, the damper only removes. No mass, spring or seat term (aLin out).
+     - Each re-look prints the bound's terms (the skirt's StateNote, VPX_RELOOK_TRACE; CLAUDE.md 4). With it (one build, user 12-07): the ring's coil-force slope
+       exact from CoilOver's own formulas (audit1 #4; done, check 1 passed).
   e. [AGREED 12-04; force wording updated 12-06 to match c] Switch. The spoon and switch blade push back on the skirt (user 12-06: "the spoon will add resistance too"),
      but that force is folded into c's curve (the threshold and the slope); the switch itself is only a test on the tilt, no force term of its own. The stem tip
      (44.89 mm below the pivot, rides the 45 deg cone) moves the spoon by
