@@ -294,7 +294,7 @@ namespace JetBumper
          const double V = gp.CoilOn() ? gp.CoilVolts() : offStays ? 0.0 : p.coil.vSupply;
          const double lMax = (gp.cfg.coilD.a + gp.cfg.coilD.b / (p.plungerClosedFrac + p.coil.x0)) * 1e-3;
          const double clear = p.skirtClearanceMm * MM, skirtF = p.skirtPreloadN + p.skirtKNPerM * clear;
-         if (gp.SeatK() > 0.0)
+         if (gp.SeatK() > 0.0 && !gp.Massless())   // (massless, 2.2R d3: no seats, no seat term; its part of the book is V(w) now, Energy's massless branch)
             aLin += (p.skirtMass * g + skirtF) * std::sqrt(2.0 / gp.SeatK());
          return gp.Energy(nullptr, 0) - gp.RestJ() + 0.5 * lMax * gp.iCoil * gp.iCoil + V * V / p.coil.rOhm * T;
       }
@@ -324,6 +324,14 @@ namespace JetBumper
          const double dRing = 0.5 * lMax * gp.iCoil * gp.iCoil + V * V / p.coil.rOhm * T + (p.returnPreloadN + p.returnKNPerM * stroke) * stroke;
          const double dSkirt = skirtF * clear;
          dr = DriveCappedReach(std::fabs(gp.vr), E, p.ringMass, ringAccel, dRing, T, 0.5 * g * T * T);
+         if (gp.Massless())   // (2.2R d3: no height, the tilt never leaves |w| <= beta_f, so its move over any cycle is at most |w| + beta_f; its work at most V(w) now: no mass, spring or seat)
+         {
+            dz = 0.0;
+            dt = gp.TiltNow() + gp.BetaF();
+            if (work != nullptr)
+               *work = 0.5 * p.ringMass * gp.vr * gp.vr + std::min(p.ringMass * ringAccel * dr, dRing + p.ringMass * g * dr) + gp.MlV(gp.thx, gp.thy);
+            return;
+         }
          dz = DriveCappedReach(std::fabs(gp.vz), E, p.skirtMass, skirtAccel, dSkirt, T, 0.5 * g * T * T);
          const double tiltG = p.skirtMass * g * gp.reach / I;
          dt = DriveCappedReach(wt, E, I, tiltAccel, dSkirt, T, 0.5 * tiltG * T * T);
@@ -460,7 +468,15 @@ namespace JetBumper
          char buf[300];
          std::snprintf(buf, sizeof buf, "bumper: ring %.2f mm down at %.2f m/s, follower %.2f mm, skirt %.2f mm high tilt %.2f/%.2f deg, switch %d, coil %.2f A, asleep %d", gp.dr * 1e3, gp.vr, gp.FollowerD() * 1e3, gp.z * 1e3,
             gp.thx / DEG, gp.thy / DEG, (int)gp.closed, gp.iCoil, (int)idle);
-         return buf;
+         if (!gp.Massless())
+            return buf;
+         // massless (2.2R d3; printed by VPX_RELOOK_TRACE at each re-look): the reach's skirt terms: tilt |w| now, beta_f, the cycle's tilt move bound |w| + beta_f, the skirt's farthest
+         // lever (skirtLever) and the move it gives at a point, lever x min(bound, pi) (EnergyMove's skirt term), and its work bound V(w) now (EnergyCap's and Moves' skirt part)
+         const double b = gp.TiltNow(), dt = b + gp.BetaF();
+         char m[260];
+         std::snprintf(m, sizeof m, "; massless skirt bound: tilt %.4f deg, beta_f %.4f deg, move <= |w| + beta_f %.4f deg, lever %.3f mm -> %.4f mm, V(w) %.5g mJ", b / DEG, gp.BetaF() / DEG,
+            dt / DEG, skirtLever * 1e3, skirtLever * std::min(dt, GroupStep::kPi) * 1e3, gp.MlV(gp.thx, gp.thy) * 1e3);
+         return std::string(buf) + m;
       }
 
    private:

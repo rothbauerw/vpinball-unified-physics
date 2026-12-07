@@ -3242,12 +3242,19 @@ namespace GroupStep
                jStore.Grow(nU * nU);
                jacAnaS = Buf<double>();
                jacFdS = Buf<double>();
+               jacFd10S = Buf<double>();
+               jacFd100S = Buf<double>();
             }
             if (set.jacMode != 0)
             {
                const size_t nJ = (size_t)jStride;
                jacAnaS.Grow(nJ * nJ);
                jacFdS.Grow(nJ * nJ);
+               if (JacFile() != nullptr)   // (VPX_GROUP_JAC_FILE: the two wider difference steps)
+               {
+                  jacFd10S.Grow(nJ * nJ);
+                  jacFd100S.Grow(nJ * nJ);
+               }
                xpS.Grow(nJ);
                rpS.Grow(nJ);
                rmS.Grow(nJ);
@@ -7413,6 +7420,17 @@ namespace GroupStep
          const double *const w = JacWindowRange();
          return w != nullptr && ms >= w[0] && ms <= w[1];
       }
+      // VPX_GROUP_JAC_FILE=<file> (a diagnostic, read once; unset = off: nothing formed or written; JetBumperDesign 2.2R d3): with VPX_GROUP_JAC_MODE=1 or 2, in each round
+      // of a solve inside VPX_GROUP_JAC_WINDOW (none without the window), the central-difference Jacobian also at 10 and 100 times JacFd's step (JacFd10, JacFd100;
+      // the extra Evals are undone by the round's Eval at x, as NumericJacobian's own), and to the file: "JACQ t <ms> ms step <n> h <us> us round <r> rn <rn>", then per part
+      // coordinate with an unknown "  jac p<p> c<c> q<i> (round <r>): qq a/f1/f10/f100" (its own diagonal), and per ball "    row q vs b<i>:" and "    col q in b<i>:" with
+      // six a/f1/f10/f100 (the ball's move x y z, spin x y z). a: the solve's own Jacobian, f1/f10/f100: the differences at 1, 10, 100 times the step. No cap: the window bounds it
+      static FILE *JacFile()
+      {
+         static FILE *const f = []() -> FILE * { const char *const e = getenv("VPX_GROUP_JAC_FILE"); return e != nullptr && e[0] != 0 ? fopen(e, "w") : nullptr; }();
+         return f;
+      }
+      bool jacFileNow = false;   // VPX_GROUP_JAC_FILE: this round's three difference Jacobians formed (in the window, the file on); its lines are written after the round's Eval
       std::string jacWinBuf, jacWinTry;
       long jacWinLines = 0, evalCount = 0, evalCountRound = 0, jacWinTryEntries = 0;   // (jacWinLines: Jacobian entry lines written, 2000 in all)
       bool jacWinDump = false;   // the main Eval of a round in the window: each contact's state into jacWinCon (the last round's is kept with the converged solve)
@@ -7613,6 +7631,8 @@ namespace GroupStep
       // then the spin residual 3; columns: per ball the move 3, then the spin change 3)
       Jac JacAna() { return Jac(jacAnaS, jStride); }
       Jac JacFd() { return Jac(jacFdS, jStride); }
+      Jac JacFd10() { return Jac(jacFd10S, jStride); }     // VPX_GROUP_JAC_FILE: at 10 x JacFd's step
+      Jac JacFd100() { return Jac(jacFd100S, jStride); }   // VPX_GROUP_JAC_FILE: at 100 x JacFd's step
       int jacRound = 0;
       int jacNow = 0;   // this solve's Settings::jacMode (with VPX_GROUP_JAC_WINDOW: the mode inside the window, 0 outside)
 
@@ -7892,6 +7912,7 @@ namespace GroupStep
       Buf<Ball> evB1, evBm, farB1, farBm, esB0;
       Buf<Item> esI0;
       Buf<double> resS, stpS, xPrevS, stpPrevS, trialS, zeroS, esRes, xpS, rpS, rmS, jStore, jacAnaS, jacFdS;
+      Buf<double> jacFd10S, jacFd100S;   // VPX_GROUP_JAC_FILE: the central-difference Jacobian at 10 and 100 times JacFd's step (JacFd10, JacFd100; sized with jacFdS, only with the file on)
       Buf<char> prevSlipS, prevOnS;
       Buf<int> idxS;
       int jStride = 0;
@@ -12611,18 +12632,46 @@ namespace GroupStep
          }
       }
 
-      // Settings::jacMode: the residual's Jacobian at x by central differences, into jacFd (diagnostic; overwrites ie[], so an Eval at x must follow)
-      void NumericJacobian(double h)
+      // VPX_GROUP_JAC_FILE: one round's lines (the format at JacFile), from JacAna and the three difference Jacobians this round formed; stack buffers only
+      void JacFileRound(const double h, const int round, const double rn)
+      {
+         FILE *const f = JacFile();
+         const Jac Ja = JacAna(), F1 = JacFd(), F10 = JacFd10(), F100 = JacFd100();
+         fprintf(f, "JACQ t %u ms step %ld h %.6g us round %d rn %.6g\n", phaseMs, books.steps + 1, h * 1e6, round, rn);   // (step: the group's step being solved, its books' count + 1)
+         const auto ent = [&](const int r, const int c) { fprintf(f, " %.9g/%.9g/%.9g/%.9g", Ja[r][c], F1[r][c], F10[r][c], F100[r][c]); };
+         for (int p = 0; p < np; p++)
+            for (int c = 0; c < part[p]->NumCoords(); c++)
+            {
+               const int i = coordOff[p] + c, qi = cUnk[i];
+               if (qi < 0)
+                  continue;
+               fprintf(f, "  jac p%d c%d q%d (round %d): qq", p, c, i, round);
+               ent(qi, qi);
+               fprintf(f, "\n");
+               for (int b = 0; b < nb; b++)
+                  for (int side = 0; side < 2; side++)   // 0: the coordinate's row against the ball's unknowns; 1: the ball's rows against the coordinate
+                  {
+                     fprintf(f, "    %s b%d:", side == 0 ? "row q vs" : "col q in", b);
+                     for (int a = 0; a < 6; a++)
+                        side == 0 ? ent(qi, 6 * b + a) : ent(6 * b + a, qi);
+                     fprintf(f, "\n");
+                  }
+            }
+         fflush(f);
+      }
+      // Settings::jacMode: the residual's Jacobian at x by central differences, into jacFd (diagnostic; overwrites ie[], so an Eval at x must follow).
+      // scale, out (VPX_GROUP_JAC_FILE): the difference step times scale, into out (JacFd10, JacFd100); default the solve's own: step x 1 into jacFd
+      void NumericJacobian(double h, const double scale = 1.0, const Jac out = Jac())
       {
          const int nU = nUnk;
          double *const xp = xpS, *const rp = rpS, *const rm = rmS;
-         const Jac jacFd = JacFd();
+         const Jac jacFd = out ? out : JacFd();
          for (int c = 0; c < nU; c++)
          {
             for (int a = 0; a < nU; a++)
                xp[a] = x[a];
             const bool spin = c < 6 * nb && c % 6 >= 3;
-            const double e = spin ? 1e-6 * (std::fabs(x[c]) + 1.0) : 1e-7 * (std::fabs(x[c]) + 1e-6);
+            const double e = scale * (spin ? 1e-6 * (std::fabs(x[c]) + 1.0) : 1e-7 * (std::fabs(x[c]) + 1e-6));
             xp[c] = x[c] + e;
             const bool okP = Eval(h, xp, rp, nullptr, false);
             xp[c] = x[c] - e;
@@ -13258,10 +13307,16 @@ namespace GroupStep
          for (; round <= set.maxRounds; round++)
          {
             trRound = round;
+            jacFileNow = jacNow != 0 && JacFile() != nullptr && JacWindow(phaseMs);   // (VPX_GROUP_JAC_FILE: in the window only)
             if (jacNow != 0)
             {
                trFd = 1;
                NumericJacobian(h);   // into jacFd (the Eval calls it makes are undone by the Eval below)
+               if (jacFileNow)   // (VPX_GROUP_JAC_FILE: at 10 and 100 times the step, likewise undone)
+               {
+                  NumericJacobian(h, 10.0, JacFd10());
+                  NumericJacobian(h, 100.0, JacFd100());
+               }
                trFd = 0;
             }
             partEvalFailed = false;
@@ -13327,6 +13382,8 @@ namespace GroupStep
             }
             rn += CoordRes2(Res, h);
             rn = std::sqrt(rn);
+            if (jacFileNow)   // VPX_GROUP_JAC_FILE (diagnostics, read only): this round's part rows and columns, the solve's own (a) against the differences at 1, 10, 100 x the step
+               JacFileRound(h, round, rn);
             if (jacNow != 0 && jacWinLines < 2000 && JacWindow(phaseMs))   // VPX_GROUP_JAC_WINDOW (diagnostics, read only)
             {
                char ln[240];

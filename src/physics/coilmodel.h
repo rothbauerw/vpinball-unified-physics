@@ -318,11 +318,18 @@ namespace CoilModel
    // L's chord along the move (mH/mm = H/m), in closed form: no difference of near-equal numbers; and L's mean over the move's ends (H). A loop with several windings in series adds them.
    inline double ChordHPerM(const CoilSettings &s, const CoilDerived &d, const double frac0, const double frac1) { return d.b / (s.bobbinMm * (frac0 + s.x0) * (frac1 + s.x0)); }
    inline double MeanH(const CoilSettings &s, const CoilDerived &d, const double frac0, const double frac1) { return (d.a + 0.5 * d.b * (1.0 / (frac0 + s.x0) + 1.0 / (frac1 + s.x0))) * 1e-3; }
-   // The law for one current: resistance r, L's chord C and mean lH over the move
-   inline OverMove OverLoop(const double r, const double C, const double lH, const double dx, const double vNow, const double i0, const double h)
+   // The law for one current: resistance r, L's chord C and mean lH over the move.
+   // dForce (if not null): the force's exact slope over the move, d force / d dx, from these same formulas (JetBumperDesign 2.2R d3, audit1 #4; ModelStandards 3e: no
+   // trial moves), with dC = dC/d dx and dlH = dlH/d dx (the inductance's change with the move's end). Chain: R' = (C + C' dx) / h (the back EMF), iInf' = -iInf R' / R,
+   // di' = -iInf', u' = (h R' - u lH') / lH, e1' = -e1 u', m1' = dm1/du u' (dm1/du = (e1 - m1) / u, the series' -1/2), m2' = dm2/du u' (dm2/du = (e1^2 - m2) / u, the
+   // series' -1); i1' = iInf' (1 - e1) - di e1 u'; meanI2' = 2 iInf' (iInf + di m1) + 2 di' (iInf m1 + di m2) + 2 iInf di m1' + di^2 m2';
+   // force' = C' (meanI2 - (i0^2 + i1^2) / 4) + C (meanI2' - i1 i1' / 2). R held at 1e-12 (the guard below) has R' 0, as the formula it stands for
+   inline OverMove OverLoop(const double r, const double C, const double lH, const double dx, const double vNow, const double i0, const double h, const double dC = 0.0, const double dlH = 0.0,
+      double *const dForce = nullptr)
    {
       double R = r + C * dx / h;
-      if (R == 0.0)
+      const bool guard = R == 0.0;
+      if (guard)
          R = 1e-12;   // (the line below divides; a drawn-out plunger so fast it cancels R exactly)
       const double iInf = vNow / R, di = i0 - iInf, u = h * R / lH;
       const double e1 = std::exp(-u), au = std::fabs(u), m1 = au > 1e-6 ? (1.0 - e1) / u : 1.0 - 0.5 * u, m2 = au > 1e-6 ? (1.0 - e1 * e1) / (2.0 * u) : 1.0 - u;
@@ -331,11 +338,25 @@ namespace CoilModel
       o.meanI = iInf + di * m1;
       o.meanI2 = iInf * iInf + 2.0 * iInf * di * m1 + di * di * m2;
       o.force = C * (o.meanI2 - 0.25 * (i0 * i0 + o.i1 * o.i1));
+      if (dForce != nullptr)   // (the exact slope, above)
+      {
+         const double dR = guard ? 0.0 : (C + dC * dx) / h, dInf = -iInf * dR / R, dDi = -dInf, du = (h * dR - u * dlH) / lH;
+         const double dm1 = (au > 1e-6 ? (e1 - m1) / u : -0.5) * du, dm2 = (au > 1e-6 ? (e1 * e1 - m2) / u : -1.0) * du;
+         const double dI1 = dInf * (1.0 - e1) - di * e1 * du;
+         const double dMeanI2 = 2.0 * dInf * (iInf + di * m1) + 2.0 * dDi * (iInf * m1 + di * m2) + 2.0 * iInf * di * dm1 + di * di * dm2;
+         *dForce = dC * (o.meanI2 - 0.25 * (i0 * i0 + o.i1 * o.i1)) + C * (dMeanI2 - 0.5 * o.i1 * dI1);
+      }
       return o;
    }
-   inline OverMove Over(const CoilSettings &s, const CoilDerived &d, const double frac0, const double frac1, const double dx, const double vNow, const double i0, const double h)
+   // dFrac1 (with dForce): the move's end's slope d frac1 / d dx (a plunger drawn in by dx: -1 / the bobbin length in m where the place is not held at a floor, else 0);
+   // dForce: the force's exact slope over the move (OverLoop), C and the mean L differentiated through frac1 only (frac0 is the step's start)
+   inline OverMove Over(const CoilSettings &s, const CoilDerived &d, const double frac0, const double frac1, const double dx, const double vNow, const double i0, const double h,
+      const double dFrac1 = 0.0, double *const dForce = nullptr)
    {
-      return OverLoop(s.rOhm, ChordHPerM(s, d, frac0, frac1), MeanH(s, d, frac0, frac1), dx, vNow, i0, h);
+      const double C = ChordHPerM(s, d, frac0, frac1);
+      const double dC = -C / (frac1 + s.x0) * dFrac1;   // (C = b / (bobbin (f0 + x0)(f1 + x0)))
+      const double dlH = -0.5 * d.b / ((frac1 + s.x0) * (frac1 + s.x0)) * 1e-3 * dFrac1;   // (lH = (a + b/2 (1/(f0 + x0) + 1/(f1 + x0))) 1e-3)
+      return OverLoop(s.rOhm, C, MeanH(s, d, frac0, frac1), dx, vNow, i0, h, dC, dlH, dForce);
    }
 }
 

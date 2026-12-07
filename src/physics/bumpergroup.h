@@ -329,6 +329,7 @@ namespace BumperGroup
       double PivotH() const { return z + tIn; }    // the pivot (its top centre) above the playfield, m
       double SkirtTIn() const { return tIn; }      // the skirt's centre thickness: the pivot above the profile's origin (the flat bottom's centre), m
       double TiltNow() const { return std::hypot(thx, thy); }   // the tilt's size now, rad
+      double BetaF() const { return mlBf; }   // the massless skirt's full tilt beta_f, rad (2.2R d; the reach's geometric bound, 2.2R d3)
       // on the stop (2.2R d2): the tilt's size at the step's start b0 (pinned in this step from a free start: |w0|, PinOnStop; else sB) and the size's given move db = sB - b0
       double StopB0() const { return gArrB0 >= 0.0 ? gArrB0 : sB; }
       double StopDb() const { return gArrB0 >= 0.0 ? sB - gArrB0 : 0.0; }
@@ -603,7 +604,8 @@ namespace BumperGroup
          // the ring: weight, return spring and viscous loss over the move; the coil and its force over the same move
          gDrive = gRingLoss = 0.0;
          const double dx = ringStop == 0 ? x[off + Unk(kR)] : 0.0;
-         gCoil = CoilOver(dx, h);
+         double dF = 0.0;   // the coil force's exact slope over the move, d force / d dx (N/m; CoilOver, only with the ring free and a Jacobian asked)
+         gCoil = CoilOver(dx, h, J && ringStop == 0 ? &dF : nullptr);
          gFCoil = gCoil.force;
          if (ringStop != 0)
             return true;
@@ -611,13 +613,8 @@ namespace BumperGroup
          Res[off + Unk(kR)] = GroupStep::InertiaRow(dx, vr, mR, h) + h * (fe - gFCoil) + cRing * dx;
          gDrive = gFCoil * dx;
          gRingLoss = cRing * dx * dx / h;
-         if (J)
-         {
-            // (the coil's term by differences of the same closed form: the magnet's pull, a negative stiffness, and the closing speed's back EMF)
-            const double e = 1e-9 + 1e-6 * std::fabs(dx);
-            const double dF = gCoilOn || iCoil != 0.0 ? (CoilOver(dx + e, h).force - CoilOver(dx - e, h).force) / (2.0 * e) : 0.0;
+         if (J)   // (the coil's term exact from its own circuit step (2.2R d3, audit1 #4): the magnet's pull, a negative stiffness, the inductance's change and the back EMF)
             J[off + Unk(kR)][off + Unk(kR)] += GroupStep::InertiaSlope(mR, h) + 0.5 * h * kReturn + cRing - h * dF;
-         }
          return true;
       }
       void Loads(const double *q, const V3 &) override
@@ -1003,10 +1000,12 @@ namespace BumperGroup
       // the coil's place: 0 with the ring on its coil stop
       double Frac(const double drop) const { return std::max(0.0, (stroke - drop) / bobbin + cfg.p.plungerClosedFrac); }
       double InductanceH(const double fr) const { return (cfg.coilD.a + cfg.coilD.b / (fr + cfg.p.coil.x0)) * 1e-3; }
-      // the circuit and the force over the move dx, from the step's start
-      CoilModel::OverMove CoilOver(const double dx, const double h) const
+      // the circuit and the force over the move dx, from the step's start; dF (if not null): the force's exact slope d force / d dx (CoilModel::OverLoop's chain, 2.2R d3),
+      // the move's end place Frac(dr + dx) = max(0, (stroke - dr - dx) / bobbin + closed) moving at -1 / bobbin where it is above 0, held (slope 0) where max holds it at 0
+      CoilModel::OverMove CoilOver(const double dx, const double h, double *const dF = nullptr) const
       {
-         return CoilModel::Over(cfg.p.coil, cfg.coilD, Frac(dr), Frac(dr + dx), dx, gVolts, iCoil, h);
+         const double f1Raw = (stroke - (dr + dx)) / bobbin + cfg.p.plungerClosedFrac;   // (Frac's own expression, before its max)
+         return CoilModel::Over(cfg.p.coil, cfg.coilD, Frac(dr), Frac(dr + dx), dx, gVolts, iCoil, h, f1Raw > 0.0 ? -1.0 / bobbin : 0.0, dF);
       }
       // the net force on the ring without its stops, this step's coil and ball, down positive
       double RingNetDown() const { return gFCoil - mR * set->g.z - (fReturn + kReturn * dr) + gLoad; }
