@@ -69,7 +69,6 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 3. SlingTrigger to the jet bumper Solenoid form (check).
 8. Band Part D: no step halvings at the plate edges (user 12-05: every band model so far had them). Part D's stress set crossed no plate edge: one engine shot across each sling plate edge, halvings counted.
 9. Bands closed (user 12-06): delete band_path 0 and the old band law (Touch::top, cordfixed.h:199-212 and what only it uses).
-10. Ball found inside a band, no placement (C1 M8 0.26 mm in Rubber10; stress Rubber5; runs/2026-12-07-reads-p5): trace C1.
 
 ## 5. Gates and spinners
 1. Cases not covered: gate_hold, gap_back, overlap, spinner switches on a table, two-way and plate gates.
