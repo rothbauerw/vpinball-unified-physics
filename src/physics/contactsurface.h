@@ -128,7 +128,8 @@ public:
    // The nearest point of the surface to a ball at c
    virtual RubberContact::TubeProbe Probe(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const = 0;
    // The nearest point over the contact's whole query list, whatever the BallSI's radius (no near pass, which keeps only faces within the query's true R): the push-out's slack
-   // read of a static host at R + reach (contactsystem PushOut). A static mesh: ProbeTriangles over every query face; a tube: Probe (its segment read is exact at any radius)
+   // read at R + reach (contactsystem PushOut). A static mesh: ProbeTriangles over every query face; a tube: Probe (its segment read is exact at any radius); a moving part: its own
+   // geometry's true distance (ContactPartHost, ContactMovingPart::ProbeNearest)
    virtual RubberContact::TubeProbe ProbeNearest(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const { return Probe(bs, it, c); }
    // The same, as the group step's law reads it: the ball's contact patch has a size, so a fold under it pushes along the patch's average (a static host: rubbercontact.h BarsTube, BarsTriangles)
    virtual RubberContact::TubeProbe ProbePatch(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const { return Probe(bs, it, c); }

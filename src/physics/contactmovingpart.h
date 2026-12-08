@@ -264,6 +264,10 @@ public:
    virtual double Reach() const = 0;                           // the swept reach about it (m)
    virtual double MotionRange() const { return 2.0 * Reach(); }   // the farthest any point of its surface can move from where it is, over its whole range of motion (m); every moving point is within Reach of Origin
    virtual RubberContact::TubeProbe Probe(const V3 &c) const = 0;
+   // the push-out's read (ContactPartHost::ProbeNearest, contactsystem PushOut; ReadsDesign 1): the true gap g from c to the part's nearest surface where it is now, for a ball of
+   // radius R, at any R (the push-out reads at R + its reach): delta = R - g, the normal at the nearest point toward the ball. A distance, never a sum over pressed pieces (a hinge
+   // part's union, a mesh's merged patches); the part's state (its ball) is not touched, so the solver's reads are unchanged. Each part its own geometry
+   virtual RubberContact::TubeProbe ProbeNearest(const V3 &c, double R) const = 0;
    virtual bool ProbeOff() const { return false; }   // reads piece 4: Probe answers 'no surface' (a part off or not solid: an infinite gap) without reading
    virtual void SurfaceVelocity(const V3 &point, V3 &v, V3 &w) const = 0;
    virtual int AdvanceAlone(double dt) = 0;

@@ -29,7 +29,10 @@ Sections: 1 zero point out, push-out in; 2 cycle start; 3 between steps; 4 cycle
   dual coordinate ascent on C7's linearised QP; ends when the violation is under 1e-9 m and the last move under 1e-10 m; 200 reads) runs once per cycle
   after the gather. Every contact within the reach (2 R) is a constraint, slack ones too (C7): a pressed one by its patch read, a clear static one by a
   nearest-point read (ContactSurface::ProbeNearest at R + reach). Not ProbePatches there: its depth is the Hertz energy sum of every pressed peak, not a
-  distance (build 5: 5.8 mm false overlaps, balls lifted or frozen). LIMIT: a moving part is a constraint only when pressed (its probe sums peaks too).
+  distance (build 5: 5.8 mm false overlaps, balls lifted or frozen). A clear moving part likewise, by its own geometry's true distance
+  (ContactMovingPart::ProbeNearest; hinges the deepest piece, moving meshes every face). Fixed 2026-12-07 (runs/2026-12-07-skirt-lead, brief_pf): moving
+  parts had no slack row, the step landed a ball on the part, the row went and the next step put it back inside (200 reads, FAILED, a 52.9 m/s ring
+  launch); the net now judges 'inside' at x0, where a failed ball stays.
   Bands are not in the push-out (rule 10b); their found-inside check reads the taut path (PathDist). hit_law_end / local_hit off with a WARN (to-do 1.63).
   Measured: C1 / Gorgar MB identical up to the first push-out (the driver respawn, 4412 / 4414 ms), every push-out a ball pair, kinetic energy unchanged,
   none frozen; snapshot 0 of 15001; overlap drive: a ball 1.7 mm out of a ring, pairs split equally, three coincident balls to touching; stress: the

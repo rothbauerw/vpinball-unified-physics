@@ -44,6 +44,8 @@ public:
    const RubberObjectSettings *Settings() const override { return nullptr; }   // a moving part has no rubber settings of its own
    void Refresh(SurfaceContact &it, double ballR, double reachM, const RubberContact::V3 &c) const override;
    RubberContact::TubeProbe Probe(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;
+   // the push-out's slack read (contactsystem PushOut, at R + reach): the part's true distance at the BallSI's radius (ContactMovingPart::ProbeNearest), the part's ball not set
+   RubberContact::TubeProbe ProbeNearest(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;
    void VelocityAt(const RubberContact::TubeProbe &pr, RubberContact::V3 &v, RubberContact::V3 &w) const override;
    double SurfaceSpeedBoundMS(double cycleS) const override;
    bool HitEventWanted(const RubberContact::V3 &) const override { return false; }   // the part fires its own Hit (its events)
