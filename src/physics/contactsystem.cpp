@@ -413,6 +413,7 @@ struct ContactSystemImpl
       std::vector<int> pairRec;                 // each pairs entry's record in g_ballPairs (index; -1 = none): found once when the seeds are made, set at creation (NewPair); erased only after the cycle
       std::vector<std::pair<const HitBall *, int>> ballBody;   // each body's ball -> its index in bodies, sorted by the ball (GatherBalls, once per cycle; BodyOf)
       uint64_t cycleNo = 0;                     // the contact cycle's number (g_contactCycle) for the step's own cycle; 0 = a lone ball's cycle (LoneReach, SleepParts): nothing stored is read
+      bool regather = false;                    // the gather again after a push-out: the ball pair miss check is skipped (it ran on the positions the step left), its grouping still kept
    };
 
    // Sources: anything that acts on one body with no partner. Gravity and the nudge act in the substeps, not as one kick per physics step (a contact stepped without gravity
@@ -1400,15 +1401,22 @@ struct ContactSystemImpl
       std::sort(out.begin(), out.end());
    }
 
-   // ball pair reach rule 8: two balls in different islands last cycle that overlap at this cycle's start were missed by the bound
+   // ball pair reach rule 8: two balls in different islands last cycle that overlap at this cycle's start were missed by the bound. Checked on the positions the step left: once per
+   // cycle, in the first gather (the gather again after a push-out compares with this cycle's grouping, not the last's: skipped); a pair with a ball placed since the last cycle is
+   // skipped (the placement put it there, not the step; the push-out handles it)
    inline static std::vector<std::pair<const HitBall *, uintptr_t>> s_ballGroupLast;   // (ball, its group) of the last cycle: its island's root ball, or its sleep group (held balls)
    static void BallPairMissCheck(const Cycle &cy, const std::vector<double> &bgap)
    {
+      if (cy.regather)
+         return;
       const int nw = (int)cy.bodies.size();
       const auto rootOf = [](const HitBall *pb) -> uintptr_t { for (const auto &g : s_ballGroupLast) if (g.first == pb) return g.second; return 0; };
+      const auto placed = [](const HitBall *pb) { return std::find(g_placed.begin(), g_placed.end(), pb) != g_placed.end(); };
       for (const auto &pr : cy.near0)   // (an overlap is among the touch candidates)
          if (const int i = pr.first, j = pr.second; bgap[(size_t)i * nw + j] < 0.0)
             {
+               if (placed(cy.bodies[i].pb) || placed(cy.bodies[j].pb))
+                  continue;
                const uintptr_t ri = rootOf(cy.bodies[i].pb), rj = rootOf(cy.bodies[j].pb);
                if (ri == 0 || rj == 0 || ri == rj)
                   continue;
@@ -5286,7 +5294,9 @@ void ContactSystemImpl::StepBalls(const double dt)
    {
       cy.bodies.clear();
       GatherBalls(cy);
+      cy.regather = true;
       FindIslands(cy);
+      cy.regather = false;
       CullCheck(cy);
       GatherStatic(cy);
    }
