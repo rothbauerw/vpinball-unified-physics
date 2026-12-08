@@ -2559,6 +2559,52 @@ struct ContactSystemImpl
       for (SurfaceContact &it : items)
          it.r->Refresh(it, bs.R, reachM, c);
    }
+   // pushband (to-do 68; brief runs/2026-12-07-pushband): a band in the push-out, read as the found-inside check reads it (CordFixed::NowDepth, one copy): a band_path cord band
+   // (the gather's own test; its cord made once here if no gather made it yet), else null
+   static ContactSurfaceHost *PushBand(ContactHost *const o)
+   {
+      ContactSurfaceHost *const band = o->m_set.band && o->m_enabled ? o->BandHost() : nullptr;
+      if (band == nullptr || !band->CordModel())
+         return nullptr;
+      band->CordEnsure();
+      return band->CordOn() && band->Cord()->fixed->bandPath ? band : nullptr;
+   }
+   // the cord's balls as it is now, in its own order (CordBand::slots, its last group): each at its place now (a set ball at the push-out's x, inSet empty: none; else its body's centre;
+   // a ball no body holds: its own state, if it is still on the table)
+   static void PushCordBalls(const CordBand &cb, const Cycle &cy, const std::vector<int> &inSet, const std::vector<V3> &x, std::vector<GroupStep::Ball> &bb)
+   {
+      const int n = cb.fixed->nb;
+      bb.assign((size_t)std::max(n, 0), GroupStep::Ball());
+      for (int k = 0; k < n && k < (int)cb.slots.size(); k++)
+      {
+         const HitBall *const pb = cb.slots[(size_t)k];
+         GroupStep::Ball &b = bb[(size_t)k];
+         bool found = false;
+         for (size_t i = 0; i < cy.bodies.size() && !found; i++)
+            if (cy.bodies[i].pb == pb)
+            {
+               found = true;
+               b.c = !inSet.empty() && inSet[i] >= 0 ? x[(size_t)inSet[i]] : cy.bodies[i].c;
+               b.R = cy.bodies[i].bs.R;
+            }
+         for (size_t i = 0; i < g_pplayer->m_vball.size() && !found; i++)
+            if (&g_pplayer->m_vball[i]->m_hitBall == pb)
+            {
+               found = true;
+               b.c = OwnC(pb);
+               b.R = (double)pb->m_d.m_radius * U;
+            }
+      }
+   }
+   // a ball's slot in the cord's order, -1 none (then it is on no span)
+   static int PushCordSlot(const CordBand &cb, const HitBall *const pb)
+   {
+      for (size_t k = 0; k < cb.slots.size(); k++)
+         if (cb.slots[k] == pb)
+            return (int)k;
+      return -1;
+   }
+   static inline uint64_t s_pushBandFaults = 0;
    // a surface contact's allowed depth for ball pb: touching at the last accepted state, its depth then (a fixed surface's end depth, a part's last written read); else 0
    static double PushAllowed(const HitBall *const pb, const ContactSurface *const r)
    {
@@ -2653,6 +2699,48 @@ struct ContactSystemImpl
          addCand(p.first, "new pair found inside, no placement: ENGINE FAULT");
          addCand(p.second, "new pair found inside, no placement: ENGINE FAULT");
       }
+      // pushband (brief rule 3): a ball inside a band's cord (rule 1's depth, past 1e-9 m) on no span of it at the last accepted state, with no placement: an engine fault (the band's
+      // own contact or a push-out let it in; the cord would shove it out, energy from nothing). FirstSight's found-inside WARN stays as the net
+      {
+         thread_local std::vector<GroupStep::Ball> bb;
+         thread_local std::vector<V3> noX;
+         thread_local std::vector<int> noSet;
+         for (ContactHost *const o : ContactHost::Registry())
+         {
+            ContactSurfaceHost *const band = PushBand(o);
+            if (band == nullptr)
+               continue;
+            const CordBand &cb = *band->Cord();
+            const CordFixed::Part &f = *cb.fixed;
+            PushCordBalls(cb, cy, noSet, noX, bb);
+            f.NowFresh();
+            for (size_t i = 0; i < cy.bodies.size(); i++)
+            {
+               const Body &w = cy.bodies[i];
+               if (w.held || isPlaced(w.pb) || std::any_of(cand.begin(), cand.end(), [&](const Cand &c) { return c.body == (int)i; }))
+                  continue;
+               const int slot = PushCordSlot(cb, w.pb);
+               for (int j = 0; j < f.ns; j++)
+               {
+                  double d = 0.0;
+                  V3 n;
+                  if (f.OnSpan(slot, j) || !f.NowDepth(j, bb.data(), w.c, w.bs.R, 0.0, d, n) || d <= 1e-9)
+                     continue;
+                  s_pushBandFaults++;
+                  const char *const name = TestDriver::BallName(w.pb);
+                  std::ostringstream o2;
+                  o2 << "Contact: ENGINE FAULT: ball " << (name != nullptr ? name : "") << " found " << d * 1e6 << " um inside band " << band->Name() << " (span " << j
+                     << ", a cord it is not on) with no placement (" << s_pushBandFaults << " so far): pushed out. t=" << g_pplayer->m_time_msec;
+                  PLOGW << o2.str();
+                  if (g_pplayer->m_liveUI != nullptr)
+                     g_pplayer->m_liveUI->PushNotification(o2.str(), 6000);
+                  addCand((int)i, "found inside a band, no placement: ENGINE FAULT");
+                  break;
+               }
+            }
+            f.NowFresh();
+         }
+      }
       g_pushFault.clear();
       if (cand.empty())
          return false;
@@ -2711,6 +2799,13 @@ struct ContactSystemImpl
                allowed[(size_t)q].push_back(PushAllowed(w.pb, it.r));
          }
          x = x0;
+         thread_local std::vector<ContactSurfaceHost *> pushBands;   // (pushband: the table's cord bands, each read against every set ball by its own gate at the reach)
+         thread_local std::vector<GroupStep::Ball> bbPush;
+         pushBands.clear();
+         for (ContactHost *const o : ContactHost::Registry())
+            if (ContactSurfaceHost *const band = PushBand(o))
+               pushBands.push_back(band);
+         int bandRows = 0;
          // the reads at x: every surface patch of each set ball and every pair with a set ball, within the reach (slack ones too: the paper's REACH_SLACK = 2 R, every contact
          // within reach is a constraint; dropping far ones left a 12 mm post lift 15 mm too high). A surface is read at the ball's radius: every pressed patch a row; none pressed,
          // it is read again for its nearest point at R + reach (ProbeNearest, a distance: not the patch read, whose merged answer is the Hertz energy sum of every pressed peak,
@@ -2760,8 +2855,34 @@ struct ContactSystemImpl
                   rows.push_back({ q, qb, dv / dist, 1.0, d, al, nullptr });
                }
             }
+            // pushband (brief rules 1-2): each band span within the reach whose cord a set ball is not on at the last accepted state, one row: depth R + rc less the distance from
+            // the span's cord as it is now (its path through the balls on it, a set ball at x), its normal from the nearest path point, gradient 1, allowed 0; slack ones too (d > -reach)
+            bandRows = 0;
+            for (ContactSurfaceHost *const band : pushBands)
+            {
+               const CordBand &cb = *band->Cord();
+               const CordFixed::Part &f = *cb.fixed;
+               PushCordBalls(cb, cy, inSet, x, bbPush);
+               f.NowFresh();
+               for (int q = 0; q < ns; q++)
+               {
+                  const Body &w = cy.bodies[(size_t)set[q]];
+                  const int slot = PushCordSlot(cb, w.pb);
+                  for (int j = 0; j < f.ns; j++)
+                  {
+                     double d = 0.0;
+                     V3 n;
+                     if (f.OnSpan(slot, j) || !f.NowDepth(j, bbPush.data(), x[(size_t)q], w.bs.R, reach, d, n) || d <= -reach || n.Dot(n) == 0.0)
+                        continue;
+                     rows.push_back({ q, -1, n, 1.0, d, 0.0, band });
+                     bandRows++;
+                  }
+               }
+               f.NowFresh();
+            }
          };
          read();
+         const int bandRows0 = bandRows;
          double deep0 = 0.0;
          const ContactSurface *deepR = nullptr;
          for (const PushRow &r : rows)
@@ -2858,6 +2979,8 @@ struct ContactSystemImpl
          std::ostringstream o;
          o << std::setprecision(6) << "Push-out: t=" << g_pplayer->m_time_msec << " ms, cause " << cd.cause << ", deepest overlap before " << deep0 * 1e6 << " um past its allowed depth ("
            << (deepR != nullptr ? deepR->Name() : std::string("a ball")) << "), " << reads << " reads, " << (ok ? "out" : outOfReach ? "FAILED (the move left the reach)" : "FAILED (no free place within the reads)") << ";";
+         if (bandRows0 > 0 || bandRows > 0)   // (pushband: the band rows of the first and the last read)
+            o << " band rows " << bandRows0 << " at the first read, " << bandRows << " at the last;";
          if (ok)
             s_pushOuts++;
          for (int q = 0; q < ns; q++)

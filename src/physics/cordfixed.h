@@ -2675,19 +2675,30 @@ public:
    // pressing the band on a post is a rubber on a post, ModelStandards 2d). No ball on the span: its no-ball path (PathDist's runs). The path: the span's kept path where it passes
    // keptPath's tests with the balls off the cord left out (then it is the path PathAt holds), else the full search; read only, the kept path is not changed. Made once per span
    // per pass (nowUsed), only for a ball within the cord's reach: within R + rc + kFarM of every element the path can wrap (the straight line A B, its posts, stop posts and bend, the balls
-   // on it); the runs lie in their hull. No path: 0 (counted as a fail)
+   // on it); the runs lie in their hull. No path: 0 (counted as a fail). The distance is NowDepth's (one copy: the push-out reads the same, pushband brief rule 1)
    double InsideNow(const int j, const Ball *b, const int i) const
    {
+      double d = 0.0;
+      V3 n;
+      return NowDepth(j, b, b[i].c, b[i].R, kFarM, d, n) ? std::max(d, 0.0) : 0.0;
+   }
+   // the found-inside distance (InsideNow's, and the push-out's band rows: contactsystem.cpp PushOut, pushband brief rule 1): a ball of radius R at c against span j's straight runs
+   // through the cord's nb balls b that are on it now (u.on). far: the gate past R + rc (a cost gate: a ball beyond it is clear of every run by more than far). False: beyond the
+   // gate, or no path. depth = R + rc less c's 3-D distance from the runs (negative: clear by that much); n: the unit vector from the nearest run point to c (zero on a run)
+   bool NowDepth(const int j, const Ball *b, const V3 &c, const double R, const double far, double &depth, V3 &n) const
+   {
+      n = V3();
+      depth = 0.0;
       if (j >= (int)spP.size() || j >= (int)nowG.size())
-         return 0.0;
+         return false;
       const Span &sp = span[j];
       const SpanPath &P = spP[j];
-      const auto off = [&](const V3 &c) {   // in-plane distance from the straight line A B
-         const V3 w0 = c - sp.A;
+      const auto off = [&](const V3 &pc) {   // in-plane distance from the straight line A B
+         const V3 w0 = pc - sp.A;
          const double aRaw = w0.Dot(sp.t), a = std::min(std::max(aRaw, 0.0), sp.len), over = aRaw - a, y = w0.Dot(sp.yh);
          return std::sqrt(y * y + over * over);
       };
-      const double Rc = b[i].R + rc;
+      const double Rc = R + rc;
       double most = std::max(sp.bendMost, 2.0 * std::max(P.s.post[0][2], P.s.post[1][2]));
       for (int k = 0; k < P.s.nsol; k++)   // the stop posts in the span's range
       {
@@ -2701,8 +2712,8 @@ public:
             non++;
             most = std::max(most, off(b[k].c) + b[k].R + rc);
          }
-      if (!P.s.plate && off(b[i].c) > Rc + kFarM + most)   // (the plate's span: no gate, its corners move)
-         return 0.0;
+      if (!P.s.plate && off(c) > Rc + far + most)   // (the plate's span: no gate, its corners move)
+         return false;
       DistGeo &q = nowG[j];
       if (!nowUsed[j])
       {
@@ -2711,14 +2722,14 @@ public:
          if (non == 0)   // the no-ball path, as today (PathDist counts its own fail)
          {
             double pd = 0.0;
-            q.ok = PathDist(j, b[i].c, b[i].R, phi, pd);
+            q.ok = PathDist(j, c, R, phi, pd);
             if (q.ok)
             {
                const DistGeo &z = dg[j];
                q.nr = z.nr;
                for (int k = 0; k < z.nr; k++)
-                  for (int c = 0; c < 4; c++)
-                     q.run[k][c] = z.run[k][c];
+                  for (int e = 0; e < 4; e++)
+                     q.run[k][e] = z.run[k][e];
             }
          }
          else
@@ -2758,18 +2769,33 @@ public:
                pathFail++;
          }
       }
-      if (!q.ok)
-         return 0.0;
-      const V3 w0 = b[i].c - sp.A;
+      if (!q.ok || q.nr == 0)
+         return false;
+      const V3 w0 = c - sp.A;
       const double px = w0.Dot(sp.t), py = P.sj * w0.Dot(sp.yh), dz = w0.Dot(sp.up);
       double d = 1e30;
+      int kn = 0;
       for (int k = 0; k < q.nr; k++)
       {
          const double p1[2] = { q.run[k][0], q.run[k][1] }, p2[2] = { q.run[k][2], q.run[k][3] };
-         d = std::min(d, bandpd::Path::segdist(px, py, p1, p2));
+         const double dk = bandpd::Path::segdist(px, py, p1, p2);
+         if (dk < d)
+            kn = k;
+         d = std::min(d, dk);
       }
-      return std::max(Rc - std::sqrt(d * d + dz * dz), 0.0);
+      const double dist = std::sqrt(d * d + dz * dz);
+      depth = Rc - dist;
+      if (dist > 0.0)   // the nearest point of run kn (segdist's own projection) to c, in the span's frame (y = sj yh)
+      {
+         const double *const r = q.run[kn], vx = r[2] - r[0], vy = r[3] - r[1], ll = vx * vx + vy * vy;
+         const double u = ll == 0 ? 0.0 : std::fmax(0.0, std::fmin(1.0, ((px - r[0]) * vx + (py - r[1]) * vy) / ll));
+         n = (sp.t * (px - r[0] - u * vx) + sp.yh * (P.sj * (py - r[1] - u * vy)) + sp.up * dz) * (1.0 / dist);
+      }
+      return true;
    }
+   // pushband (brief rule 2): ball i of the cord's balls on span j (the cord wraps it: its stretch is the stored state); and every pass's found-inside paths made again
+   bool OnSpan(const int i, const int j) const { return i >= 0 && i < nb && j >= 0 && j < ns && tch[(size_t)i * ns + j].on; }
+   void NowFresh() const { std::fill(nowUsed.begin(), nowUsed.end(), (char)0); }
    // BaseY with its second slopes: y, d/da, d2/da2, d/dphi, d2/da dphi, d2/dphi2 (the same formulas, the plate at angle ph)
    struct Base2 { double y = 0.0, ya = 0.0, yaa = 0.0, yp = 0.0, yap = 0.0, ypp = 0.0; };
    static void SoftMin2(const double a, const double len, const double x0, const double x1, const double w, double &s2, double &d1, double &d2)
