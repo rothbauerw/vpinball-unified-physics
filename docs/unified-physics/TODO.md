@@ -15,9 +15,8 @@ G4. Contact system runs once per 1 ms cycle, not per stock sub-interval.
 Core (1.55): EngineDesign 8 approved; pieces 1 (law) and 2 (surfaces) committed ceb4bd2a0; hit/step patches there off until decided.
 Core next: ring out of hold. Later: rest friction at 1 ms (F4). Reads (ReadsDesign): all built; open: timing (no gain seen in play). K0/K0b/K5a in wt-bench.
 Static surfaces (1.64, StaticSurfaceDesign, all sections agreed): paper 1-3 done (runs/2026-12-07-static-paper); next: the code plan in measured pieces. Reads timing waits for an idle machine.
-Touch prediction (1.52): design 3.8 + ball touches on the go-back pushed (6988fb3e1; a9ee0bd50 comment pushed with bca6c9925); Gorgar load clean.
-Jet bumpers (section 4): the massless skirt is done (tested, with-mass skirt deleted); ring overhaul (4.2) waits on the user. runs/2026-12-07-skirt-lead/log.md.
-Step halvings (1.42, 1.50): averaged push (push_average, bca6c9925) cleared stress v2 76690 and 249784 (tested on 2df841ee4, not on 6988fb3e1). Snapshot test and cost not run. Rest: 1.50 below. runs/2026-11-23-lead19/log.md.
+Jet bumpers (section 4): ring overhaul (4.2) waits on the user. runs/2026-12-07-skirt-lead/log.md.
+Step halvings (1.42, 1.50): averaged push (push_average, bca6c9925) cleared stress v2 76690 and 249784 (tested on 2df841ee4, not on 6988fb3e1). Cost not run. Rest: 1.50 below. runs/2026-11-23-lead19/log.md.
 Drop targets: branch drop-axis (wt-drop-axis, not merged). PAUSED (user 11-22): hits 15-30x over 30 us. To be rewritten on the shared path to ModelStandards; drop-axis code not reused (user 11-22). DropTargetDesign 6 STATUS.
 N7. Stress v2 bench: ball travel energy +2 % at 57 ms; spin not counted. Check total energy in the saved run (no new run).
 N8. Test driver must refuse a ball placed inside any object, unless the file declares the overlap (rule 10b: then judged on recovery, no energy gained).
@@ -26,12 +25,10 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 
 ## 1. Contact system (tasks)
 62. Turning term in the shared Jacobian (user 12-07): flipper bat, gates/spinners, disc, sling plate (unconfirmed) lack it; the jet bumper has it (skirt, ring, centre body: 57eb128e0).
-59. Snapshot self-test on Gorgar MB: 6 of 467 steps differ when retaken (runs/2026-12-06-noreplay; earlier 30 of 8001, was 8.12). Find the state it misses. Lead: a retake dropped JewelRamp from a ball's list (aircore-ff/snap_trace).
-39. Stress v2 cost over rule 5: worst 7-cycle window 6.95-7.69 ms focused (limit 3 ms), worst cycle 2.4-2.6 ms (runs/2026-11-22-ringcap/cost). Cause not traced.
-10. Sleep (default off): a ball on a flipper never sleeps (bats have no rest check). Whether sleep becomes default: user.
+39. Stress v2 cost over rule 5: worst 7-cycle window 5.97 ms focused (limit 3 ms), worst cycle 1.86 ms, test driver taken out (skirt-lead log, cost read; 2026-12-07). Cause not traced.
 13. Moving script/animated primitives: details from the user.
 27. Shared stop piece (runs/2026-11-22-stops/design.md): (a) done d408b70ac; (b) on branch stops-wip (ad9578d64), not merged: fix the released-row search first (s4_results 5-6). Then (c) = 1.52 (user 11-22).
-61. Never use a ball's rounded VPX position (user 12-06): reach tests read posStart (float m_pos: Regather part 1, GatherNonMesh, EngageImpl, CullPrepare); use the exact owned centre. After the contact table.
+61. Never use a ball's rounded VPX position (user 12-06): reach tests read posStart (float m_pos: Regather part 1, GatherNonMesh, EngageImpl, CullPrepare); use the exact owned centre.
 63. local_hit and hit_law_end without zero points (user 12-07: keep both): each ends a hit while the rubber is still pressed in; model the rubber's recovery after a hit so the leftover stores no energy. Off and warned until then (ReadsDesign 1).
 60. BodyAxis stops (gates, spinners, disc): bounce or stay uses a force from the last step's speed change over its length (bodypart.h:387), so it depends on step size; gap stops fixed 11-22. Paper only. With 27.
 32. Env switches that change behaviour (rule: diagnostics only): VPX_PREVENT, VPX_VISCOELASTIC. Remove each or make it an ini key.
@@ -39,17 +36,15 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 30. part_guess_accel (default off): design evaluation for all moving parts, then a test plan if kept. After the shared-engine items, unless one of them needs it.
 42. Step halvings: recheck the 11-15 repro: slow ball rocking on a slope below the flippers, 1,269 halvings (runs/2026-11-15-finder-P6b3/drive_burst.txt).
 43. After the finder work (1.34): tables/turn table/turn table test 4 (user's worst-case table) runs slower on today's build than on the 11-09 build (user's play). Measure both on one machine and find the cause.
-48. Joint zero floor (built f1397fb66): paper check that a joint of 3+ wires never adds energy at the raise between cycles; shared-line negative terms get no floor.
 41. Magnet pull in the energy reach is taken at the ball's place, not the largest over its travel: a true bound needs current, saturation, in-winding and per-type terms. Re-looks while a magnet is on (stress C1).
-49. Jacobian: rolling resistance's torque has no slope with depth (Kr ~ a^3, its damper, its turn at the limit); every contact. Measured 1e-4 of the row (runs/2026-11-19-standup-p2/fix2).
-50. Mid-probe slopes left after push_average (static surfaces fixed, bca6c9925): moving parts (0.36 of the row at a stand-up face crossing, fix2), ball pairs, terms path; friction plane still the mid normal, flips at a corner tie (runs/2026-11-23-lead19/endslope).
-52. Stop search -> event prediction: one predictor for part stops and every ball touch on the shared path (runs/2026-11-22-touch-predict). Design of 11-21 reused, drop-axis code not.
+50. Mid-probe only (groupstep.h ~11130, ~10134): Newton block of moving parts (not jet, not 2+-peak meshes) and ball pairs; push direction of parts, pairs, wire terms; friction plane, flips at a corner tie (lead19/endslope; skirt-lead log).
+52. touch_predict (built 6988fb3e1, default 1: part stops and ball touches on one go-back): accept, then delete touch_predict 0 and the stop-search net.
 54. Playfield and turntable damp the bounce by their own alpha law (contacthost.cpp LoadPlayfieldSettings, TurntableSettings); every other hard surface uses the viscoelastic law: use the shared one (user 2026-11-21). Needs a playfield restitution (see 9.7).
 53. One 'on the stop' rule for the engine (design 1.52 Q7): 35 checks and 5+ nearness constants decide it today (runs/2026-11-21-onstop-read/onstop.md). Paper first.
-64. Static surfaces (user 12-07): StaticSurfaceDesign agreed, paper done; next: the code plan.
+64. Static surfaces (StaticSurfaceDesign 7): pieces 4-5 (curves) left; see Now.
 66. Contact radius accuracy (runs/2026-12-07-static-paper 5-7): EffectiveRadius lacks Hertz's elliptic correction (7-14 % soft on oval contacts); KappaEff (bumper, cap, rod, autoplunger) is not Hertz (+36-150 %); a touch keeps its start radius across an edge (rule along the ball-centre path).
 58. Rolling resistance on every hard surface (user 12-05): only the playfield has the 0.003 floor (contacthost.h:44).
-55. Cost of a ball: 21 us/cycle on the bench (stock 2.5), ~90 in play; worst-cycle steps: bounces 49 %, seats 21 % (the old jet skirt with mass), approach 17 % (1.52), steady 11 % (step-inventory). Bounce: one impulse at touch. Evaluations per object per cycle up to 598 (Hgo2_19, time3).
+55. Cost of a ball: 21 us/cycle on the bench (stock 2.5), ~90 in play; the step breakdown (step-inventory) predates the massless skirt and touch_predict: re-measure on the head. Bounce: one impulse at touch. Evaluations per object per cycle up to 598 (Hgo2_19, time3).
 
 ## 2. Flippers
 1. Rubber separation at the end stop: details from the user.
@@ -73,15 +68,14 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 
 ## 4. Jet bumpers (JetBumperDesign.txt; lead log runs/2026-12-07-skirt-lead/log.md)
 2. Ring performance overhaul (user 12-07), likely the worst-performing part: worst Gorgar cycle = BottomJet ring kick on its contact clock; ring kick ~45 % of struck-cycle steps (runs/2026-11-23-struck-skirt). Read-in: runs/2026-12-07-skirt-lead/ring_cost_read.md.
-3. Ring geometry (user 12-02): measured OD 62.23, ID 46.99, rise 7.87 mm (45.9 deg; PartData 3); the code has mesh values 63.5 / 45 / 7.7 (39.8 deg, contactbumper.h:182-183). Set the measured values.
-4. Ring stops (user 11-23): pinned dead or bounce? Today elasticity 0.4 rest / 0.3 coil stop, code defaults, not measured (contactbumper.h:58). Kept on the bounce rule (touch-predict 3.2d rule 1) until investigated.
+3. Ring geometry (user 12-02): measured OD 62.23, ID 46.99, rise 7.87 mm (45.9 deg; PartData 3); the code has mesh values 63.5 / 45 / 7.7 (39.8 deg, contactbumper.h:44-46). Set the measured values.
+4. Ring stops (user 11-23): pinned dead or bounce? Today elasticity 0.4 rest / 0.3 coil stop, code defaults, not measured (contactbumper.h:55). Kept on the bounce rule (touch-predict 3.2d rule 1) until investigated.
 5. Centre body: its curvature slopes (nh 3) are checked on paper only (paper 33): on Gorgar the table's cap mesh covers it. Test on a table without a cap object.
 
 ## 5. Gates and spinners
 1. Cases not covered: gate_hold, gap_back, overlap, spinner switches on a table, two-way and plate gates.
-2. Cost over 30 us; stops as impact law.
+2. Cost over 30 us.
 5. Redraw to match the real parts.
-6. Deep late contacts on gates (Gate002 317 um at 1.08 m/s); check the reach test's missing part acceleration (runs/2026-11-10-reach-accel/design.md section 4).
 7. Plate gates: bottom edge at or above the ball's centre at rest, the wire-gate rule (user 2026-11-19). Today 20 mm from a 31.75 mm pivot puts it 1.1 mm below at the 15 deg rest: a back hit lifts the ball over Gorgar Ramp2 (runs/2026-11-19-laptop-lead/gate).
 8. Ball-gate restitution comes from the stock Elasticity (Gorgar 1.1 gives damping 0, no loss in the contact); needs a physical steel-on-steel value (user 2026-11-19).
 
@@ -95,11 +89,7 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 ## 8. Testing
 1. Accuracy bench: add speed error (arrival timing). 24 bounce step faults, all under 1 mm, parked by the user (judge_RA3).
 5. MCP server (later).
-9. 750 bench: 4 energy lines (Hgo1_2, Hgo1_29 87.1 mJ; Hgo2_55 24.9; Hgo2_66 53.4) = ball 2.3-3.8 mm in Rubber4 at first sight; likely replay starting mid-hit (inferred). Confirm, then start earlier or declare (rule 10b).
-8. Build-compare script compiles /fp:precise by default, so a reported difference is logic, not rounding (ModelStandards trap: a byte difference is not a logic difference).
-10. A state carries between replays in one chunk: Hgo5_77 differs only after earlier balls change, identical when run alone; find what carries over (runs/2026-11-10-old-loop/results_piece1.txt).
 11. Accuracy bench for moving parts: real hits on flipper bats, jet bumpers, gates, spinners, wire switches and sling plates, judged by impulse against the 1 us reference as the static bench is (today's 750 hits are static surfaces only).
-13. 750 replays: ~390 halvings (408 on 11-19, 389 at 6244dbce1), mostly wire switches sw33 / sw32 with a ball; 0 in full Gorgar play on the same hits: find what the replay start misses.
 
 ## 9. Still stock (ask before converting)
 6. Playfield material values unverified: compare with the user's video of a ball rolling on a playfield.
@@ -111,7 +101,7 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 6. Editor changes to replace the ini files (panels, settings saved in the .vpx); unified off per table for release.
 7. Old keys in 14 inis.
 10. Review ReleasePlan with the user, then PR to the official repo after 3-5.
-13. Old-law switches to delete once accepted (CLAUDE.md): roll/pivot/step_model 0 (stock's copies of converted parts are out of the path: balls fall through; load warns).
+13. Old-law switches to delete once accepted (CLAUDE.md): roll_model / step_model 0 (stock's copies of converted parts are out of the path: balls fall through; load warns).
 
 ## 11. Switches and triggers
 1. Light-part contact cost (limit 30 us): wire switch 54-181 us, Button 271 us (runs/2026-11-10-rollover/S1); drop target 3 m/s ~180 us, its pinch ring is physical (runs/2026-11-19-drop-rattle). Midpoint solver follows the ball-on-part clock: needs another solver class. Parked to N10.
