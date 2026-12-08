@@ -1221,7 +1221,8 @@ namespace RubberContact
       double d;      // depth, m
       V3 n;          // the depth's gradient direction at the piece (surface -> ball centre)
       int order;     // on equal depths: pieces (0) before the humps that join them (1)
-      double r = 0.0;   // peak_slope: the distance from the ball's centre to the piece's nearest point, about which n turns as the ball moves (0: a face's inside, n fixed)
+      double r = 0.0;   // peak_slope: the distance from the ball's centre to the piece's nearest point, about which n turns as the ball moves (0: a face's inside, n fixed); piece 5a:
+                        // signed, < 0 inside a concave surface (a groove's cylinder: -rho, the turn about its axis on the ball's side: Hessian +(I - n n^T - t t^T) / rho)
       V3 t;             // patch_friction (C4): a line piece's unit axis (tube segment, mesh edge inside its ends): n turns by (I - n n^T - t t^T) / r; 0 a joint or vertex
    };
 
@@ -1257,6 +1258,7 @@ namespace RubberContact
       V3 a, b;
       V3 c;   // level_stiffness (fault B2): kind 3, a mesh face's own triangle a-b-c (PieceData only; its depth elsewhere from its closest point, ClosestOnTriangle)
       const RegionShape *reg = nullptr;   // static features piece 4: kind 4, a flat region (PieceData only): its nearest point RegionNearest (the plane's foot inside the outline, else the outline's nearest point)
+                                          // piece 5a: kind 5, a groove's cylinder (piece and patch): a its axis point, b its unit axis times its radius; nearest point GrooveNearest
    };
    // level_stiffness (B-lin, plan 2.4b): one pressed piece beside its id: its depth (as a probe's delta), its normal (the depth's gradient direction), its own
    // signed geometry (PieceGeo, as above for the piece itself; a mesh face: kind 3, its triangle) and its two neighbours in the merge tree (static from the ids: a mesh edge -(1 + 3 t + e) joins faces t and
@@ -1663,6 +1665,17 @@ namespace RubberContact
       double d = 0.0;
       const Outline2D *out = nullptr;
    };
+   // piece 5a: a groove's cylinder (PieceGeo kind 5: a0 a point of its axis, uR its unit axis times its radius Rg): the surface point toward c, f + (c - f) Rg / rho (f c's foot on
+   // the axis, rho = |c - f|; on the axis: f + Rg along any normal, none chosen: f itself). Its held range is the read's (CoreSurf::GrooveFeat), not tested here
+   inline V3 GrooveNearest(const V3 &a0, const V3 &uR, const V3 &c)
+   {
+      const double Rg = uR.Length();
+      if (!(Rg > 0.0))
+         return a0;
+      const V3 u = uR / Rg, f = a0 + u * (c - a0).Dot(u), r = c - f;
+      const double rho = r.Length();
+      return rho > 1e-12 ? f + r * (Rg / rho) : f;
+   }
    // a region's nearest point to c, closed form on the region's own geometry (a plane polygon): c's foot on the plane where the region holds c's projection (Outline2D::Holds, the
    // read's rule), else the outline's nearest point in the plane (the foot being outside the region), so the two meet on the outline
    inline V3 RegionNearest(const RegionShape &r, const V3 &c)

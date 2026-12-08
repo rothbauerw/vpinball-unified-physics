@@ -236,6 +236,47 @@ namespace CoreSurf
       int parts = 1;          // outline edges merged into it
       bool from3 = false;     // from an edge on 3+ faces (LinkFaces' pairing)
    };
+   // piece 5a (StaticSurfaceDesign 7.3 piece 5, lead decisions 2026-12-08): a groove cut (meshholes.h DrawnHole::groove) read as its true circular cylinder: radius Rg about the axis
+   // a0 + u s (a0 at the square end, u up the lane rising by the cut's dMax per length), the solid outside it, 0 <= s <= len. At a point c: f = a0 + u s its foot on the axis (s =
+   // (c - a0) . u), rho = |c - f|, m = (c - f) / rho; it holds c where its surface point f + m Rg lies in plan at 0 <= sp <= Lg and at or below the top (z <= top: else the rim edges, the top
+   // or the end wall take it). Depth for a ball of radius R: rho + R - Rg; normal (into the ball) -m; principal radii -Rg across the axis, infinite along it; the depth's Hessian
+   // (I - m m^T - u u^T) / rho (a turn about the axis at distance -rho: BarNode r = -rho, t = u). Its replaced floor faces leave the regions (Object::grooveOf). Feature ids after
+   // the corners: regions, edges, corners, then the grooves
+   // The held range is in plan (brief_5a2 decision 5; the cut's s, meshholes.cpp: its square end a vertical plane at s = 0): sp = (p - a0) . up, up the unit plan direction
+   // up the lane, 0 <= sp <= Lg (the plan length), for the surface point (HoldsAt) and the floor faces' and rim's vertices (MarkGrooveFaces, BuildFeatLinks)
+   struct GrooveFeat
+   {
+      std::string name;
+      V3 a0, u, up, lo, hi;
+      double Rg = 0.0, len = 0.0, Lg = 0.0, top = 0.0;
+      int faces = 0, rimEdges = 0, rimCorners = 0;   // (the log: the floor faces it replaces, the edges and corners it bounds)
+      // c's foot on the axis: s, rho and the unit m = (c - f) / rho; false on the axis (rho 0: no direction)
+      bool Foot(const V3 &c, double &s, double &rho, V3 &m) const
+      {
+         s = (c - a0).Dot(u);
+         const V3 r = c - (a0 + u * s);
+         rho = r.Length();
+         if (!(rho > 1e-12))
+            return false;
+         m = r / rho;
+         return true;
+      }
+      // a point's s in plan (0 at the square end, Lg at the top end)
+      double PlanS(const V3 &p) const { return (p - a0).Dot(up); }
+      // its surface point in direction m from the foot at s (along the axis) is on the cylinder's held part: in plan 0 <= sp <= Lg, at or below the top
+      bool HoldsAt(const double s, const V3 &m) const
+      {
+         const V3 q = a0 + u * s + m * Rg;
+         const double sp = PlanS(q);
+         return sp >= 0.0 && sp <= Lg && q.z <= top;
+      }
+      bool Holds(const V3 &c) const
+      {
+         double s, rho;
+         V3 m;
+         return Foot(c, s, rho, m) && HoldsAt(s, m);
+      }
+   };
    // static features piece 2 (compare mode only, VPX_FEATURE_COMPARE=1; built at load by BuildFeatLinks when it is on, else empty): each corner's edges, each outline mesh edge's
    // edge feature (for today's piece ids), each welded vertex's corner or (inside a merged edge) its edge feature, and the object's float band
    struct FeatLinks
@@ -249,6 +290,11 @@ namespace CoreSurf
                                                 // oriented, no face of the region on the edge found)
       std::vector<double> fBand;                // piece 2b, per feature: the float band FitBand at its region's size (an edge: the larger of its regions'; a corner: of its edges')
       int unoriented = 0;                       // edge feature sides left without t (counted at build; the read then treats that side as passed)
+      // piece 5a (lead decision 3): per edge feature, the groove it bounds (-1 none: an open edge whose both ends lie on a groove's held boundary) and tG, the cylinder's tangent there
+      // normal to the edge pointing into the groove (the pressing rule's t for the cylinder side); per corner, the groove it bounds (-1 none: the cylinder is an incident surface,
+      // it presses only where the groove does not hold c, as an incident region)
+      std::vector<int> gEdge, gCorner;
+      std::vector<V3> tG;
    };
    struct Features
    {
@@ -256,7 +302,8 @@ namespace CoreSurf
       std::vector<Region> regions;
       std::vector<EdgeFeat> edges;
       std::vector<int> corners;                // welded vertex ids: each edge feature's ends, once
-      std::vector<int> regionOf;               // per face: its region (-1: a face without area)
+      std::vector<GrooveFeat> grooves;         // piece 5a: the groove cylinders (ids after the corners)
+      std::vector<int> regionOf;               // per face: its region (-1: a face without area or a groove's floor face)
       std::vector<RubberContact::RegionShape> shapes;   // piece 4, per region: its plain geometry for the engine's pieces (PieceGeo kind 4; BuildFeatLinks, after which nothing moves)
       std::vector<RubberContact::FinderNode> nodes;   // the box tree over the features (region: its faces' box; edge: its segment's; corner: its point)
       std::vector<int> order;
@@ -264,7 +311,8 @@ namespace CoreSurf
       int tjDropped = 0, tjMixed = 0, runSplits = 0;   // piece 3: open runs dropped as T-junction remnants / with only some pieces so; chains cut where a vertex left the run's chord
       double meanOutline = 0.0, buildMs = 0.0;
       size_t bytes = 0;
-      int Count() const { return (int)(regions.size() + edges.size() + corners.size()); }
+      int Count() const { return (int)(regions.size() + edges.size() + corners.size() + grooves.size()); }
+      int GrooveBase() const { return (int)(regions.size() + edges.size() + corners.size()); }   // piece 5a: the first groove's id
       // the check (core_surfaces 2)
       long samples = 0, kindMism = 0, idxMiss = 0, idxDiff = 0;
       double worst = 0.0, worstBand = 0.0;
@@ -283,6 +331,7 @@ namespace CoreSurf
       std::vector<char> ok;
       std::vector<int> flatOf;
       std::vector<int> cylOf;                // per face: the exact cylinder that replaces it (-1: a face piece 3 reads)
+      std::vector<int> grooveOf;             // piece 5a, per face: the groove cylinder (Features::grooves) that replaces it as a floor face (-1 none; MarkGrooveFaces)
       std::vector<Hole> holes;
       std::vector<std::array<int, 2>> left;   // per ring, then per cylinder (Report): faces piece 3 reads with every vertex within 0.5 mm of that shape
       std::vector<Flat> flats;
@@ -760,7 +809,60 @@ namespace CoreSurf
          hi = V3(std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z));
          return;
       }
+      if (id >= ft.GrooveBase())   // piece 5a: a groove's held surface's box (MarkGrooveFaces)
+      {
+         lo = ft.grooves[id - ft.GrooveBase()].lo;
+         hi = ft.grooves[id - ft.GrooveBase()].hi;
+         return;
+      }
       lo = hi = o.vtx[ft.corners[id - R - E]];
+   }
+   // piece 5a: each groove's box (its held surface: the square end's arc from rim to rim and the axis's end at len, where it leaves the top) and the floor faces it replaces: every
+   // face with area whose three vertices lie within 0.1 mm of the cylinder (the strips' creases stand 20 um off it), in plan at -0.1 mm <= sp <= Lg + 0.1 mm and at most 0.1 mm over the
+   // top, its centre below the top (not a top face along the rim) and its normal within 10 deg of the cylinder's there (not the square end's vertical faces)
+   inline void MarkGrooveFaces(Object &o)
+   {
+      Features &ft = o.feat;
+      o.grooveOf.assign(o.faces.size(), -1);
+      constexpr double kBand = 1e-4, kCosNormal = 0.984807753;   // (cos 10 deg)
+      for (int gi = 0; gi < (int)ft.grooves.size(); gi++)
+      {
+         GrooveFeat &g = ft.grooves[gi];
+         // the box: the rim at s = 0 (where the cylinder meets the top, both sides), the bottom at s = 0, the axis's end at len (its lowest point there at or over the top)
+         const V3 side = V3(-g.u.y, g.u.x, 0.0) / std::max(1e-12, std::hypot(g.u.x, g.u.y));
+         const double h0 = g.a0.z - g.top, w0 = h0 < g.Rg ? std::sqrt(g.Rg * g.Rg - h0 * h0) : 0.0;
+         const V3 a1 = g.a0 + g.u * g.len;
+         V3 pts[5] = { V3(g.a0.x, g.a0.y, g.top) + side * w0, V3(g.a0.x, g.a0.y, g.top) - side * w0, V3(g.a0.x, g.a0.y, g.a0.z - g.Rg), V3(a1.x, a1.y, std::min(g.top, a1.z - g.Rg)), V3(a1.x, a1.y, g.top) };
+         g.lo = g.hi = pts[0];
+         for (const V3 &p : pts)
+         {
+            g.lo = V3(std::min(g.lo.x, p.x), std::min(g.lo.y, p.y), std::min(g.lo.z, p.z));
+            g.hi = V3(std::max(g.hi.x, p.x), std::max(g.hi.y, p.y), std::max(g.hi.z, p.z));
+         }
+         g.lo = g.lo - V3(kBand, kBand, kBand);
+         g.hi = g.hi + V3(kBand, kBand, kBand);
+         for (int f = 0; f < (int)o.faces.size(); f++)
+         {
+            if (!o.ok[f] || o.grooveOf[f] >= 0)
+               continue;
+            const SurfaceTri &t = o.faces[f];
+            bool on = true;
+            for (const V3 *v : { &t.a, &t.b, &t.c })
+            {
+               double s, rho;
+               V3 m;
+               const double sp = g.PlanS(*v);   // (s in plan: brief_5a2 decision 5)
+               on = on && g.Foot(*v, s, rho, m) && std::abs(rho - g.Rg) <= kBand && sp >= -kBand && sp <= g.Lg + kBand && v->z <= g.top + kBand;
+            }
+            const V3 cc = (t.a + t.b + t.c) / 3.0;
+            double s, rho;
+            V3 m;
+            if (!on || !(cc.z < g.top - 1e-6) || !g.Foot(cc, s, rho, m) || std::abs(t.n.Dot(m)) < kCosNormal)
+               continue;
+            o.grooveOf[f] = gi;
+            g.faces++;
+         }
+      }
    }
    inline void BuildFeatures(Object &o)
    {
@@ -768,11 +870,13 @@ namespace CoreSurf
       const std::vector<SurfaceTri> &tris = o.faces;
       const auto &vid = o.tri;
       const int F = (int)tris.size(), nv = (int)o.vtx.size();
+      // piece 5a: a groove's floor face (MarkGrooveFaces) leaves the regions: the cylinder reads it; its edges to kept faces become open edges of theirs
+      const auto use = [&o](const int f) { return o.ok[f] && (o.grooveOf.empty() || o.grooveOf[f] < 0); };
       // every face with area, every edge: (lower id, higher id) -> faces on it, in face order
       EdgeMap all;
       all.reserve((size_t)F * 2);
       for (int f = 0; f < F; f++)
-         if (o.ok[f])
+         if (use(f))
             for (int e = 0; e < 3; e++)
                all[EKey(vid[f][e], vid[f][(e + 1) % 3])].push_back({ f, e });
       // regions: the flats as built, then the faces a hole's exact wall replaces grown the same way (GrowFlats over the whole mesh's edges, those faces the candidates)
@@ -783,7 +887,11 @@ namespace CoreSurf
          r.d = fl.d;
          Basis(r.n, r.e1, r.e2);
          r.flat = flat;
-         r.faces = fl.faces;
+         for (const int f : fl.faces)   // (piece 5a: less a groove's floor faces; none left: no region)
+            if (o.grooveOf.empty() || o.grooveOf[f] < 0)
+               r.faces.push_back(f);
+         if (r.faces.empty())
+            return;
          r.lo = V3(INFINITY, INFINITY, INFINITY);
          r.hi = V3(-INFINITY, -INFINITY, -INFINITY);
          for (const int f : r.faces)
@@ -801,7 +909,7 @@ namespace CoreSurf
       {
          std::vector<char> cand(F, 0);
          for (int f = 0; f < F; f++)
-            cand[f] = o.ok[f] && o.cylOf[f] >= 0;
+            cand[f] = use(f) && o.cylOf[f] >= 0;
          std::vector<int> flatOf2;
          std::vector<Flat> extra;
          GrowFlats(tris, vid, o.vtx, all, cand, flatOf2, extra);
@@ -809,7 +917,7 @@ namespace CoreSurf
             addRegion(fl, -1);
       }
       for (int f = 0; f < F; f++)
-         ft.noRegion += o.ok[f] && ft.regionOf[f] < 0;   // (none expected)
+         ft.noRegion += use(f) && ft.regionOf[f] < 0;   // (none expected)
       // outline edges: each mesh edge between two regions (LinkFaces' pairing, also on edges of 3+ faces) or open (no partner), each once, in face order
       std::vector<std::array<int, 3>> nb;
       std::vector<std::array<int8_t, 3>> fold;
@@ -817,7 +925,7 @@ namespace CoreSurf
       struct Piece { int a, b, ra, rb; bool from3; int f; };   // (f: the face it was made from)
       std::vector<Piece> pc;
       for (int f = 0; f < F; f++)
-         if (o.ok[f])
+         if (use(f))
             for (int e = 0; e < 3; e++)
             {
                const int a = vid[f][e], b = vid[f][(e + 1) % 3], ra = ft.regionOf[f];
@@ -828,6 +936,8 @@ namespace CoreSurf
                   ft.degPartner++;   // paired with a face without area: open here
                   g = -1;
                }
+               if (g >= 0 && !use(g))
+                  g = -1;   // (piece 5a: paired with a groove's floor face: open here, the groove's rim or end)
                if (g >= 0)
                {
                   const int rb = ft.regionOf[g];
@@ -1407,6 +1517,8 @@ namespace CoreSurf
       const double t = (p - a).Dot(d) / dd;
       return t > 0.0 && t < 1.0 ? (p - (a + d * t)).Length() : 1e30;
    }
+   // piece 5a (brief_5a2 decision 6): the grooves are left out of this check (core_surfaces 2): it compares today's face kinds (region, edge, corner) and the index for those
+   // only (N = GrooveBase); a sample near a groove's floor faces finds no feature of its own kind there
    inline void CheckFeatures(Object &o)
    {
       Features &ft = o.feat;
@@ -1417,7 +1529,7 @@ namespace CoreSurf
       for (const V3 &v : o.vtx)
          M = std::max(M, MaxAbs(v));
       const double band = std::sqrt(3.0) * std::ldexp(M, -24) * 4.0;   // as Check: FlatHeight's band at the object's size
-      const int R = (int)ft.regions.size(), E = (int)ft.edges.size(), N = ft.Count(), F = (int)o.faces.size();
+      const int R = (int)ft.regions.size(), E = (int)ft.edges.size(), N = ft.GrooveBase(), F = (int)o.faces.size();   // (piece 5a: the grooves left out)
       // today's kinds read on the features: each region's outline edges and vertices, the corners
       std::unordered_map<uint64_t, std::vector<int>> outE;
       std::vector<std::vector<int>> outV(o.vtx.size());
@@ -1509,6 +1621,7 @@ namespace CoreSurf
          const double r = kBallR + 2e-3, r2 = r * r;
          found.clear();
          RubberContact::QueryTree(ft.nodes, ft.order, [&o](const int i, V3 &lo, V3 &hi) { FeatureBox(o, i, lo, hi); }, p, r2, found);
+         found.erase(std::remove_if(found.begin(), found.end(), [N](const int i) { return i >= N; }), found.end());   // (piece 5a: the grooves are not in this check)
          std::sort(found.begin(), found.end());
          scan.clear();
          for (int i = 0; i < N; i++)
@@ -1668,6 +1781,62 @@ namespace CoreSurf
          sh.out = &ft.regions[r].out2;   // (regions are not added to after this)
          BuildOutline2D(ft.regions[r], o.vtx);   // (lead 24 cost fix)
       }
+      // piece 5a (lead decision 3): the edges and corners on a groove's held boundary (the rim along the top, the square end's bottom): an open edge whose both ends lie within
+      // 0.1 mm of the cylinder in plan at -0.1 mm <= sp <= Lg + 0.1 mm and at most 0.1 mm over the top; tG the cylinder's tangent at its middle, normal to the edge, on the side where the
+      // cylinder holds (tested 0.5 mm along it): the edge presses only where (c - p) . tG <= 0. A corner whose vertex lies so: the cylinder is an incident surface (it presses only
+      // where the groove does not hold c)
+      L.gEdge.assign(E, -1);
+      L.tG.assign(E, V3());
+      L.gCorner.assign(NC, -1);
+      {
+         constexpr double kBand = 1e-4, kSide = 5e-4;
+         const auto onBound = [&](const GrooveFeat &g, const V3 &v) {
+            double s, rho;
+            V3 m;
+            const double sp = g.PlanS(v);   // (s in plan: brief_5a2 decision 5)
+            return g.Foot(v, s, rho, m) && std::abs(rho - g.Rg) <= kBand && sp >= -kBand && sp <= g.Lg + kBand && v.z <= g.top + kBand;
+         };
+         for (int gi = 0; gi < (int)ft.grooves.size(); gi++)
+         {
+            GrooveFeat &g = ft.grooves[gi];
+            L.fBand[ft.GrooveBase() + gi] = FitBand(std::max(MaxAbs(g.lo), MaxAbs(g.hi)));
+            for (int i = 0; i < E; i++)
+            {
+               const EdgeFeat &ef = ft.edges[i];
+               if (ef.rb >= 0 || L.gEdge[i] >= 0 || !onBound(g, o.vtx[ef.v0]) || !onBound(g, o.vtx[ef.v1]))
+                  continue;
+               const V3 p = (o.vtx[ef.v0] + o.vtx[ef.v1]) * 0.5, ed = o.vtx[ef.v1] - o.vtx[ef.v0];
+               double s, rho;
+               V3 m;
+               if (!g.Foot(p, s, rho, m))
+                  continue;
+               V3 t = m.Cross(ed);   // (in the cylinder's tangent plane at p, normal to the edge)
+               const double tl = t.Length();
+               if (!(tl > 0.0))
+                  continue;
+               t = t / tl;
+               const V3 q = g.a0 + g.u * s + m * g.Rg;   // (p's point on the cylinder)
+               const bool plus = g.Holds(q + t * kSide - m * kSide), minus = g.Holds(q - t * kSide - m * kSide);
+               if (plus == minus)
+                  continue;   // (neither or both sides held: not on its boundary)
+               L.gEdge[i] = gi;
+               L.tG[i] = plus ? t : t * -1.0;
+               g.rimEdges++;
+            }
+            for (int k = 0; k < NC; k++)
+               if (L.gCorner[k] < 0 && onBound(g, o.vtx[ft.corners[k]]))
+               {
+                  bool bounds = false;   // (one of its edges bounds the groove)
+                  for (int x = L.cOff[k]; x < L.cOff[k + 1]; x++)
+                     bounds = bounds || L.gEdge[L.cEdge[x] - R] == gi;
+                  if (bounds)
+                  {
+                     L.gCorner[k] = gi;
+                     g.rimCorners++;
+                  }
+               }
+         }
+      }
       FeatEpoch()++;   // (a region test kept from before this build is not reused)
    }
    // a region holds the point c (closed: on its outline counts as inside, 1e-12 m in its plane, by squared distance): c's projection lies inside its loops (Outline2D::Holds,
@@ -1726,6 +1895,11 @@ namespace CoreSurf
       reffFar = 0.0;
       if (id < NR)
          return reffFar = R;
+      if (id >= ft.GrooveBase())   // piece 5a (lead decision 2): inside a cylinder, 1/R1 = 1/R - 1/Rg across its axis, R2 = R along it: sqrt(R1 R2) (34.8 mm for R 13.49, Rg 15.875 mm)
+      {
+         const double k1 = 1.0 / R - 1.0 / ft.grooves[id - ft.GrooveBase()].Rg;
+         return reffFar = std::sqrt(R / std::max(k1, 1e-9));
+      }
       if (id < NR + NE)
       {
          const EdgeFeat &ef = ft.edges[id - NR];
@@ -1797,7 +1971,7 @@ namespace CoreSurf
       using RubberContact::BarNode;
       const Features &ft = o.feat;
       const FeatLinks &L = ft.links;
-      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
+      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size(), GB = ft.GrooveBase();
       out.overlap = false;
       out.peaks = 0;
       out.delta = 0.0;   // piece 2b: no stale merged answer on a read that presses nothing
@@ -1864,13 +2038,13 @@ namespace CoreSurf
             const V3 &a = o.vtx[ef.v0], &b = o.vtx[ef.v1];
             const V3 q = RubberContact::SegNearest(a, b, c), dv = c - q;
             const double dist = dv.Length();
-            if (dist >= R || dist <= 1e-12 || dv.Dot(L.tA[i - NR]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[i - NR]) > 0.0))
-               continue;   // (piece 2b: c outside the edge's normal cone)
+            if (dist >= R || dist <= 1e-12 || dv.Dot(L.tA[i - NR]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[i - NR]) > 0.0) || (L.gEdge[i - NR] >= 0 && dv.Dot(L.tG[i - NR]) > 0.0))
+               continue;   // (piece 2b: c outside the edge's normal cone; piece 5a: or on a groove's side of it)
             const V3 ax = b - a;
             add(i, dist, dv / dist, 0, dist, ax / ax.Length());
          }
       for (const int i : found)   // corners
-         if (i >= NR + NE)
+         if (i >= NR + NE && i < GB)
          {
             const V3 &v = o.vtx[ft.corners[i - NR - NE]], dv = c - v;
             const double dist = dv.Length();
@@ -1884,8 +2058,20 @@ namespace CoreSurf
                const V3 d = ef.v0 == ft.corners[k] ? o.vtx[ef.v1] - o.vtx[ef.v0] : o.vtx[ef.v0] - o.vtx[ef.v1];
                held = dv.Dot(d) > 0.0 || regionHolds(ef.ra) || regionHolds(ef.rb);
             }
+            if (!held && L.gCorner[k] >= 0)   // piece 5a: a groove that holds c (an incident surface)
+               held = ft.grooves[L.gCorner[k]].Holds(c);
             if (!held)
                add(i, dist, dv / dist, 0, dist, V3());
+         }
+      for (const int i : found)   // piece 5a: grooves, where they hold c: depth rho + R - Rg, normal toward the axis, turning about it at -rho (lead decisions 2, 4)
+         if (i >= GB)
+         {
+            const GrooveFeat &g = ft.grooves[i - GB];
+            double s, rho;
+            V3 m;
+            if (!g.Foot(c, s, rho, m) || !g.HoldsAt(s, m) || !(rho + R - g.Rg > 0.0))
+               continue;
+            add(i, g.Rg - rho, m * -1.0, 0, -rho, g.u);
          }
       for (const int i : found)   // humps: a crease edge between two pressing regions, at its segment's depth when pressed
          if (i >= NR && i < NR + NE)
@@ -1990,7 +2176,7 @@ namespace CoreSurf
    inline bool FeatureNearest(const Object &o, const V3 &c, const std::vector<int> *const list, double &dist, V3 &q, V3 &n, int &id)
    {
       const Features &ft = o.feat;
-      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
+      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size(), GB = ft.GrooveBase();
       double best = INFINITY;
       id = -1;
       const auto one = [&](const int i) {
@@ -2022,6 +2208,21 @@ namespace CoreSurf
             const int v = p.x == a.x && p.y == a.y && p.z == a.z ? ef.v0 : p.x == b.x && p.y == b.y && p.z == b.z ? ef.v1 : -1;   // (SegNearest returns an end's exact bits)
             id = v >= 0 && ft.links.vCorner[v] >= 0 ? ft.links.vCorner[v] : i;
          }
+         else if (i >= GB)   // piece 5a: a groove where it holds c: its surface point (c inside the cylinder: Rg - rho away, n toward the axis)
+         {
+            const GrooveFeat &g = ft.grooves[i - GB];
+            double s, rho;
+            V3 m;
+            if (!g.Foot(c, s, rho, m) || !g.HoldsAt(s, m))
+               return;
+            const double d = std::abs(g.Rg - rho);
+            if (d >= best)
+               return;
+            best = d;
+            q = g.a0 + g.u * s + m * g.Rg;
+            n = m * -1.0;
+            id = i;
+         }
       };
       if (list != nullptr)
       {
@@ -2029,8 +2230,12 @@ namespace CoreSurf
             one(i);
       }
       else
+      {
          for (int i = 0; i < NR + NE; i++)
             one(i);
+         for (int i = GB; i < ft.Count(); i++)
+            one(i);
+      }
       dist = best;
       return id >= 0;
    }
@@ -2066,7 +2271,7 @@ namespace CoreSurf
          }
       return FeatOfMeshEdge(o, f, e);
    }
-   inline char FeatKind(const Object &o, const int id) { return id < 0 ? '-' : id < (int)o.feat.regions.size() ? 'R' : id < (int)(o.feat.regions.size() + o.feat.edges.size()) ? 'E' : 'C'; }
+   inline char FeatKind(const Object &o, const int id) { return id < 0 ? '-' : id < (int)o.feat.regions.size() ? 'R' : id < (int)(o.feat.regions.size() + o.feat.edges.size()) ? 'E' : id < o.feat.GrooveBase() ? 'C' : 'G'; }
 
    // ---- the load's build: one call with every static object (the adapter), the report lines for the log ----
    struct Input
@@ -2078,6 +2283,7 @@ namespace CoreSurf
       double tubeR = 0.0;
       bool band = false;
       std::vector<Hole> holes;   // the round holes cut in this mesh (meshholes.h DrawnHole::round)
+      std::vector<GrooveFeat> grooves;   // piece 5a: the groove cuts in this mesh (meshholes.h DrawnHole::groove; name, a0, u, Rg, len, top)
    };
    inline std::vector<std::string> BuildAll(const std::vector<Input> &in)
    {
@@ -2095,6 +2301,8 @@ namespace CoreSurf
          {
             BuildMesh(o, *x.tris, *x.vid, x.holes);
             const auto fa = std::chrono::steady_clock::now();
+            o.feat.grooves = x.grooves;   // piece 5a: the grooves, their floor faces marked before the regions
+            MarkGrooveFaces(o);
             BuildFeatures(o);
             o.feat.buildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fa).count();
             w.featMs += o.feat.buildMs;
@@ -2170,6 +2378,13 @@ namespace CoreSurf
                              o.name.c_str(), o.kind.c_str(), (int)ft.regions.size(), ft.fromFlats, (int)ft.regions.size() - ft.fromFlats, ft.noRegion, (int)ft.edges.size(), ft.twoRegion, ft.open, ft.pair3, (int)ft.corners.size(),
                              ft.merges, ft.maxOutline, ft.meanOutline, ft.unclosed, ft.inner3, ft.degPartner, ft.bytes, (int)ft.nodes.size(), ft.buildMs);
                rep.push_back(buf);
+               for (int gi = 0; gi < (int)ft.grooves.size(); gi++)   // piece 5a
+               {
+                  const GrooveFeat &g = ft.grooves[gi];
+                  std::snprintf(buf, sizeof(buf), "Core features: %s: groove %s feature G%d: cylinder R %.4f mm, axis (%.4f, %.4f, %.4f) mm dir (%.6f, %.6f, %.6f), length %.3f mm, top z %.4f mm; floor faces replaced %d",
+                                o.name.c_str(), g.name.c_str(), ft.GrooveBase() + gi, g.Rg * 1e3, g.a0.x * 1e3, g.a0.y * 1e3, g.a0.z * 1e3, g.u.x, g.u.y, g.u.z, g.len * 1e3, g.top * 1e3, g.faces);
+                  rep.push_back(buf);
+               }
                if (g_on >= 2)
                {
                   std::string ms;

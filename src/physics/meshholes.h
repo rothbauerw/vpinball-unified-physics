@@ -33,7 +33,12 @@ namespace MeshHoles
       bool round = false;
       double roundX = 0.0, roundY = 0.0, roundR = 0.0;
       int roundN = 0;
-      std::vector<float> wood;             // the wall, floor and side triangles Build emitted (before the T-junction pass), 3 vertices each of 6 floats: x y z (VPX units), along (VPX
+      // piece 5a (StaticSurfaceDesign 7.3 piece 5): a groove cut (one per hole, its first groove outline): the true circular cylinder its floor approximates (VPX units): radius grooveR
+      // about the axis from (grooveX, grooveY) at grooveZc above the top at s = 0 (the square end), running along the unit plan direction (grooveDx, grooveDy) up the lane and rising by
+      // grooveRise over grooveLen (the cut's own dMax per Lg). Core piece 5a (coresurfaces.h GrooveFeat) reads it in place of the floor faces
+      bool groove = false;
+      double grooveX = 0.0, grooveY = 0.0, grooveDx = 0.0, grooveDy = 0.0, grooveR = 0.0, grooveZc = 0.0, grooveLen = 0.0, grooveRise = 0.0;
+      std::vector<float> wood;            // the wall, floor and side triangles Build emitted (before the T-junction pass), 3 vertices each of 6 floats: x y z (VPX units), along (VPX
                                            // units: the rim length on walls, x + y elsewhere), depth below the top (VPX units), kind: 0 a floor (wound to face up), 1 a rim wall (wound to
                                            // face into the hole), 2 a wall under a floor's open edge, 3 a side face (2 and 3: wound either way)
    };

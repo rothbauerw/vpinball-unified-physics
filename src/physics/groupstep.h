@@ -474,7 +474,7 @@ namespace GroupStep
       for (int i = 0; i < np; i++)
       {
          const RubberContact::PeakTerm &t = pk[i];
-         const double sd = std::sqrt(t.d), a = t.s * 1.5 * sd, b = t.r > 0.0 ? t.s * t.d * sd / t.r : 0.0;
+         const double sd = std::sqrt(t.d), a = t.s * 1.5 * sd, b = t.r != 0.0 ? t.s * t.d * sd / t.r : 0.0;   // (piece 5a: r signed, < 0 inside a concave surface)
          const double n[3] = { t.n.x, t.n.y, t.n.z }, ax[3] = { t.t.x, t.t.y, t.t.z };   // C4: a line piece turns by (I - n n^T - t t^T) / r (t = 0: a joint, vertex)
          s25 += t.s * t.d * t.d * sd;
          for (int p = 0; p < 3; p++)
@@ -9244,7 +9244,9 @@ namespace GroupStep
             }
             const HitPatch &R = pat(ref);
             const V3 cR = ref >= n0 ? c1 : c0;
-            const auto dist = [&R](const V3 &c) { return R.gk == 1 ? (c - RubberContact::SegNearest(R.ga, R.gb, c)).Length() : (c - R.ga).Length(); };
+            const auto dist = [&R](const V3 &c) {
+               return R.gk == 1 ? (c - RubberContact::SegNearest(R.ga, R.gb, c)).Length() : R.gk == 5 ? (c - RubberContact::GrooveNearest(R.ga, R.gb, c)).Length() : (c - R.ga).Length();
+            };   // (piece 5a: kind 5 a groove's cylinder)
             const auto plane = [&](const V3 &c) {   // plan 2.5 C1: the reference's deepest piece's signed depth at c (its depth falls as c moves along n)
                return R.gk == 0 ? R.d - R.n.Dot(c - cR) : R.d + dist(cR) - dist(c);
             };
@@ -9462,6 +9464,8 @@ namespace GroupStep
             }
             if (g.kind == 4)   // static features piece 4: a flat region, its plane's foot inside the outline, else the outline's nearest point (closed form)
                return RubberContact::RegionNearest(*g.reg, c);
+            if (g.kind == 5)   // piece 5a: a groove's cylinder, its surface point toward c (closed form)
+               return RubberContact::GrooveNearest(g.a, g.b, c);
             return g.a;
          };
          const auto geoDepth = [&nearOf](const RubberContact::PieceData &p, const V3 &cR, const V3 &c, V3 &grad) {
@@ -11088,7 +11092,7 @@ namespace GroupStep
                                  for (int q = 0; q < 3; q++)
                                     H[p][q] = 0.0;
                         }
-                        else if (hk.one.s != 0.0 && hk.one.r > 0.0)
+                        else if (hk.one.s != 0.0 && hk.one.r != 0.0)   // (piece 5a: r signed, < 0 inside a concave surface)
                         {
                            const double n[3] = { hk.one.n.x, hk.one.n.y, hk.one.n.z }, t[3] = { hk.one.t.x, hk.one.t.y, hk.one.t.z };
                            for (int p = 0; p < 3; p++)
@@ -11254,7 +11258,7 @@ namespace GroupStep
                   for (int q = 0; q < h1.npc && nk < 16; q++)
                   {
                      const int gk = h1.pd[q].g.kind;
-                     kinds[nk++] = gk >= 0 && gk <= 4 ? "PECFR"[gk] : '?';
+                     kinds[nk++] = gk >= 0 && gk <= 5 ? "PECFRG"[gk] : '?';
                   }
                   std::sort(kinds, kinds + nk);
                   if (nk == 0)

@@ -70,6 +70,9 @@ namespace
       std::vector<char> floored;         // per edge (v[i] -> v[i + 1]): a floor face meets the top along it (no wall, not an open rim)
       std::vector<FTri> floor, side;     // floor faces (up) and vertical faces (the groove's square end), depth below the surface
       std::vector<std::array<std::pair<P2, double>, 2>> openFloor;   // floor edges open by design (the ramp floor's edge over the slot's through part)
+      // piece 5a: a groove's true cylinder (m; meshholes.h DrawnHole::groove): axis start (gx, gy) at gZc above the top, unit plan direction (gdx, gdy) up the lane, rising gRise over gLen
+      bool groove = false;
+      double gx = 0.0, gy = 0.0, gdx = 0.0, gdy = 0.0, gR = 0.0, gZc = 0.0, gLen = 0.0, gRise = 0.0;
    };
 
    std::vector<Outline> g_outlines;
@@ -2127,6 +2130,19 @@ void MeshHoles::AddIniCuts(const std::filesystem::path &file)
          }
          for (int j = 1; j < N; j++)   // the square end: a vertical fan from the rim at j = 0
             o.side.push_back({ { Wg(0.0, tj[0]), Wg(0.0, tj[j]), Wg(0.0, tj[j + 1]) }, { 0.0, dj[j], dj[j + 1] } });
+         {   // piece 5a: the true cylinder the strips approximate (lead decision 1): radius Rg about the arc's centre, zc above the top at s = 0, rising by dMax over Lg
+            const P2 a0 = Wg(0.0, 0.0), a1 = Wg(1.0, 0.0);
+            const double dl2 = std::hypot(a1.x - a0.x, a1.y - a0.y);
+            o.groove = dl2 > 0.0;
+            o.gx = a0.x;
+            o.gy = a0.y;
+            o.gdx = dl2 > 0.0 ? (a1.x - a0.x) / dl2 : 0.0;
+            o.gdy = dl2 > 0.0 ? (a1.y - a0.y) / dl2 : 0.0;
+            o.gR = Rg;
+            o.gZc = zc;
+            o.gLen = Lg;
+            o.gRise = dMax;
+         }
          log << "groove length " << lenMm << " mm up the table from x, y (angle 0: -y), depth tapering linearly to 0 at the top end, " << N << " strips, width " << 2.0 * tj[N] * 1e3 << " mm at the top, depth "
              << dMax * 1e3 << " mm at the crease";
       }
@@ -2337,6 +2353,20 @@ void MeshHoles::Build()
          dh.thick = thickM / U;
          dh.physWallTris = 2 * r.nWalls;
          dh.onTop = !(g.size() == 1 && second[std::find(list.begin(), list.end(), g[0]) - list.begin()]);
+         for (const Outline *o : g)   // piece 5a: the group's first groove outline's cylinder (VPX units)
+            if (o->groove)
+            {
+               dh.groove = true;
+               dh.grooveX = o->gx / U;
+               dh.grooveY = o->gy / U;
+               dh.grooveDx = o->gdx;
+               dh.grooveDy = o->gdy;
+               dh.grooveR = o->gR / U;
+               dh.grooveZc = o->gZc / U;
+               dh.grooveLen = o->gLen / U;
+               dh.grooveRise = o->gRise / U;
+               break;
+            }
          made.push_back({ g_drawn.size(), &g });
          g_drawn.push_back(std::move(dh));
          cut += (int)g.size();

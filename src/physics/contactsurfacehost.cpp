@@ -923,6 +923,13 @@ namespace
          g.a = o.vtx[ft.edges[f - NR].v0];
          g.b = o.vtx[ft.edges[f - NR].v1];
       }
+      else if (f >= ft.GrooveBase())   // piece 5a: a groove, kind 5 (piece and patch): a its axis's start, b its unit axis times Rg (rubbercontact.h PieceGeo)
+      {
+         const CoreSurf::GrooveFeat &gr = ft.grooves[f - ft.GrooveBase()];
+         g.kind = 5;
+         g.a = gr.a0;
+         g.b = gr.u * gr.Rg;
+      }
       else
       {
          g.kind = 2;
@@ -1006,7 +1013,7 @@ namespace
                if (f >= NR && f < NR + NE)   // an edge: its two regions
                {
                   d.nbA = FeatPc(ft.edges[f - NR].ra);
-                  d.nbB = FeatPc(ft.edges[f - NR].rb);
+                  d.nbB = FeatPc(ft.links.gEdge[f - NR] >= 0 ? ft.GrooveBase() + ft.links.gEdge[f - NR] : ft.edges[f - NR].rb);   // (piece 5a: an open edge on a groove: the groove)
                }
                pl.id.push_back(FeatPc(f));
                pl.pd.push_back(d);
@@ -1085,9 +1092,19 @@ namespace
             }
             const V3 ab = b - a;
             const double ab2 = ab.Dot(ab), t = ab2 > 0.0 ? (c - a).Dot(ab) / ab2 : -1.0;
-            if (t < 0.0 || t > 1.0 || R - dist > 0.0 || dist <= 1e-12 || dv.Dot(L.tA[i - NR]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[i - NR]) > 0.0))
-               return;   // (its foot off its segment, pressed, or c outside its normal cone)
+            if (t < 0.0 || t > 1.0 || R - dist > 0.0 || dist <= 1e-12 || dv.Dot(L.tA[i - NR]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[i - NR]) > 0.0)
+                || (L.gEdge[i - NR] >= 0 && dv.Dot(L.tG[i - NR]) > 0.0))
+               return;   // (its foot off its segment, pressed, or c outside its normal cone; piece 5a: or on a groove's side)
             out.push_back({ R - dist, dv / dist });
+         }
+         else if (i >= ft.GrooveBase())   // piece 5a: a groove where it holds c and does not press: its gap and normal (toward the axis)
+         {
+            const CoreSurf::GrooveFeat &g = ft.grooves[i - ft.GrooveBase()];
+            double s, rho;
+            V3 m;
+            if (!g.Foot(c, s, rho, m) || !g.HoldsAt(s, m) || rho + R - g.Rg > 0.0)
+               return;
+            out.push_back({ rho + R - g.Rg, m * -1.0 });
          }
          else
          {
@@ -1103,6 +1120,8 @@ namespace
                if (dv.Dot(d) > 0.0 || regionHolds(ef.ra) || regionHolds(ef.rb))
                   return;   // (c outside its cone, or a region holds the foot)
             }
+            if (L.gCorner[k] >= 0 && ft.grooves[L.gCorner[k]].Holds(c))
+               return;   // (piece 5a: a groove holds c)
             out.push_back({ R - dist, dv / dist });
          }
       };
@@ -1130,8 +1149,8 @@ namespace
       const V3 m = c1 - c0;
       double t0, t1;
       const auto one = [&](const int i) {
-         if (i < NR)
-            return;
+         if (i < NR || i >= ft.GrooveBase())
+            return;   // (a region or a groove (piece 5a): a surface, the edges and corners link to it)
          if (i < NR + NE)
          {
             const CoreSurf::EdgeFeat &ef = ft.edges[i - NR];
@@ -1140,6 +1159,8 @@ namespace
                out.push_back({ FeatPc(ef.ra), FeatPc(i), t0, t1 });
                if (ef.rb >= 0)
                   out.push_back({ FeatPc(ef.rb), FeatPc(i), t0, t1 });
+               if (L.gEdge[i - NR] >= 0)   // piece 5a: a groove's rim or end edge to the groove (its other surface)
+                  out.push_back({ FeatPc(ft.GrooveBase() + L.gEdge[i - NR]), FeatPc(i), t0, t1 });
             }
             return;
          }
@@ -2761,6 +2782,19 @@ int ContactSurfaceHost::PathReach(const SurfaceContact &it, const RubberContact:
                const V3 &a = o.vtx[ft.edges[i - NR].v0];
                d2 = RubberContact::PathSegD2(s, d, a, o.vtx[ft.edges[i - NR].v1] - a);
             }
+            else if (i >= ft.GrooveBase())
+            {
+               // piece 5a: a groove: the depth rho + R - Rg is largest at a path end (rho, a distance to a line, is convex along the path); reached where an end's depth is
+               // above 0 and the path's lowest point is under the top by more than 0 (the ball's bottom below the top: the held surface lies below it). Its held range is
+               // not tested along the path (a reach the read then finds clear costs a read, never a miss)
+               const CoreSurf::GrooveFeat &g = ft.grooves[i - ft.GrooveBase()];
+               double ss, rs, re;
+               V3 m;
+               const bool fs = g.Foot(s, ss, rs, m), fe = g.Foot(e, ss, re, m);
+               d2 = INFINITY;
+               if ((!fs || !fe || std::max(rs, re) + R - g.Rg > 0.0) && std::min(s.z, e.z) - R < g.top)
+                  return 1;
+            }
             else
                d2 = RubberContact::PathSegD2(s, d, o.vtx[ft.corners[i - NR - NE]], V3());
             if (d2 < INFINITY && RubberContact::PathWithin(d2, R))
@@ -3850,6 +3884,21 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
                   H.walls = d.walls;
                   x.holes.push_back(H);
                }
+            for (const MeshHoles::DrawnHole &d : MeshHoles::Drawn())   // piece 5a: the grooves cut in this mesh, their true cylinder (meshholes.h DrawnHole::groove), SI
+               if (d.groove && d.onTop && d.hostKind == x.kind && d.hostName == x.name)
+               {
+                  CoreSurf::GrooveFeat G;
+                  G.name = d.name;
+                  G.Rg = d.grooveR * d.unit;
+                  G.top = d.topZ * d.unit;
+                  G.a0 = CoreSurf::V3(d.grooveX * d.unit, d.grooveY * d.unit, (d.topZ + d.grooveZc) * d.unit);
+                  const double L = d.grooveLen * d.unit, rise = d.grooveRise * d.unit, l = std::sqrt(L * L + rise * rise);
+                  G.u = CoreSurf::V3(d.grooveDx * L / l, d.grooveDy * L / l, rise / l);
+                  G.len = l;
+                  G.up = CoreSurf::V3(d.grooveDx, d.grooveDy, 0.0);   // (the held range in plan, brief_5a2 decision 5)
+                  G.Lg = L;
+                  x.grooves.push_back(G);
+               }
          }
          else if (!h->m_ptsSI.empty())
          {
@@ -3876,6 +3925,8 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
                inHost[i]->m_coreObj = k;
                CoreSurf::BuildFeatLinks(CoreSurf::TheWorld().objs[k]);
                unoriented += CoreSurf::TheWorld().objs[k].feat.links.unoriented;
+               for (const CoreSurf::GrooveFeat &g : CoreSurf::TheWorld().objs[k].feat.grooves)   // piece 5a
+                  PLOGI << "Feature build: object " << in[i].name << ": groove " << g.name << ": floor faces replaced " << g.faces << ", rim / end edges bounding it " << g.rimEdges << ", corners " << g.rimCorners;
                {
                   // piece 3 (lead decisions 3a, 3b): open runs dropped as T-junction remnants, runs with only some pieces so, chains cut at the chord test, per object
                   const CoreSurf::Features &f3 = CoreSurf::TheWorld().objs[k].feat;
@@ -4488,6 +4539,15 @@ bool ContactSurfaceHost::OnePlane(const RubberContact::BallSI &bs, const Surface
             if (one >= 0)
                return false;   // (two regions in reach)
             one = i;
+            continue;
+         }
+         if (i >= ft.GrooveBase())   // piece 5a: a groove whose depth is within reach (rho + R - Rg > -reach), held at c or not: not one plane
+         {
+            const CoreSurf::GrooveFeat &g = ft.grooves[i - ft.GrooveBase()];
+            double s, rho;
+            V3 m;
+            if (!g.Foot(c, s, rho, m) || rho + r - g.Rg > 0.0)
+               return false;
             continue;
          }
          dist = i < NR + NE ? (c - RubberContact::SegNearest(o.vtx[ft.edges[i - NR].v0], o.vtx[ft.edges[i - NR].v1], c)).Length() : (c - o.vtx[ft.corners[i - NR - NE]]).Length();
