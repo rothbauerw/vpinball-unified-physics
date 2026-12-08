@@ -271,6 +271,29 @@ namespace StandupFace
          pr.reff = h.reff;
          return pr;
       }
+      // the push-out's read at any radius: the nearest face over every face of the mesh where it is now (SlideMesh::Nearest at the probe's own rest-frame centre c - x a, as ProbeAt
+      // with no move), its true gap (ProbeTriangles, exact at any R), not the merged answer of every pressed patch
+      RubberContact::TubeProbe ProbeNearest(const V3 &c, const double R) const override
+      {
+         RubberContact::TubeProbe pr;
+         if (ProbeOff())   // (the one rule, as Probe)
+         {
+            pr.dist = INFINITY;
+            pr.delta = -INFINITY;
+            return pr;
+         }
+         GroupStep::Hit h;
+         gp.mesh.Nearest(c - gp.mesh.a * gp.x, R, h);
+         pr.seg = 0;
+         pr.normal = h.n;
+         pr.dist = R - h.delta;
+         pr.point = c - h.n * pr.dist;
+         pr.rho = 0.0;
+         pr.delta = h.delta;
+         pr.overlap = h.delta > 0.0;
+         pr.reff = h.reff;
+         return pr;
+      }
       void SurfaceVelocity(const V3 &, V3 &v, V3 &w) const override
       {
          v = gp.n * gp.rate;

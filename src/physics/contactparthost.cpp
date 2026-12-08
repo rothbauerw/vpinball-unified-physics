@@ -120,6 +120,18 @@ RubberContact::TubeProbe ContactPartHost::Probe(const RubberContact::BallSI &bs,
    return m_part->Probe(c);
 }
 
+RubberContact::TubeProbe ContactPartHost::ProbeNearest(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const
+{
+   if (it.partOut)   // (as Probe: the ball cannot reach it)
+   {
+      RubberContact::TubeProbe pr;
+      pr.dist = INFINITY;
+      pr.delta = -INFINITY;
+      return pr;
+   }
+   return m_part->ProbeNearest(c, bs.R);   // (the radius passed, not set: the part's ball, which the solver's reads use, is left as it was)
+}
+
 void ContactPartHost::VelocityAt(const RubberContact::TubeProbe &pr, RubberContact::V3 &v, RubberContact::V3 &w) const
 {
    m_part->SurfaceVelocity(pr.point, v, w);

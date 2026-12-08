@@ -125,6 +125,53 @@ namespace HingeModel
          pr.reff = best.reff;
          return pr;
       }
+      // the push-out's read at any radius: the nearest piece's true depth over every surface. hinge_piece_sum (its terms, HingeGroup::Part::ProbeTerms): the deepest piece's own
+      // depth and normal (terms with s > 0: each wire a capsule, each plate quad its own two triangles; ProbeTerms' bestD), not the union (sum s d^2.5)^0.4, which at R + reach
+      // sums every piece in reach. Off: the probe's own answer, already the nearest wire or face. A piece's depth is R - its distance (ProbeTube, ProbeTriangles: exact at any R)
+      RubberContact::TubeProbe ProbeNearest(const V3 &c, const double R) const override
+      {
+         RubberContact::TubeProbe pr;
+         if (ProbeOff())   // (the one rule, as Probe)
+         {
+            pr.dist = INFINITY;
+            pr.delta = -INFINITY;
+            return pr;
+         }
+         double bestD = -INFINITY;
+         V3 bestN;
+         int surf = -1;
+         for (int sf = 0; sf < gp.Surfaces(); sf++)
+         {
+            GroupStep::Hit h;
+            gp.ProbeSurface(sf, c, R, 0.0, h);
+            double d = h.delta;
+            V3 n = h.n;
+            if (h.nt > 0)   // (the union's terms: the deepest piece)
+            {
+               d = -INFINITY;
+               for (int t = 0; t < h.nt; t++)
+                  if (h.t[t].s > 0.0 && h.t[t].d > d)
+                  {
+                     d = h.t[t].d;
+                     n = h.t[t].n;
+                  }
+            }
+            if (surf < 0 || d > bestD)
+            {
+               bestD = d;
+               bestN = n;
+               surf = sf;
+            }
+         }
+         pr.seg = surf;
+         pr.normal = bestN;
+         pr.dist = R - bestD;
+         pr.point = c - bestN * pr.dist;
+         pr.rho = 0.0;
+         pr.delta = bestD;
+         pr.overlap = bestD > 0.0;
+         return pr;
+      }
       void SurfaceVelocity(const V3 &point, V3 &v, V3 &w) const override
       {
          w = gp.E * gp.rate;

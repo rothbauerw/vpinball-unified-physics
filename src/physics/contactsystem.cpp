@@ -2713,10 +2713,11 @@ struct ContactSystemImpl
          x = x0;
          // the reads at x: every surface patch of each set ball and every pair with a set ball, within the reach (slack ones too: the paper's REACH_SLACK = 2 R, every contact
          // within reach is a constraint; dropping far ones left a 12 mm post lift 15 mm too high). A surface is read at the ball's radius: every pressed patch a row; none pressed,
-         // a static host is read again for its nearest point at R + reach (ProbeNearest, a distance: not the patch read, whose merged answer is the Hertz energy sum of every
-         // pressed peak, which read 2-7 mm false depths at R + reach): if within, one row at its depth less the reach (R - distance, slack), its normal, gradient 1. A moving
-         // part has no slack read (a row only when pressed at the true R; it is never given R + reach). The static nearest read is over the query list at R + reach from x0;
-         // a face outside it is farther than R from every place within the reach: never violated
+         // it is read again for its nearest point at R + reach (ProbeNearest, a distance: not the patch read, whose merged answer is the Hertz energy sum of every pressed peak,
+         // which read 2-7 mm false depths at R + reach): if within, one row at its depth less the reach (R - distance, slack), its normal, gradient 1. A static host's nearest
+         // read is over the query list at R + reach from x0 (a face outside it is farther than R from every place within the reach: never violated); a moving part's is its
+         // own geometry's true distance where it is now (ContactMovingPart::ProbeNearest; without it the step landed the ball on the part, the row went, and the next step
+         // put it back inside: 200 reads, FAILED, runs/2026-12-07-skirt-lead)
          const auto read = [&]() {
             rows.clear();
             for (int q = 0; q < ns; q++)
@@ -2738,7 +2739,7 @@ struct ContactSystemImpl
                         rows.push_back({ q, -1, p.normal, p.grad > 0.0 ? p.grad : 1.0, p.delta, al, it.r });
                         any = true;
                      }
-                  if (any || it.r->MovingPart() != nullptr)
+                  if (any)
                      continue;
                   const TubeProbe pf = it.r->ProbeNearest(bsReach, it, x[(size_t)q]);
                   if (pf.overlap && pf.delta > 0.0)
@@ -2775,6 +2776,17 @@ struct ContactSystemImpl
                inSet[(size_t)i] = -1;
             continue;
          }
+         // the net's test: each set ball inside past its allowed depth at x0, from this first read at x0 (a failed push-out leaves every ball at x0: the last read's rows are at x,
+         // where it does not stay)
+         thread_local std::vector<char> inside0;
+         inside0.assign((size_t)ns, 0);
+         for (const PushRow &r : rows)
+            if (r.d - r.al > 1e-9)
+            {
+               inside0[(size_t)r.a] = 1;
+               if (r.b >= 0)
+                  inside0[(size_t)r.b] = 1;
+            }
          // the reads and quadratic steps
          thread_local std::vector<double> lam, beta;
          thread_local std::vector<V3> z;
@@ -2877,10 +2889,7 @@ struct ContactSystemImpl
             }
             else
             {
-               bool inside = false;   // the balls still inside are held where they are (the net); the others stay as they were
-               for (const PushRow &r : rows)
-                  inside = inside || ((r.a == q || r.b == q) && r.d - r.al > 1e-9);
-               if (inside)
+               if (inside0[(size_t)q] != 0)   // the balls inside at x0, where they stay, are held there (the net); the others stay as they were
                {
                   s_pushFrozen++;
                   KickerHold::Freeze(w.pb, "push-out net");
