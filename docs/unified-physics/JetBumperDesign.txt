@@ -15,7 +15,7 @@ Model the real mechanism, so that the kick, the sensitivity and the timing come 
 No kick number is added to the ball anywhere. The kick speed is the result of the coil, the moving mass and the contact.
 Approach criterion (user): a ball that rolls up the skirt slows down by the time it reaches the bumper body. The slope alone cannot do this: a 2.5 mm rise costs
 v^2 = 2 g h = 0.049 m^2/s^2 (a 1 m/s ball arrives at 0.97 m/s; a rolling ball 0.98) [derived]. The slowing must come from pressing the skirt down against its spring
-(and the switch/spoon), i.e. from the skirt spring rate, which is tuned by feel. Test in 11: speed at first body contact vs approach speed, coil disabled and enabled.
+(and the switch/spoon), i.e. from the skirt's resistance (2.2R c), which is tuned by feel. Test in 11: speed at first body contact vs approach speed, coil disabled and enabled.
 
 1. The parts (cross-section through the axis; z up from the playfield top)
 --------------------------------------------------------------------------
@@ -31,14 +31,13 @@ v^2 = 2 g h = 0.049 m^2/s^2 (a 1 m/s ball arrives at 0.97 m/s; a rolling ball 0.
 
 Bodies and surfaces (all owned by the engine, none from stock):
   A. Centre body   : fixed surface of revolution (cylinder r = 19 mm, cap on top). Hard surface host, like a wall.
-  B. Skirt         : rigid body, 3 degrees of freedom (centre height z_s, tilt about x and y). Surface of revolution about its own axis: top slope + edge (0.5 mm
+  B. Skirt         : massless rigid plate, two tilts about its top centre (2.2R). Surface of revolution about its own axis: top slope + edge (0.5 mm
                      thick rim, rounded) + flat bottom. Carries the stem (rigid, below the centre).
-  C. Spoon         : one degree of freedom, vertical (d_s = downward displacement from rest), spring-returned, with a stop. Its upper face is the spoon dip (a concave
-                     dish, radius R_dip). The stem tip (sphere, radius r_tip) bears on it.
+  C. Spoon         : not a body; its push back on the stem is folded into the skirt's resistance (2.2R c, e).
   D. Ring assembly : ring + 2 rods + yoke + plunger, ONE rigid body, one vertical degree of freedom (drop d_r, positive down), travel limited by a rest stop (up) and the
                      coil stop (down). Ring surface = dish: outer edge HIGH, inner edge LOW [user: confirmed], 45-50 deg [user], steel sheet 1 mm thick [user, rev 2], OD 63.5 [user], ID 45 [user]. Heights and stroke: see 2.6.
   E. Coil          : AE-23-800, single winding, force on the plunger from the existing coil model (FlipperModel in coilmodel.h, as the sling plate uses it).
-  F. Switch        : leaf switch closed when the spoon's downward displacement reaches switch_close_mm (the sensitivity setting, 3).
+  F. Switch        : leaf switch closed while the stem tip's push on the spoon D reaches the gap switch_close_mm (the sensitivity setting, 2.2R e).
   G. Playfield     : the existing playfield surface. The skirt's flat bottom can touch it (a stop, not a cutoff).
 
 2. The mechanism, step by step (what the equations are)
@@ -211,11 +210,9 @@ Bodies and surfaces (all owned by the engine, none from stock):
        beta_f today's c_t sB^2 sin dphi), slope c_t beta_f b0 cos dphi. Size: P = Q_b - (V(beta_f) - V(b0)) / db - c_t (beta_f - b0 cos dphi) / h. Losses booked as the rows'
        work: damper c_t beta_f b0 sin dphi dphi / h + c_t (beta_f - b0 cos dphi) db / h (each >= 0), stop P db. Then the balls' work = dV + losses exactly.
      What it breaks (rule 7, INFERRED until the gates): two balls arriving together (P sums both moments: same rule); a ball leaving in the arrival step (P < 0: freed);
-       freed and past again (stays on: no loop); snapshot (b0 is step work, not state: the self-test checks it); restart (Reset clears sStop); skirt_massless 0 (untouched).
-  d3. [12-07, user: "those spring values are wrong" (the with-mass skirt keys), "Yes" to the bounds below] The massless skirt's speed and energy bounds from its own
-     model (audit1 #2: SurfaceSpeedBound, EnergyMove / Moves, EnergyCap read skirtMass, skirtKNPerM, preload, I, SeatK; up to 6x under the model's own return speed).
-     [AGREED 12-07 (user "Yes, use both"), after the coder found SurfaceSpeedBound unused (contactparthost.cpp:113 has no caller); the re-looks use EnergyCap,
-     EnergyMove / Moves (contactsystem.cpp 1450, 1527)]
+       freed and past again (stays on: no loop); snapshot (b0 is step work, not state: the self-test checks it); restart (Reset clears sStop).
+  d3. [AGREED 12-07 (user "Yes, use both")] The skirt's move and energy bounds from its own model (audit1 #2: they read the deleted skirt's spring and mass).
+     The re-looks use EnergyCap, EnergyMove / Moves (contactsystem.cpp 1450, 1527).
      - Move in a cycle (Moves): the tilt can never leave |w| <= beta_f, so its move is at most |w| + beta_f: a geometric bound, no speed, no ball term, always true.
        (Not chosen: speed x time with a pushing ball's term: needs a lever and an energy the part cannot reach.)
      - Energy (EnergyMove, EnergyCap): at most V(w) now (Energy()'s massless branch): no drive, the damper only removes. No mass, spring or seat term (aLin out).
@@ -250,10 +247,10 @@ Bodies and surfaces (all owned by the engine, none from stock):
      test set before a merge. Details: runs/2026-12-07-skirt-lead/log.md.
   i3. [AGREED 12-07 (user "Agree i3"); replaces i2 below] Code plan on the agreed design (b2-*), each piece measured against the one before.
      Start: a new worktree from the branch head (head moved 12-07, d440467d4: every line number re-read). Carried by hand from cost1_worktree_clean.patch: the ini
-     keys (skirt_massless; skirt_threshold_n 0.02, skirt_full_tilt_n 0.38, f), the render about the top-centre pivot (bumper.cpp), the pivot in the contact part's
+     keys (skirt_threshold_n 0.02, skirt_full_tilt_n 0.38, f), the render about the top-centre pivot (bumper.cpp), the pivot in the contact part's
      profile (contactbumperpart.h), the tilt-to-angles helper. Not carried: the rim-on-playfield values (d is a rigid stop now). No stand-up or head massless-only
      code (Massless/MasslessPush/EndNormal/MasslessEnergy/mlCol/MasslessGuess and the 8342 massless branch).
-     1. The skirt in bumpergroup.h behind skirt_massless 1 (0 = today's skirt with mass): two tilt coordinates about the top-centre pivot (z dropped), declared
+     1. The skirt in bumpergroup.h (the only skirt: the skirt with mass deleted 2026-12-07, jet bumper item 4.1): two tilt coordinates about the top-centre pivot (z dropped), declared
         with invM 1/1.8e-6 and reach 31.5 mm (measure and closure weight only, b2-4c/d); its own rows h [grad-bar V(w0, w1) + c_t (w1 - w0)/h] (V of c, the
         cancellation-free difference and the band's rounding guard, cordfixed.h 3088-3089; c_t 1.9e-3, b2-9), no inertia row; the balls' contacts through the
         shared path (the group adds their reaction as for a coordinate with mass); the exact own-row Jacobian (paper 24b terms 1-2). The rigid stop through the
@@ -266,75 +263,14 @@ Bodies and surfaces (all owned by the engine, none from stock):
         and the other parts' benches unchanged in outcome.
      3. On the bench only: the tilt's first guess (keep each contact's squash) and the stop-search tolerance (tries at 1e-12 BF cost 2 rounds), if the worst
         cycle (35 rounds on paper at a stop entry) shows in the cost.
-  i2. [AGREED 12-06 (user "Agree i2"), SUPERSEDED by i3 once agreed] Code plan, each piece measured against the one before.
-     [12-06, user "Yes, start fresh"] Start from the unified-physics branch head in a new worktree, not wt-bench-3: the nested balance, the dependent coordinate
-     and the temporary diagnostics are never brought over. Carried over by hand from runs/2026-12-04-lead-bumper/cost1/cost1_worktree_clean.patch (about 100
-     lines): the ini keys (skirt_massless, skirt_threshold_n, skirt_full_tilt_n, new defaults f), the render about the top-centre pivot (bumper.cpp), the pivot in
-     the contact part's profile (contactbumperpart.h), the rim-on-playfield material values, the tilt-to-angles helper. skirt_massless 1 = the new skirt, 0 =
-     today's skirt (no value 2: the nested balance is a dropped idea, DevelopmentRules 6).
-     [12-06, user "Yes, swap them"] Pieces 1 and 2 swapped: the turning term needs a part on the head's massless path to be checked on, and the massless skirt is
-     not on the head (the old worktree skirt was a nested 'dependent coordinate', never on that path; the head's only massless user is the unfinished standup).
-     1. Skirt behind skirt_massless 1: (u, v) massless with V of c, the playfield as a rigid stop (d, 12-06), the balls' contacts through the shared path (the
-        part gives the surface and its slopes over (u, v)), first guess from the last tilt, switch from beta (e). Run first with VPX_GROUP_JAC_MODE=2 (the
-        solve uses the difference Jacobian, groupstep.h:745-747), so the missing analytic term cannot hide a fault in the skirt.
-        Bench d_lean, d_ring, Gorgar drive_FG at 1 and 0: failed 0, energy steps 0, halvings 0, rounds, steps/ms, mean and worst cycle vs the tens-of-us target.
-     2. Shared path: the massless row's Jacobian (head groupstep.h:11408-11420, only h s1 dN1/dd1 g1) gets the turning-column term h N1 d(s1 grad1)/d(c, w)
-        (paper 15 vs FD 9.5e-8; re-tied to the head 12-06: every modelled formula identical). Gate: VPX_GROUP_JAC_MODE=1 on the skirt's rows, rel 1e-6;
-        then piece 1's bench again at mode 0.
-     3. Step rule only if the bench shows the massless skirt forcing short steps.
-  i. [AGREED 12-05, SUPERSEDED by i2 once agreed] Code plan (2026-12-05; detail runs/2026-12-04-lead-bumper/plan.md, papers runs/2026-12-04-skirt-paper 1-4). All behind [Bumpers] skirt_massless (1 while
-     tested, 0 = today's skirt). Pieces in order, each measured against its baseline before the next:
-     0. Paper from the code's own forms: the engine sums energy contact by contact; with w a function of the balls that sum misses V(w) changes, the leftover goes
-        through the existing massless energy correction (paper 1 found it unsafe with w an unknown). Check it, the fold of the skirt's columns onto the balls, and
-        the friction moment taken one Newton round late. 30 min, no build.
-     1. Group step (shared): a DEPENDENT coordinate: no unknown, no mass; its value w*(x) and slope dw*/dx come from the part's balance each evaluation (new
-        Part::Balance); its Jacobian columns fold onto the balls'. No part uses it yet: bytes unchanged (trap 117: a smoke run per part).
-     2. Skirt part behind skirt_massless: the balance (threshold, K, rim on the playfield), switch from D(w*), state w; today's skirt (height and tilts with mass,
-        lip and rim seats, conical spring, spoon spring, tilt damper) kept unchanged for skirt_massless = 0, deleted only in piece 5 after the user accepts.
-        Offline test against paper numbers.
-     3. Wiring: ini keys, render and script readouts from w, energy reach, rest, snapshot. Bench drives + snapshot self-test.
-     4. Step rule: a skirt stiffness fact from U's Hessian (1 ms while tilting) and the rim landing as a predicted approach; until then the skirt steps on the ball
-        contact's own clock (correct, more steps). Today's engine has no 1 ms / hit rule of its own (that is the core's, EngineDesign 8).
-     5. Promotion: 750 bench jet hits, stress set, one Gorgar load; old skirt and key deleted after the user accepts.
-     Balance bound (user 2026-12-05): every balance call, in any condition, in about the mean's time (~11 us one ball); a slower call is a fault in the model.
-     Cost target (user 2026-12-05): the skirt's worst cycle in the tens of us, not hundreds of ms (measured 164 ms on Gorgar drive_FG, from a stalled balance).
-     Cost (ModelStandards 1d, 4b; estimate from the papers, INFERRED): 1 - 5 steps/ms while a ball works the skirt (1 ms while tilting, hit steps only at the rim
-     landing), each evaluation one bracketed balance (20 - 35 iterations, up to 70 with two balls); nothing at rest. Measured with 1, 2 and 6 balls in pieces 3-5
-     against DevelopmentRules 5 (worst frames). Step sweep (ModelStandards 5a): offline in piece 2/4, energy may only fall at every step size.
+  i2, i. [12-05, 12-06; SUPERSEDED by i3] Earlier code plans (the nested balance, the dependent coordinate, the skirt_massless switch): removed 2026-12-07 with
+     the skirt with mass (jet bumper item 4.1); history in git. Kept: Cost target (user 2026-12-05): the skirt's worst cycle in the tens of us, not hundreds of ms.
 
-2.2 Skirt. Rigid body, mass m_s [guess ~7 g from the volume: wafer + stem], inertia from the same geometry. CORRECTED 2026-11-23 (user; geometry and statics:
-    runs/2026-11-23-lead19/skirt): the skirt turns about its TOP CENTRE; the centre has an up-stop (cannot move up) and a coil spring under it (about 1/2 in across,
-    rate and preload to be measured) that it can be pushed down against. The centre body sits a little above the skirt and is NOT a stop. Forces: gravity; the centre
-    spring; the centre up-stop; contact with the playfield (lower stop); the stem tip on the spoon (2.3). Tilt is resisted by the spoon through the stem, not by the
-    centre spring, so the centre spring can be firm while the trigger stays light (statics.md: switch at ~2 deg, 12-29 % of the ball's weight at the rim).
-    Old text (rocking about the far lip, superseded): The stem has enough clearance in the playfield hole to tilt freely [user]: no hole-wall contact is modelled (the hole is a stated assumption,
-    section 8 item 19). The skirt is "pressed down on one side" simply because the ball's contact force acts off
-    axis: torque tilts it, the centre moves down. No scripted animation.
-2.2a How the tilt is modelled (rev 3, answering the user's question). Nothing is animated or scripted; the tilt is the motion of a rigid body under contact forces.
-    State: skirt height z_s of the centre and two tilt angles (about x and y), plus their rates: 3 degrees of freedom. Lateral motion of the skirt is held (assumption,
-    INFERRED, see 8 item 23): a sideways force on the skirt goes into the fixed base through the lip contact, as into a wall. The tilt angles are kept exactly (rotation,
-    not a small-angle formula); at most about 5 deg is reached (4 mm of edge travel at the 50 mm lever below).
-    Forces and torques on the skirt:
-      a) Ball contact at a point on the top slope or the rim: force along the contact normal, torque = lever x force. A ball on one side pushes that side down.
-      b) SUPERSEDED 2026-11-23 (user): no lip contact; the pivot is the skirt's top centre with an up-stop on the centre height, the body is not a stop, and a push on
-         one side never moves the opposite side down (one ball never drops the centre; two balls on opposite sides do). Old: lip contact with the centre-body's bottom
-         rim (circle of radius r_lip = 19 mm), the far lip as the pivot, the skirt rocking about it.
-      c) Conical spring: modelled as n = 8 equal springs on a circle of radius a_s [guess 8 mm] under the skirt, total rate k_s with preload. That gives the axial rate k_s
-         and a tilt stiffness k_s a_s^2 / 2 from one set of numbers; no separate tilt spring is invented. Tuned by feel [user].
-      d) Playfield (lower stop): the flat bottom meets the playfield, one-sided contact, same law. Gravity on the skirt mass.
-      e) Stem tip on the spoon (2.3): a force through the tip point; this is how the tilt reaches the switch.
-    Corrected result (derived, runs/2026-11-23-lead19/skirt/statics.md): about the top centre the near edge meets the playfield at 5.8 deg and the far edge rises 6.4 mm;
-    the stem tip moves sideways ~4.5 mm and barely vertically, so the spoon is pushed down by the tip riding the 45 deg cone wall.
-    Old result (far-lip pivot, superseded): ball pushing down on +x; the pivot is the far lip at -x. The centre drops by about r_lip * theta, and the stem tip, a length L below the
-    centre, moves down by about r_lip * theta AND sideways toward -x by about L * theta. So the stem "tilts, moves down and slides in the spoon", as the user described, from
-    the geometry alone. The tilt readout is theta_x, theta_y of this body.
-2.3 Stem on spoon. Sphere (tip) in a CONE carried by the spoon [user, rev 3: about 1/2 in across the opening, about 1/4 in deep, "more a cone than concave"]: opening radius
-    6.35 mm, depth 6.35 mm, so the cone wall is 45 deg from horizontal [derived]. Same contact law (steel/plastic, friction mu_stem). The tip rests on the cone wall (self-centring
-    at the apex axis). Because the wall is inclined, the tip pushes the spoon DOWN whenever the stem moves down or sideways away from the axis. Sideways room: the tip may move
-    6.35 - 2.38 = about 4 mm before it reaches the rim; the 5 deg tilt of 2.2a gives about 3.9 mm, so the margin is thin: a detector (9.4) reports a tip leaving the cone [user: "the stem tilts and moves down, slides inside the spoon and displaces it
-    downward"]. The spoon is a mass on a spring: m_sp d_s'' = F_stem,z - k_sp d_s - c_sp d_s' (+ stop).
-2.4 Switch. Closed when d_s >= switch_close_mm; opens when d_s <= switch_close_mm - switch_hyst_mm. switch_close_mm default 1/32 in = 0.79375 mm [user 2026-11-02; was 1/16 in = 1.59 mm, typical],
-    range to 1/8 in = 3.18 mm [user: less sensitive]. The force to reach it is not set: it comes from k_sp and the contact.
+2.2 - 2.4 The skirt with mass (height and tilts, conical spring, spoon as a body, switch with hysteresis): deleted 2026-12-07 (jet bumper item 4.1); the massless
+    skirt 2.2R replaces it. Hardware data kept: the skirt turns about its TOP CENTRE, which has an up-stop and a coil spring under it about 1/2 in across [user
+    2026-11-23]; the centre body is not a stop; the stem has room in the playfield hole to tilt freely [user]; the stem tip rides a cone in the spoon about 1/2 in
+    across and 1/4 in deep, wall 45 deg [user, rev 3]; switch gap default 1/32 in = 0.79 mm [user 2026-11-02; 1/16 in = 1.59 mm typical], range to 1/8 in = 3.18 mm
+    [user: less sensitive]; about the top centre the near edge meets the playfield at 5.8 deg and the far edge rises 6.4 mm [derived, runs/2026-11-23-lead19/skirt].
 2.5 Coil drive, three modes (key coil_drive) [user]:
       held     the coil is on only while the switch is closed (a hardwired driver; a dragging skirt keeps it energised and burns it out [user]).
       pulse    a timed pulse of pulse_ms once per closure (edge triggered; the switch must reopen and the pulse end before it can fire again, as the sling).
@@ -366,7 +302,7 @@ Bodies and surfaces (all owned by the engine, none from stock):
     self-lock when the friction angle is smaller than the wedge angle: steel on steel mu 0.3 - 0.5 gives atan(mu) = 17 - 27 deg < 47 deg, so the net force on the ball is
     outward and it is expelled [derived; materials are guesses]. It has to be SHOWN on the model (test in 11, rule 1); if a ball sticks, the cause is found from data and the law
     corrected, not patched. Detector 9.6 reports a ball still inside the ring/skirt gap after the ring has stopped.
-2.8 Return. Coil off: the return spring lifts the assembly to the rest stop; the skirt spring lifts the skirt. Both are physical; the skirt may be held down by a ball
+2.8 Return. Coil off: the return spring lifts the assembly to the rest stop; the skirt returns by its resistance (2.2R c). Both are physical; the skirt may be held down by a ball
     resting on it (then the switch stays closed and, with the held drive, the coil stays on: that is the real hazard, detector 9.2).
 
 3. Contact surfaces
@@ -382,14 +318,14 @@ ball and the light body) applies.
 5. Settings (ini until .vpx records exist; [Bumper:<name>], defaults in [Bumpers])
 -----------------------------------------------------------------------------------
 Geometry  : body_dia_mm 38 [user, varies], body_height_mm 40 [guess], skirt_dia_mm 63.5 [user], skirt_inner_dia_mm 44.9 [skirt.obj at OD 63.5], skirt_t_inner_mm 2.27 [skirt.obj], skirt_t_edge_mm 0.5
-            [user, finite rim], skirt_clearance_mm 3.18 [user: 1/8 in "for now", 2026-10-26; configurable, sensible range 3.2 - 4.8 mm = 1/8 - 3/16 in], stem_dia_mm 4.76 [user: 3/16 in], stem_length_mm 45 [user: below the skirt], stem_tip_radius_mm 2.38 [assumed: full round of the stem, the user said "rounded tip"], spoon_cone_radius_mm 6.35 and spoon_cone_depth_mm 6.35 [user: 1/2 in across, 1/4 in deep, a cone],
+            [user, finite rim], skirt_clearance_mm 3.18 [user: 1/8 in "for now", 2026-10-26; configurable, sensible range 3.2 - 4.8 mm = 1/8 - 3/16 in], stem_dia_mm 4.76 [user: 3/16 in], stem_length_mm 45 [user: below the skirt], stem_tip_radius_mm 2.38 [assumed: full round of the stem, the user said "rounded tip"],
             ring_od_mm 63.5, ring_id_mm 45, ring_thickness_mm 1.9 [stock ring mesh], ring_rise_mm 7.7 and slope 43 deg [stock ring mesh], ring_rest_mid_height = ball diameter
             [user: half way point of the sloped face at the ball top], ring_stroke_mm 10 [user], ring_clearance_down_mm 6.35 [user: 1/4 in, reference], rod_spacing_mm 31.75 [user].
             Meshes (drawing and profile source): skirt = references/.../Bumpers/skirt.obj; ring and base = the stock BumperRing / BumperBase primitives scaled as above.
-Masses    : skirt_mass_g 7, ring_assembly_mass_g 105 (ring 18 from 1 mm steel + rods 9 + yoke 30 + plunger 48), spoon_mass_g 1. ALL ESTIMATES by me, accepted by the user
+Masses    : skirt_mass_g 7, ring_assembly_mass_g 105 (ring 18 from 1 mm steel + rods 9 + yoke 30 + plunger 48). ALL ESTIMATES by me, accepted by the user
             2026-10-26 ("I don't have numbers"); UNVERIFIED. The ring assembly mass is the one that sets the kick (coil force / mass), so it is a tuning knob.
-Springs   : skirt_spring_n_per_mm, skirt_spring_preload_n, spoon_spring_n_per_mm, return_spring_n_per_mm [guess; measure or tune by feel].
-Switch    : switch_close_mm 1.59 [user], switch_hyst_mm 0.1 [guess], coil_drive held|pulse|external (default pulse), pulse_ms 15 [user].
+Springs   : return_spring_n_per_mm [guess; measure or tune by feel]. The skirt: skirt_threshold_n 0.02, skirt_full_tilt_n 0.38, skirt_damping_ns_per_m 1.9 (2.2R c, f, b2-9).
+Switch    : switch_close_mm 0.79 (1/32 in) [user 12-06: 1/32 stays], coil_drive held|pulse|external (default pulse), pulse_ms 15 [user].
 Coil      : coil = AE-23-800 (table of R, L air, L arm, bobbin; more rows added as the user gives other coils), v_supply 28 [user], configurable, x0 0.3 [user accepted 2026-10-26 as the starting value; the sling's stand-in].
 Contact   : materials per pair (skirt/plastic on ball, ring/steel on ball, stem on spoon), mu_stem, stop restitution [guess].
 Every key goes into NewPhysicsReference.txt with a change-log entry when built (rule 6). Unknown keys: notification at table start (rule 8).

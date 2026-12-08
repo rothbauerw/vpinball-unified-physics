@@ -47,7 +47,6 @@ public:
    // the push-out's slack read (contactsystem PushOut, at R + reach): the part's true distance at the BallSI's radius (ContactMovingPart::ProbeNearest), the part's ball not set
    RubberContact::TubeProbe ProbeNearest(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;
    void VelocityAt(const RubberContact::TubeProbe &pr, RubberContact::V3 &v, RubberContact::V3 &w) const override;
-   double SurfaceSpeedBoundMS(double cycleS) const override;
    bool HitEventWanted(const RubberContact::V3 &) const override { return false; }   // the part fires its own Hit (its events)
 
    // HitObject: no collider of its own (HitTest finds nothing: the contact system engages the balls near the part)

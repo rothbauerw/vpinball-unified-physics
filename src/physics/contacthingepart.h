@@ -3,7 +3,7 @@
 // A part on one horizontal axis as a moving part of the contact system, on the group step (a gate, a spinner; runs/2026-11-02-gate/notes.md). Its shape, stops, friction and switch are a HingeGroup::Part (hingegroup.h, bodypart.h): the engine moves it with the balls in one solve,
 // so an island with one always goes to the group. There is no other path: no old-loop contact, no impulse, no stock.
 //
-// What this class adds to the group part: what the engine needs of any moving part (the probe for engagement and the overlap replay, the speed bound, the saved state), its surfaces, its own steps when no ball is near, and its Hit, switch and stop events.
+// What this class adds to the group part: what the engine needs of any moving part (the probe for engagement and the overlap replay, the energy reach, the saved state), its surfaces, its own steps when no ball is near, and its Hit, switch and stop events.
 // Hit: a ball starts touching the part (the contact system keeps the release gap's hysteresis) while the part is near its start angle, read at the step's start: a light part turns several degrees in the step a touch starts in.
 // World frame in metres, z up.
 
@@ -85,14 +85,6 @@ namespace HingeModel
       double EnergyMove(const V3 &c, const double E, const double T, double *const work) const override { return gp.EnergyMove(c, E, T, work); }   // (the energy reach: HingeGroup::Part::TurnRange)
       double CycleRegionDist(const V3 &c, double, double) const override { return gp.RegionDist(c); }   // (its bounding radius about its axis point holds at any angle)
       double EnergyCap(double, double &, double &) const override { return gp.EnergyCap(); }   // (the one-pass bound: HingeGroup::Part::EnergyCap)
-      // Its speed now plus what gravity, the blades and a driven stop can add in a cycle
-      double SurfaceSpeedBound(const double cycleS) const override
-      {
-         double drive = 0.0;
-         for (const GroupStep::BodyStop &s : gp.stops)
-            drive = std::max(drive, std::fabs(s.SpeedNow()));
-         return (std::fabs(gp.rate) + gp.MaxStoredTorque() / gp.mass * cycleS + drive) * gp.reach;
-      }
       bool ProbeOff() const override { return !collidable; }   // (reads piece 4: Probe's 'no surface' rule, read by Probe and ReachLinks)
       RubberContact::TubeProbe Probe(const V3 &c) const override
       {

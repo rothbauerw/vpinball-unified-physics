@@ -105,7 +105,6 @@ VPX_GROUP_ROUND_TRACE=1    per-round Newton trace with probe notes (group and hi
 VPX_GROUP_SEARCH_TRACE=1   the failing stop-search solve, per round, to stderr.     VPX_GROUP_STOP_TRACE=1   the first 12 stop checks of a cycle.
 VPX_GROUP_JAC_MODE=1       also a central-difference Jacobian, logged; changes last digits.  VPX_GROUP_JAC_WINDOW=t0-t1  1 or 2 only in those engine ms.
 VPX_GROUP_JAC_FILE=<file>  MODE 1 + WINDOW: each round, parts' rows/cols a/f1/f10/f100 (groupstep.h JacFile).
-VPX_SKIRT_ROW_TRACE=1      with ROUND_TRACE: bumper skirt rows by term per round (m/s), tilt move, each chord's change and mismatch.
 VPX_FINDER_CHECK=1         finder vs the full scan: missed pieces within reach, face-table mismatches, playfield cut lists, static tube readers (log, screen).
 VPX_RELOOK_TRACE=1         energy-reach re-look: each bound term, the move, solver trial point or accepted position; no cap.
 VPX_PATCH_CHECK=1          per-patch checks: patch lists vs merged, cut B faces vs each alone, held friction vs book (HELDCHK, KINDC), B-lin vs probe (LEV1CHK).

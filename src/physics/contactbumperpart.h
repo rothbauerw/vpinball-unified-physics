@@ -1,11 +1,11 @@
 // license:GPLv3+
 //
-// The jet bumper as a moving part of the contact system, on the group step (runs/2026-11-02-bumper-group/notes.md). The skirt, the spoon as a spring on the follower distance, the ring and its coil are
+// The jet bumper as a moving part of the contact system, on the group step (runs/2026-11-02-bumper-group/notes.md). The skirt (massless, JetBumperDesign 2.2R), the ring and its coil are
 // BumperGroup::Part (bumpergroup.h): the engine moves them with the balls in one solve, so an island with a bumper always goes to the group. There is no other path: no old-loop contact, no impulse, no stock.
 //
-// What this class adds to the group part: what the engine needs of any moving part (the probe for engagement and the overlap replay, the speed bound, the saved state), its three surfaces, its own steps when no
+// What this class adds to the group part: what the engine needs of any moving part (the probe for engagement and the overlap replay, the energy reach, the saved state), its three surfaces, its own steps when no
 // ball is near, the script's commands, and its switch changes as events. Laws: ball contact is the shared law (GroupStep::Item) on each surface at its present pose; the reaction is in the same solve.
-// Energy: only the coil adds energy; the contacts, the seats, the spoon's damper and the ring's stops remove it.
+// Energy: only the coil adds energy; the contacts, the skirt's tilt damper and stop, the ring's viscous loss and stops remove it.
 //
 // World frame in metres, z up; the part is built at the foot of its axis (x, y, playfield height).
 
@@ -57,7 +57,7 @@ namespace JetBumper
          ringSpan = SpanOf(gp.cfg.ring0);
          bodySpan = SpanOf(gp.cfg.body0);
          {
-            const double hc = gp.Massless() ? gp.SkirtTIn() : 0.0;   // (the pivot in the profile's frame: massless its top centre, else the flat bottom's centre)
+            const double hc = gp.SkirtTIn();   // (the pivot in the profile's frame: its top centre)
             skirtLever = std::sqrt(skirtSpan.rMax * skirtSpan.rMax + std::max((skirtSpan.hLo - hc) * (skirtSpan.hLo - hc), (skirtSpan.hHi - hc) * (skirtSpan.hHi - hc)));
          }
          // the path test: the fixed centre body's profile revolved into facets (world frame, once at load); the ring and skirt move with the part (build 3)
@@ -107,17 +107,17 @@ namespace JetBumper
          return -1.0;
       }
       // the overlap check of free balls (part finder, group A): |c - origin| less the bounding radius from its built profiles: the body; the ring plus its stroke (or its drop now, if more: the stop is a spring); the skirt plus its
-      // pivot's height now (it turns about (0, 0, z))
+      // pivot's height (it turns about its top centre, tIn above the profile's origin)
       double RegionDist(const V3 &c) const override
       {
          const JetBumper::Bumper &b = gp.cfg;
-         const double skirtUp = gp.Massless() ? std::fabs(gp.PivotH()) + gp.SkirtTIn() : std::fabs(gp.z);   // (massless: it turns about its top centre, tIn above the profile's origin)
+         const double skirtUp = std::fabs(gp.PivotH()) + gp.SkirtTIn();
          const double fr = std::max(BumperGroup::FarR(b.body0), std::max(BumperGroup::FarR(b.ring0) + std::max(b.p.ringStrokeMm * JetBumper::MM, std::fabs(gp.dr)), BumperGroup::FarR(b.skirt0) + skirtUp));
          return (c - origin).Length() - fr;
       }
       // the region over a cycle (design part-cull 2J): each body's extent from its built profile, once at load (Build): r_max, the largest distance from
       // the axis (each vertex's r plus its sweep radius rr: r + rr is linear along a segment, so its largest is at a vertex), and h_lo, h_hi, its height range in its own frame
-      // (z -+ rr likewise); the skirt's frame is its pivot (0, 0, z), the ring's is the foot with its drop dr down, the body's the foot
+      // (z -+ rr likewise); the skirt's frame is its pivot, its top centre (0, 0, PivotH), the ring's is the foot with its drop dr down, the body's the foot
       struct Span { double rMax = 0.0, hLo = 0.0, hHi = 0.0; };
       static Span SpanOf(const Revolve &p)
       {
@@ -135,8 +135,8 @@ namespace JetBumper
       Span skirtSpan, ringSpan, bodySpan;   // (Build)
       double skirtLever = 0.0;              // the skirt's farthest point from its pivot bound, sqrt(r_max^2 + max(h_lo^2, h_hi^2)) (m; EnergyMove's lever, Build)
       struct Cyl { double r = 0.0, zLo = 0.0, zHi = 0.0; };   // a vertical cylinder about the axis: radius, heights above the foot (m)
-      // the region with E fed over T: the moves dR (ring slide), dZ (pivot slide), dT (tilt turn) of EnergyMove (DriveCappedReach, not clamped at the stops: they are springs),
-      // the tilt Theta = min(tilt now + dT, pi/2) (tilt now: hypot(thx, thy), at least the axis's angle acos(cos thx cos thy)). A skirt point (r, h) turned by theta <= Theta lies
+      // the region with E fed over T: the moves dR (ring slide, DriveCappedReach, not clamped at the stops: they are springs), dZ (pivot slide: 0, no height), dT (tilt turn) of EnergyMove,
+      // the tilt Theta = min(tilt now + dT, pi/2) (tilt now: hypot(thx, thy), the rotation's size). A skirt point (r, h) turned by theta <= Theta lies
       // within r + |h| sin(theta) of the axis and at h cos(theta) +- r sin(theta) above the pivot. 0 the skirt: radius r_max + max|h| sin(Theta), heights
       // [z - dZ + min(h_lo, 0) - r_max sin(Theta), z + dZ + max(h_hi, 0) + r_max sin(Theta)]; 1 the ring (no tilt): r_max, [h_lo - dr - dR, h_hi - dr + dR]; 2 the body, fixed
       void RegionAt(const double E, const double T, Cyl (&k)[3]) const
@@ -145,7 +145,7 @@ namespace JetBumper
          Moves(E, T, dR, dZ, dT, nullptr);
          const double th = std::min(std::hypot(gp.thx, gp.thy) + dT, 0.5 * GroupStep::kPi), s = std::sin(th);
          const Span &a = skirtSpan;
-         const double hc = gp.Massless() ? gp.SkirtTIn() : 0.0, zp = gp.Massless() ? gp.PivotH() : gp.z, lo = a.hLo - hc, hi = a.hHi - hc;   // (massless: the heights from its top-centre pivot)
+         const double hc = gp.SkirtTIn(), zp = gp.PivotH(), lo = a.hLo - hc, hi = a.hHi - hc;   // (the heights from its top-centre pivot)
          k[0] = { a.rMax + std::max(std::fabs(lo), std::fabs(hi)) * s, zp - dZ + std::min(lo, 0.0) - a.rMax * s, zp + dZ + std::max(hi, 0.0) + a.rMax * s };
          k[1] = { ringSpan.rMax, ringSpan.hLo - gp.dr - dR, ringSpan.hHi - gp.dr + dR };
          k[2] = { bodySpan.rMax, bodySpan.hLo, bodySpan.hHi };
@@ -179,9 +179,9 @@ namespace JetBumper
       {
          std::string o;
          char buf[400];
-         std::snprintf(buf, sizeof buf, "skirt r_max %.3f h [%.3f, %.3f] lever %.3f; ring r_max %.3f h [%.3f, %.3f]; body r_max %.3f h [%.3f, %.3f]; now z %.4f tilt %.5f deg dr %.4f",
+         std::snprintf(buf, sizeof buf, "skirt r_max %.3f h [%.3f, %.3f] lever %.3f; ring r_max %.3f h [%.3f, %.3f]; body r_max %.3f h [%.3f, %.3f]; now pivot %.4f tilt %.5f deg dr %.4f",
             skirtSpan.rMax * 1e3, skirtSpan.hLo * 1e3, skirtSpan.hHi * 1e3, skirtLever * 1e3, ringSpan.rMax * 1e3, ringSpan.hLo * 1e3, ringSpan.hHi * 1e3, bodySpan.rMax * 1e3,
-            bodySpan.hLo * 1e3, bodySpan.hHi * 1e3, gp.z * 1e3, std::hypot(gp.thx, gp.thy) / DEG, gp.dr * 1e3);
+            bodySpan.hLo * 1e3, bodySpan.hHi * 1e3, gp.PivotH() * 1e3, std::hypot(gp.thx, gp.thy) / DEG, gp.dr * 1e3);
          o += buf;
          for (const double e : { E, 0.0 })
          {
@@ -255,23 +255,10 @@ namespace JetBumper
       }
       V3 Origin() const override { return origin; }
       double Reach() const override { return m_reach; }
-      // the ring: its speed now plus what the coil at full current in the closed position and the return spring can add in a cycle; the skirt: its speed (the rim moves faster than the centre)
-      // plus what its springs can add. The bumper can start at any time (Solenoid), so even asleep the ring's acceleration counts.
-      double SurfaceSpeedBound(double cycleS) const override
-      {
-         const Params &p = gp.cfg.p;
-         const double ringAccel = (gp.cfg.coilD.strength + p.returnPreloadN + p.returnKNPerM * p.ringStrokeMm * MM) / p.ringMass;
-         const double skirtAccel = (p.skirtPreloadN + p.skirtKNPerM * p.skirtClearanceMm * MM) / p.skirtMass;
-         const double ring = std::abs(gp.vr) + ringAccel * cycleS;
-         const double skirt = std::abs(gp.vz) + std::sqrt(gp.wx * gp.wx + gp.wy * gp.wy) * 0.5 * p.skirtOdMm * MM + skirtAccel * cycleS;
-         return std::max(ring, skirt);
-      }
-
       // the energy reach (design_reach.md section 1, translating parts): the ring slides along the axis by at most EnergyReach(|vr|, E, ring mass, the coil at full current
-      // plus the return spring plus gravity); the skirt's pivot slides by EnergyReach(|vz|, E, skirt mass, its springs plus gravity) and the skirt tilts by EnergyReach(|w|, E, I,
-      // those springs' force at its farthest lever / I), a point c moving by its distance from the pivot times the tilt (at most pi) plus the slide (as SkirtMotion). The larger of the
-      // two; each move at most what its energy allows (EnergyMove), not clamped at the stroke (the stops are springs). work: each body's kinetic energy now plus its drives' work over its move,
-      // at most the energy they can supply
+      // plus the return spring plus gravity); the skirt (massless, 2.2R d3) tilts by at most |w| + beta_f (it never leaves |w| <= beta_f), a point c moving by the skirt's
+      // farthest lever times that tilt. The larger of the two; the ring's move at most what its energy allows (EnergyMove), not clamped at the stroke (the stops are springs).
+      // work: the ring's kinetic energy now plus its drives' work over its move, at most the energy they can supply, plus the skirt's V(w) now
       void NextCycleStart(const double cycleS) override
       {
          gp.CycleStart(cycleS);
@@ -283,22 +270,18 @@ namespace JetBumper
          Moves(E, T, dr, dz, dt, work);
          return std::max(dr, skirtLever * std::min(dt, GroupStep::kPi) + dz);
       }
-      // the one-pass bound (EnergyCap, AGREED items 4b, 5, 6): its energy in the book now (BumperGroup::Part::Energy: the three bodies' kinetic energy, the skirt's springs, spoon, seats
-      // and weight, the ring's return spring and weight) less its value at rest (RestJ) + the coil's field energy now 1/2 L i^2 (L at its largest) + the supply's V^2 / R T (V as
-      // Moves). Its seat is linear (kSeat): the squash past it under the skirt's weight and springs' force adds (m g + skirtF) sqrt(2 / kSeat) to aLin (item 5)
-      double EnergyCap(const double T, double &aLin, double &) const override
+      // the one-pass bound (EnergyCap, AGREED items 4b, 5, 6): its energy in the book now (BumperGroup::Part::Energy: the skirt's V(w), the ring's kinetic energy, return spring
+      // and weight) less its value at rest (RestJ) + the coil's field energy now 1/2 L i^2 (L at its largest) + the supply's V^2 / R T (V as Moves). No seat term (2.2R d3:
+      // the skirt has no seats, aLin untouched)
+      double EnergyCap(const double T, double &, double &) const override
       {
          const Params &p = gp.cfg.p;
-         const double g = partSet.g.Length();
          const bool offStays = p.mode != DriveMode::Held;
          const double V = gp.CoilOn() ? gp.CoilVolts() : offStays ? 0.0 : p.coil.vSupply;
          const double lMax = (gp.cfg.coilD.a + gp.cfg.coilD.b / (p.plungerClosedFrac + p.coil.x0)) * 1e-3;
-         const double clear = p.skirtClearanceMm * MM, skirtF = p.skirtPreloadN + p.skirtKNPerM * clear;
-         if (gp.SeatK() > 0.0 && !gp.Massless())   // (massless, 2.2R d3: no seats, no seat term; its part of the book is V(w) now, Energy's massless branch)
-            aLin += (p.skirtMass * g + skirtF) * std::sqrt(2.0 / gp.SeatK());
          return gp.Energy(nullptr, 0) - gp.RestJ() + 0.5 * lMax * gp.iCoil * gp.iCoil + V * V / p.coil.rOhm * T;
       }
-      // EnergyMove's three moves over T with E fed: the ring's slide dr, the skirt pivot's slide dz (m) and its tilt turn dt (rad); work as EnergyMove's
+      // EnergyMove's three moves over T with E fed: the ring's slide dr, the skirt pivot's slide dz (m: 0, no height; kept for RegionAt's form) and its tilt turn dt (rad); work as EnergyMove's
       void Moves(const double E, const double T, double &dr, double &dz, double &dt, double *const work) const
       {
          const Params &p = gp.cfg.p;
@@ -313,31 +296,18 @@ namespace JetBumper
          const double iMax = std::min(std::fabs(gp.iCoil) + V / std::max(lMin, 1e-9) * T, std::max(V / p.coil.rOhm, std::fabs(gp.iCoil)));
          const double fCoil = CoilModel::Force(p.coil, gp.cfg.coilD, p.plungerClosedFrac, iMax);
          const double ringAccel = (fCoil + p.returnPreloadN + p.returnKNPerM * p.ringStrokeMm * MM) / p.ringMass + g;
-         const double skirtF = p.skirtPreloadN + p.skirtKNPerM * p.skirtClearanceMm * MM, skirtAccel = skirtF / p.skirtMass + g;
-         const double tiltAccel = (skirtF + p.skirtMass * g) * gp.reach / gp.TiltInertia(), wt = std::sqrt(gp.wx * gp.wx + gp.wy * gp.wy);
          // the law (a body's work over T is at most its kinetic energy plus what its drives can supply): the ring's drives: the coil's field energy now 1/2 L i^2 (L at its largest, the
-         // plunger closed) plus the supply's V^2 / R T (coil on), the return spring's energy over the stroke (its largest force x the stroke) and gravity's m g over the move. The skirt's:
-         // its springs' force at most skirtF over the clearance, gravity over its move. Each move also at most what a body with all that energy as speed makes in T, plus gravity's
-         // 1/2 g T^2 (not clamped at the stroke or the clearance: past them the stops' own law only shortens it)
-         const double Ep = std::max(E, 0.0), stroke = p.ringStrokeMm * MM, clear = p.skirtClearanceMm * MM, I = gp.TiltInertia();
+         // plunger closed) plus the supply's V^2 / R T (coil on), the return spring's energy over the stroke (its largest force x the stroke) and gravity's m g over the move. The move
+         // also at most what a body with all that energy as speed makes in T, plus gravity's 1/2 g T^2 (not clamped at the stroke: past it the stops' own law only shortens it)
+         const double stroke = p.ringStrokeMm * MM;
          const double lMax = (gp.cfg.coilD.a + gp.cfg.coilD.b / (p.plungerClosedFrac + p.coil.x0)) * 1e-3;
          const double dRing = 0.5 * lMax * gp.iCoil * gp.iCoil + V * V / p.coil.rOhm * T + (p.returnPreloadN + p.returnKNPerM * stroke) * stroke;
-         const double dSkirt = skirtF * clear;
          dr = DriveCappedReach(std::fabs(gp.vr), E, p.ringMass, ringAccel, dRing, T, 0.5 * g * T * T);
-         if (gp.Massless())   // (2.2R d3: no height, the tilt never leaves |w| <= beta_f, so its move over any cycle is at most |w| + beta_f; its work at most V(w) now: no mass, spring or seat)
-         {
-            dz = 0.0;
-            dt = gp.TiltNow() + gp.BetaF();
-            if (work != nullptr)
-               *work = 0.5 * p.ringMass * gp.vr * gp.vr + std::min(p.ringMass * ringAccel * dr, dRing + p.ringMass * g * dr) + gp.MlV(gp.thx, gp.thy);
-            return;
-         }
-         dz = DriveCappedReach(std::fabs(gp.vz), E, p.skirtMass, skirtAccel, dSkirt, T, 0.5 * g * T * T);
-         const double tiltG = p.skirtMass * g * gp.reach / I;
-         dt = DriveCappedReach(wt, E, I, tiltAccel, dSkirt, T, 0.5 * tiltG * T * T);
+         // the skirt (2.2R d3): no height, the tilt never leaves |w| <= beta_f, so its move over any cycle is at most |w| + beta_f; its work at most V(w) now: no mass, spring or seat
+         dz = 0.0;
+         dt = gp.TiltNow() + gp.BetaF();
          if (work != nullptr)
-            *work = 0.5 * p.ringMass * gp.vr * gp.vr + std::min(p.ringMass * ringAccel * dr, dRing + p.ringMass * g * dr) + 0.5 * p.skirtMass * gp.vz * gp.vz + 0.5 * I * wt * wt
-                  + std::min(p.skirtMass * skirtAccel * dz + I * tiltAccel * dt, dSkirt + p.skirtMass * g * dz + I * tiltG * dt);
+            *work = 0.5 * p.ringMass * gp.vr * gp.vr + std::min(p.ringMass * ringAccel * dr, dRing + p.ringMass * g * dr) + gp.MlV(gp.thx, gp.thy);
       }
 
       // the nearest surface as the engine's probe: dist = the ball centre's distance from the surface, rho 0 (the surface is a sheet, its thickness is in the profile)
@@ -444,11 +414,11 @@ namespace JetBumper
          return rest.Rests(RestPose(), RestSpeed());
       }
       GroupStep::RestWatch *Rest() override { return &rest; }
-      // its one rest pose: the skirt (z, both tilts at the reach), the ring, and the coil's current (full scale: its steady current with the coil held on)
+      // its one rest pose: the skirt (both tilts at the reach; no height), the ring, and the coil's current (full scale: its steady current with the coil held on)
       GroupStep::RestWatch::Pose RestPose() const override
       {
          const double r = gp.reach;
-         return GroupStep::RestWatch::Pose().Add(gp.z, 1.0).Add(gp.thx, r).Add(gp.thy, r).Add(gp.dr, 1.0).State(gp.iCoil, gp.cfg.coilD.iss);
+         return GroupStep::RestWatch::Pose().Add(gp.thx, r).Add(gp.thy, r).Add(gp.dr, 1.0).State(gp.iCoil, gp.cfg.coilD.iss);
       }
 
       // A bumper no ball is near: the same group with no balls, asleep while nothing is driven or moving, its state kept as it is (a part at rest sleeps, ModelStandards 3c)
@@ -469,11 +439,9 @@ namespace JetBumper
       std::string StateNote() const override
       {
          char buf[300];
-         std::snprintf(buf, sizeof buf, "bumper: ring %.2f mm down at %.2f m/s, follower %.2f mm, skirt %.2f mm high tilt %.2f/%.2f deg, switch %d, coil %.2f A, asleep %d", gp.dr * 1e3, gp.vr, gp.FollowerD() * 1e3, gp.z * 1e3,
+         std::snprintf(buf, sizeof buf, "bumper: ring %.2f mm down at %.2f m/s, follower %.2f mm, skirt tilt %.2f/%.2f deg, switch %d, coil %.2f A, asleep %d", gp.dr * 1e3, gp.vr, gp.FollowerD() * 1e3,
             gp.thx / DEG, gp.thy / DEG, (int)gp.closed, gp.iCoil, (int)idle);
-         if (!gp.Massless())
-            return buf;
-         // massless (2.2R d3; printed by VPX_RELOOK_TRACE at each re-look): the reach's skirt terms: tilt |w| now, beta_f, the cycle's tilt move bound |w| + beta_f, the skirt's farthest
+         // the skirt (2.2R d3; printed by VPX_RELOOK_TRACE at each re-look): the reach's skirt terms: tilt |w| now, beta_f, the cycle's tilt move bound |w| + beta_f, the skirt's farthest
          // lever (skirtLever) and the move it gives at a point, lever x min(bound, pi) (EnergyMove's skirt term), and its work bound V(w) now (EnergyCap's and Moves' skirt part)
          const double b = gp.TiltNow(), dt = b + gp.BetaF();
          char m[260];
@@ -486,6 +454,6 @@ namespace JetBumper
       static constexpr int kSurfaces = 3;
       double m_reach = 0.0;
       bool gravityKnown = false;
-      double RestSpeed() const { return std::fabs(gp.vz) + (std::fabs(gp.wx) + std::fabs(gp.wy)) * gp.reach + std::fabs(gp.vr); }   // the skirt's and ring's surface speed bound, m/s
+      double RestSpeed() const { return (std::fabs(gp.wx) + std::fabs(gp.wy)) * gp.reach + std::fabs(gp.vr); }   // the skirt's and ring's surface speed bound, m/s
    };
 }

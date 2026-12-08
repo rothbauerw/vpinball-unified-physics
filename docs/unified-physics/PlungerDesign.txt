@@ -146,8 +146,8 @@ Units: mm, N, g, J unless stated. Values: MEASURED (user), DERIVED (lead, from m
         so no second hit unless the hand speeds up (a real palm does the same). Paper (lead): e about 0.87 (ring rubber, p1b): ball 1.14 v, rod 0.27 v
         after the hit; a critically damped catch-up overshoots by about e^-2 of the deficit, rod at most about 1.1 v: below the ball, small margin (tested).
         AGREED (user 2026-11-18).
-    (e) Limit: |F_h| at most hand_max_n (ESTIMATED 100 N, a strong push), so the contact's speed bound and energy reach have a finite hand force:
-        SurfaceSpeedBound and EnergyMove use (max stored force + hand_max_n) / m. Replaces 2i d's tie rate. AGREED (user 2026-11-18): a physical limit
+    (e) Limit: |F_h| at most hand_max_n (ESTIMATED 100 N, a strong push), so the contact's energy reach has a finite hand force:
+        EnergyMove uses (max stored force + hand_max_n) / m. Replaces 2i d's tie rate. AGREED (user 2026-11-18): a physical limit
         (a hand's push), not a cutoff; it binds only on a jumping reading (100 N + 36 N on 127 g is over 1000 m/s^2).
     (f) Kept: release (2d, raw speed and reading ahead; release_min) then the hand force is off and the table's spring drives; resync (U2) re-engages
         the hand with the grip from where the rod rests. A palm push: the ball meets the rod's mass, not hand and arm (about 25 % below a real palm,
@@ -186,7 +186,7 @@ Units: mm, N, g, J unless stated. Values: MEASURED (user), DERIVED (lead, from m
         applied once: VPX's mapping removes it (SensorMapping.h:188-195), so the hand's rest band is only a noise floor (0.01 p.u.) on the mapped value
         (e2f found it applied twice: 0.05 gave 5.9 mm). A board with a step and no dead zone set gets the step spread over one report (2.8 mm: about
         0.47 m/s; an 11 mm miscalibrated forward step: 0.9-1.4 m/s into the solid point, ball 1.8 m/s MEASURED, no overlap). No warning (user).
-    (d) Speed bound: the contact bounds how fast the tip can come at the ball (SurfaceSpeedBound and EnergyMove, plungerhost.h:319-327) from the rod's speed
+    (d) Speed bound: the contact bounds how fast the tip can come at the ball (EnergyMove, plungerhost.h 462-469) from the rod's speed
         plus the key's pull speed (0.12 m/s). The tie moves at its own rate (up to about 1.3 m/s in the replay), so the tip can arrive faster than the contact
         planned: a missed contact (INFERRED cause of the 0.08 mm overlap in the user's play log). The bound uses the tie's rate when it is faster.
         AGREED (user 2026-11-18). Only more cautious, so safe on every board; its cost (more contact search while the tie drives fast) is measured (TODO 44).

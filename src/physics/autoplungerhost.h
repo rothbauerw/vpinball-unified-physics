@@ -1,7 +1,7 @@
 // license:GPLv3+
 //
 // The auto plunger (autoplunger.h) as a moving part of the contact system, and its settings from the unified vpx_physics.ini (docs/unified-physics/PlungerDesign.txt
-// section 4; engine step 3, runs/2026-11-17-plunger/a3-vpx/brief.md). Modelled on the mechanical rod's host (plungerhost.h Rod): the probe, the speed bound and energy
+// section 4; engine step 3, runs/2026-11-17-plunger/a3-vpx/brief.md). Modelled on the mechanical rod's host (plungerhost.h Rod): the probe, the energy
 // reach, its own steps when no ball is near, the coil's Fire between cycles. No VPX types.
 
 #pragma once
@@ -109,7 +109,6 @@ namespace AutoPlungerHost
       V3 Origin() const override { return mid; }
       double Reach() const override { return headR + part.stroke; }   // every point of the head at any travel
       double MotionRange() const override { return part.stroke; }
-      double SurfaceSpeedBound(const double cycleS) const override { return std::fabs(part.rate) + MaxForce() / part.mass * cycleS; }
       // the energy reach (translating parts, as the rod): the largest force as the drive over the whole stroke
       double EnergyMove(const V3 &, const double E, const double T, double *const work) const override
       {

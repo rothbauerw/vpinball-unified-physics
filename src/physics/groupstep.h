@@ -994,7 +994,7 @@ namespace GroupStep
       int id = 0;
       double gap = 0.0, v = 0.0, omega = 0.0;
    };
-   constexpr int kMaxSpringsOut = 4;   // a part's springs left out at once (the jet skirt: lip and rim)
+   constexpr int kMaxSpringsOut = 4;   // a part's springs left out at once (the most a part can leave out in one step)
    // ASSUMED (design 3.3, 11-21 decision 3): the bat's, jet ring's and cord plate's stops state no stiffness of their own; a steel-on-steel Hertz stop of this radius (m) sets
    // their d only (not their law). Real data replaces it: docs/unified-physics/PartData.txt (no stop stiffness there for these parts yet)
    constexpr double kAssumedStopR = 5e-3;
@@ -1038,7 +1038,7 @@ namespace GroupStep
             return;
          SetSpring(TouchRoot(gap, rate, a, d), gap, rate, a, d, omega, why);
       }
-      // design 3.8f (amended): a part's own soft spring (the bat's rest spring, the link slack, the plunger rod's outer spring, the jet skirt's seats) at gap and closing
+      // design 3.8f (amended): a part's own soft spring (the bat's rest spring, the link slack, the plunger rod's outer spring) at gap and closing
       // rate: with the prediction on, no prediction and no acceleration: within d at the start (d = SpringD(gap, rate, 0, omega), the closing rate only) it is engaged (its
       // own clock, Engaged); else no limit (bat, link, plunger: zero force while open and soft enough that a step starting outside d cannot reach it, paper
       // runs/2026-11-23-touch-goback/s_springs_out.txt; the seats: left out of the step's solve, Part::SpringsOut, and checked after it). Off: today's Approach

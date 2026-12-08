@@ -76,7 +76,7 @@ namespace HingeGroup
       // Where gravity alone hangs it: on a sloped table not theta 0 (6 deg on a 6 deg table)
       double HangAngle() const { return std::atan2(GravB(), GravA()); }
       double PendulumArm() const { const V3 cm = mp.Cm(); return std::sqrt(cm.y * cm.y + cm.z * cm.z); }
-      // The most the stored energy can push it with (the speed bound). The blade's largest torque is at the farthest angle the body can reach, k (theta_max - a): the
+      // The most the stored energy can push it with (the energy reach, TurnRange). The blade's largest torque is at the farthest angle the body can reach, k (theta_max - a): the
       // highest stop on the + side (a driven one at the farther of its place and target); a preloaded blade (a < 0, a wire switch) is pressed over its whole travel. No + stop: half a radian past a.
       double MaxStoredTorque() const
       {

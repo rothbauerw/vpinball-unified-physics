@@ -299,8 +299,6 @@ namespace StandupFace
          v = gp.n * gp.rate;
          w = V3();
       }
-      // toward a ball: its rate now, plus its whole travel back within the cycle (a massless face unloads at once; it cannot pass x = 0 toward the ball)
-      double SurfaceSpeedBound(const double cycleS) const override { return std::fabs(gp.rate) + (cycleS > 0.0 ? gp.x / cycleS : 0.0); }
       // the energy reach: the face travels on [0, sqrt(x^2 + 2 E / k)] (energy enters only through the balls; the blade holds 1/2 k x^2 now, which it can hand back)
       double EnergyMove(const V3 &, const double E, double, double *const work) const override
       {

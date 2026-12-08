@@ -272,7 +272,7 @@ namespace ButtonCap
       GroupStep::RestWatch rest;   // the rest rule's watch, alone and over its last cycle in a group (RestPose)
    };
 
-   // The cap as a moving part of the contact system: the probe for engagement and the overlap replay, the speed bound, its surface, its own steps when no ball is near, its switch events.
+   // The cap as a moving part of the contact system: the probe for engagement and the overlap replay, its surface, its own steps when no ball is near, its switch events.
    // A disabled trigger's cap still moves and is still touched (a disconnected switch is still a bump, design 4e): the table side drops its events
    class Cap : public ContactMovingPart, public EngineState
    {
@@ -309,7 +309,6 @@ namespace ButtonCap
       V3 Origin() const override { return part.centre; }
       double Reach() const override { return part.R + 2.0 * part.travel + 2.0 * part.rc; }   // every point of the cap at any sink
       double MotionRange() const override { return part.travel; }
-      double SurfaceSpeedBound(const double cycleS) const override { return std::fabs(part.rate) + part.MaxStoredForce() / part.mass * cycleS; }
       // the energy reach (design_reach.md section 1, translating parts): the cap slides along its axis by at most EnergyReach(|rate|, E, mass, MaxStoredForce / mass) (its
       // springs and its weight as the drive), and at most what a cap with all its energy (its kinetic energy, the feed and the drives' F x travel: their largest force over the travel)
       // as speed makes in T; not clamped at its travel (the stops are springs: past it their own law only shortens it). work: 1/2 m v0^2 + F x, the drives' part at most F x travel

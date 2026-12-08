@@ -1,6 +1,6 @@
 // license:GPLv3+
 //
-// Jet bumper (docs/unified-physics/JetBumperDesign.txt): a skirt that rocks on its base rim, a stem that pushes a spoon switch down, and a steel ring driven by the AE-23-800 coil.
+// Jet bumper (docs/unified-physics/JetBumperDesign.txt): a massless skirt that tilts about its top centre (2.2R), a stem whose tilt closes the switch, and a steel ring driven by the AE-23-800 coil.
 //
 // The settings, the shapes, the masses and the materials, pure SI with no VPX types. The moving is the group step's: BumperGroup::Part (bumpergroup.h), JetBumper::EnginePart (contactbumperpart.h).
 //
@@ -41,26 +41,20 @@ namespace JetBumper
       double stemLenMm = 45.0;             // [user: below the skirt]
       double stemDiaMm = 4.76;             // [user: 3/16 in]
       double tipRadiusMm = 2.38;           // [assumed: full round of the stem]
-      double coneRadiusMm = 6.35;          // [user: 1/2 in across]
-      double coneDepthMm = 6.35;           // [user: 1/4 in deep]
       double ringOdMm = 63.5, ringIdMm = 45.0;   // [user]
       double ringSheetMm = 1.9;            // vertical thickness [stock ring mesh]
       double ringRiseMm = 7.7;             // [stock ring mesh]
       double ringMidRestMm = 26.9875;      // [user: the mid-face of the sloped top is at the top of the ball at rest]
       double ringStrokeMm = 10.0;          // [user]
       // masses, kg [guess, accepted by the user]
-      double skirtMass = 7e-3, ringMass = 105e-3, spoonMass = 1e-3;
+      double skirtMass = 7e-3, ringMass = 105e-3;   // skirt_mass_g: the skirt's tilt inertia from it, the tilts' weight only (2.2R b2-4c/d); ring_assembly_mass_g
       double plasticDensity = 1100.0;      // kg/m^3 [guess], splits the skirt mass between wafer and stem
-      // springs [guess, tuned by feel]
-      double skirtKNPerM = 50.0, skirtPreloadN = 0.08, springRadiusMm = 8.0, skirtZeta = 0.3;   // [user 2026-11-02: hair-trigger; a ball at rest on the high side of a 6 deg slope must fire, about 0.085 N down at the rim available; the old 0.4 / 0.15 N needed 0.42 N and held a ball there; guess, not measured]
-      double spoonKNPerM = 30.0, spoonPreloadN = 0.02, spoonZeta = 0.3;
+      // the ring's return spring [guess, tuned by feel] and viscous loss
       double returnKNPerM = 100.0, returnPreloadN = 1.6, ringViscousNsPerM = 0.5;
       // stops [guess]
       double ringStopReffMm = 5.0, ringRestE = 0.4, ringCoilE = 0.3, ringRestEMpa = 30.0;   // ring stops: Hertz contact at this effective radius; rest stop rubber (E), coil stop steel on steel
-      double skirtStopKNPerM = 5e5, skirtStopZeta = 0.3;
       // switch
-      double switchCloseMm = 0.79375;      // [user 2026-11-02: 1/32 in]
-      double switchHystMm = 0.1;           // [guess]
+      double switchCloseMm = 0.79375;      // switch_close_mm: the gap the follower D closes (2.2R e) [user 2026-11-02: 1/32 in]
       // coil: AE-23-800 as the sling code has it
       DriveMode mode = DriveMode::Pulse;
       double coilDelayMs = 0.0;            // jet_coil_delay_ms (a jet's pulse at a cycle's start): from the switch's closure to the pulse's start, counted from the next cycle's start (0 = that start). ASSUMED: no measured jet latency (PartData)
@@ -72,9 +66,7 @@ namespace JetBumper
       double steelRingE = 0.85, steelMu = 0.35;
       double ballRadiusM = 0.5 * 1.0625 * 0.0254, ballMassKg = 0.080;
       double edgeMinMm = 0.2;              // smallest rounding radius of a profile vertex
-      // the massless skirt (JetBumperDesign 2.2R; [Bumpers] skirt_massless, 1 while it is tested, DevelopmentRules 6): 1 = the skirt's two tilts about its top centre, its own rows
-      // the resistance V of 2.2R c and the tilt damper (b2-9), no height, no inertia row (BumperGroup::Part, massless). 0 = the skirt with mass (height, tilts, seats, springs), unchanged
-      int skirtMassless = 1;               // skirt_massless
+      // the skirt (JetBumperDesign 2.2R): its two tilts about its top centre, its own rows the resistance V of 2.2R c and the tilt damper (b2-9), no height, no inertia row (BumperGroup::Part)
       double skirtThresholdN = 0.02;       // skirt_threshold_n: the force down at the rim (31.5 mm from the axis) at which the skirt starts to tilt (2.2R c F_t) [AGREED 12-06: feel value, no data]
       double skirtFullTiltN = 0.38;        // skirt_full_tilt_n: the force down at the rim at the full tilt (2.2R c F_full) [AGREED 12-06: from the parts, 0.85 mm wire + one 0.2 mm blade]
       double skirtDampingNsPerM = 1.9;     // skirt_damping_ns_per_m: the tilt damper (2.2R b2-9) as the force at the rim per rim speed, N s/m; its moment per tilt rate c_t = this x r_rim^2 [TUNED: half of critical, not measured; user 12-07]
@@ -171,13 +163,13 @@ namespace JetBumper
       }
    };
 
-   // What the settings give: the skirt's mass properties, the three surfaces, the materials, the coil's constants, the ring stops' stiffness. No state.
+   // What the settings give: the skirt's tilt inertia, the three surfaces, the materials, the coil's constants, the ring stops' stiffness. No state.
    class Bumper
    {
    public:
       Params p;
-      double zRest = 0.0, zBase = 0.0;     // skirt centre height at rest; height of the base rim the lip rests against
-      double cmZ = 0.0, mThetaEff = 0.0;   // skirt centre of mass (body frame z), inertia about x/y of the skirt about the rim-plane centre
+      double zRest = 0.0, zBase = 0.0;     // the skirt's flat bottom above the playfield (held there: no height); the centre body's lowest point, the skirt's top centre at rest
+      double mThetaEff = 0.0;              // the skirt's inertia about x/y about the rim-plane centre (the tilts' weight, 2.2R b2-4c/d)
       Revolve skirt0, ring0, body0;        // skirt in its own frame, ring at rest, body fixed
       RubberParams skirtMat, ringMat, bodyMat;
       CoilDerived coilD;
@@ -207,7 +199,6 @@ namespace JetBumper
          mWafer *= sc; iWaferDiam *= sc; zWaferMoment *= sc;
          const double mStem = stemFull * sc;
          const double zWaferCm = zWaferMoment / mWafer, zStemCm = -0.5 * lStem;
-         cmZ = (mWafer * zWaferCm + mStem * zStemCm) / p.skirtMass;
          const double iStemAboutPlane = mStem * (lStem * lStem / 12.0 + zStemCm * zStemCm) + mStem * rStem * rStem / 4.0;
          const double iWaferAboutPlane = iWaferDiam + mWafer * zWaferCm * zWaferCm;
          mThetaEff = iWaferAboutPlane + iStemAboutPlane;                        // about the diameter through the centre of the bottom plane: the tilt coordinate turns about the plane centre

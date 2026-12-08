@@ -51,8 +51,7 @@ namespace DiscModel
       V3 Origin() const override { return gp.centre; }
       double Reach() const override { return gp.R; }
       double RegionDist(const V3 &c) const override { return (c - gp.centre).Length() - std::hypot(gp.R, gp.centre.z - std::min(gp.zBottom, gp.centre.z)); }   // (the part finder, group A: its solid's farthest point from its top centre)
-      double SurfaceSpeedBound(double) const override { return 0.0; }   // no point of the disc moves along its own normal (discgroup.h)
-      double MotionRange() const override { return 0.0; }               // (nor over any time: turning moves no gap)
+      double MotionRange() const override { return 0.0; }               // no point of the disc moves along its own normal (discgroup.h), over any time: turning moves no gap
       // the energy reach: its outline does not change as it turns (design_reach.md section 1): no move. work 0: what its motor hands a ball through friction is not bounded here (as the 2 x 0 surface speed term before)
       double CycleRegionDist(const V3 &c, double, double) const override { return RegionDist(c); }   // (the energy reach: its solid does not move)
       double EnergyMove(const V3 &, double, double, double *const work) const override

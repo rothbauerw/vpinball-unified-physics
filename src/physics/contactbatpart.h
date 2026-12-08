@@ -4,11 +4,10 @@
 // windings), return spring and stops are BatGroup::Part (batgroup.h): the engine moves them with the balls in one solve, so an island with a bat always goes to the group. There is no other path: no
 // old-loop contact, no impulse, no stock.
 //
-// What this class adds to the group part: what the engine needs of any moving part (the probe for engagement and the overlap replay, the speed bound, the saved state), the bat's own steps when no ball is
+// What this class adds to the group part: what the engine needs of any moving part (the probe for engagement and the overlap replay, the energy reach, the saved state), the bat's own steps when no ball is
 // near, and the pivot's nudge.
 // Laws:
 //  - ball contact: the shared rubber law (GroupStep::Item) on the bat outline at its present angle; its reaction on the bat is in the same solve.
-//  - closing speed: the tip's present speed plus what the coil and spring can add in a cycle, plus the pivot's speed (SurfaceSpeedBound).
 //  - the pivot's nudge: a given move of a coordinate with no unknown, a drive: the group carries it inside the step and counts its work on the balls.
 // Energy: only the coil and the pivot's nudge add energy; the contact, the link's free play and the stops remove it.
 // Pure SI maths with no VPX types: positions are world metres; the pivot is at z = 0 (the rubber heights are from the playfield surface). Angles: the table's frame (start angle, 0 along -y), swung by dirSign.
@@ -158,39 +157,9 @@ namespace BatPart
          return steps;
       }
 
-      // The largest angular acceleration the bat can have in the coming cycle, from its present state (UnifiedContactDesign 12.2; measured 2026-10-28: the full-coil bound of
-      // about 209,000 rad/s^2 made a held bat count as able to reach 14 m/s at its tip within a cycle):
-      //  - coil on with the plunger at its stop: the stop takes the coil's push; the bat can only move within the link's play, against the return spring
-      //  - coil off and already off at the last step: the windings only decay, so the coil's force is at most its present force (no flux jump: that happens at the switch-off)
-      //  - anything else (a flip under way, the coil just switched): the full coil at the longest lever
-      // The coil changes only between cycles (the table's solenoid), so the state read here holds for the whole cycle.
-      double AlphaBound() const
-      {
-         const FlipperSettings &s = bat.set;
-         const FlipperDerived &p = bat.der;
-         const double inertia = std::max(p.iFlipper, 1e-9);
-         const double xpMm = gp.xp * 1e3;
-         if (gp.solenoid && xpMm <= p.xMin)
-            return springMax / inertia;
-         if (!gp.solenoid && gp.coilOffPrev)
-         {
-            const double frac = (xpMm - p.xMin) / s.bobbinMm;
-            const double gHigh = (s.x0P / (frac + s.x0P)) * (s.x0P / (frac + s.x0P)), gLow = (s.x0H / (frac + s.x0H)) * (s.x0H / (frac + s.x0H));
-            const double fCoil = p.strengthP * gHigh * gp.iHigh * gp.iHigh + p.strengthH * gLow * gp.iLow * gp.iLow;
-            return (fCoil * leverMax + springMax) / inertia;
-         }
-         return alphaMax;
-      }
-
-      // The fastest a point of the rubber can move toward a ball within cycleS: the tip's present speed plus what the coil and the spring can add (AlphaBound), plus the pivot's speed
-      double SurfaceSpeedBound(double cycleS) const override
-      {
-         return (std::fabs(gp.omega) + AlphaBound() * cycleS) * TipReach() + std::fabs(gp.geo.vPivotX);
-      }
-
-      // the energy reach (design_reach.md section 1): the bat turns about the vertical axis through its pivot by at most EnergyReach(|omega|, E, I, AlphaBound) (the coil and the
-      // spring as the drive, AlphaBound's present state holds for the cycle), at most pi; a point c moves relative to it by the chord at c's distance from that axis, plus the pivot's own
-      // slide |vPivotX| T (given, as SurfaceSpeedBound reads it). The turn is bounded by the energy (EnergyMove), not clamped at the stops; work: as EnergyMove
+      // the energy reach (design_reach.md section 1): the bat turns about the vertical axis through its pivot by at most EnergyReach(|omega|, E, I, CoilAlphaBound) (the coil and the
+      // spring as the drive, their present state holds for the cycle), at most pi; a point c moves relative to it by the chord at c's distance from that axis, plus the pivot's own
+      // slide |vPivotX| T (given). The turn is bounded by the energy (EnergyMove), not clamped at the stops; work: as EnergyMove
       double CycleRegionDist(const V3 &c, const double T, double) const override { return gp.RegionDist(c) - std::fabs(gp.geo.vPivotX) * T; }   // (the energy reach: its bounding radius about the pivot at any angle, the pivot's slide off)
       // the energy reach, the coil law (runs/2026-11-14-reach-p1b/brief_coil.md item 2): a winding's current cannot jump: over T, i <= min(i0 + (V / L) T, V / R), as a
       // fraction of V / R: i0 + (R / L) T, L its smallest (the plunger farthest out, at rest). The solenoid changes only between cycles: on, both windings rise from their present

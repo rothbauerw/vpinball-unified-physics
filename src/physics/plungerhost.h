@@ -1,7 +1,7 @@
 // license:GPLv3+
 //
 // The mechanical plunger's rod (plungerrod.h) as a moving part of the contact system, and its settings from the unified vpx_physics.ini (docs/unified-physics/PlungerDesign.txt;
-// engine step 1, runs/2026-11-17-plunger/e1-keys/brief.md): the probe for engagement, the speed bound and energy reach, its own steps when no ball is near, the hand's calls between
+// engine step 1, runs/2026-11-17-plunger/e1-keys/brief.md): the probe for engagement, the energy reach, its own steps when no ball is near, the hand's calls between
 // cycles (keys and script) and its LimitBOS / LimitEOS events. Modelled on the Button cap's (buttoncap.h Cap). No VPX types.
 
 #pragma once
@@ -458,8 +458,7 @@ namespace PlungerHost
                v = std::max(v, part.stops[i].rate);
          return v;
       }
-      double SurfaceSpeedBound(const double cycleS) const override { return std::fabs(part.rate) + HandRate() + MaxStoredForce() / part.mass * cycleS; }
-      // the energy reach (translating parts, as the Button cap): its springs and weight as the drive over its whole travel, the hand's move inside the speed bound
+      // the energy reach (translating parts, as the Button cap): its springs and weight as the drive over its whole travel, the hand's rate added to its speed
       double EnergyMove(const V3 &, const double E, const double T, double *const work) const override
       {
          const double F = MaxStoredForce(), D = F * (part.travel - part.outerSolidS), v0 = std::fabs(part.rate) + HandRate();

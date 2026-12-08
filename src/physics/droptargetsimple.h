@@ -306,8 +306,6 @@ namespace DropSimple
          v = V3(0.0, 0.0, gp.rate);
          w = V3();
       }
-      // the drop speed while a drive acts (falling, waiting, rising); 0 up or down
-      double SurfaceSpeedBound(double) const override { return gp.Busy() ? gp.speed : 0.0; }
       // the energy reach: its given travel over T. work: 0, as the bat pivot's given slide (contactbatpart.h CycleRegionDist): the given move is not bounded by energy
       double EnergyMove(const V3 &, double, const double T, double *const work) const override
       {

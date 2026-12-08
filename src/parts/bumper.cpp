@@ -124,10 +124,10 @@ namespace
          m_model->bookMs = (int)g_pplayer->m_time_msec;
          const BumperGroup::Part &b = m_model->gp;
          constexpr double U = ContactSystem::kMetresPerUnit;
-         // the skirt's two angles (massless, 2.2R: about its top centre, no drop; BumperGroup::Part::TiltAngles), the ring, the follower
+         // the skirt's two angles (massless, 2.2R: about its top centre, no drop, its flat bottom held at zRest; BumperGroup::Part::TiltAngles), the ring, the follower
          double ax, ay;
          b.TiltAngles(ax, ay);
-         m_bumper->SetPhysicalPose((float)(ax / JetBumper::DEG), (float)(ay / JetBumper::DEG), (float)(-b.dr / U), (float)((b.z - b.cfg.zRest) / U), (float)(b.z / U), (float)(b.FollowerD() / U), b.closed, (float)b.iCoil);
+         m_bumper->SetPhysicalPose((float)(ax / JetBumper::DEG), (float)(ay / JetBumper::DEG), (float)(-b.dr / U), 0.0f, (float)(b.cfg.zRest / U), (float)(b.FollowerD() / U), b.closed, (float)b.iCoil);
          // VPX_BUMPER_TRACE=<file> (a diagnostic, read once): one row per cycle for every bumper that is not at rest
          static FILE *const trace = []() -> FILE * {
             const char *const e = getenv("VPX_BUMPER_TRACE");
@@ -138,7 +138,7 @@ namespace
          }();
          if (trace != nullptr && !m_model->Sleeping())
          {
-            fprintf(trace, "%d,%s,%.5f,%.4f,%.4f,%.5f,%.5f,%.5f,%d,%.4f,%d,%d,%d,%.2f,%.6f,%.6f,%ld,%ld,%ld\n", m_model->bookMs, m_name.c_str(), b.z * 1e3, b.thx / JetBumper::DEG, b.thy / JetBumper::DEG, b.FollowerD() * 1e3, b.dr * 1e3, b.vr, b.ringStop, b.iCoil, b.closed ? 1 : 0, b.pulseActive ? 1 : 0, b.closures, m_model->steppedS * 1e6, b.bk.coilJ, b.bk.ringStopJ, m_model->failedSteps, b.sEnter, b.sLeave);
+            fprintf(trace, "%d,%s,%.5f,%.4f,%.4f,%.5f,%.5f,%.5f,%d,%.4f,%d,%d,%d,%.2f,%.6f,%.6f,%ld,%ld,%ld\n", m_model->bookMs, m_name.c_str(), b.cfg.zRest * 1e3, b.thx / JetBumper::DEG, b.thy / JetBumper::DEG, b.FollowerD() * 1e3, b.dr * 1e3, b.vr, b.ringStop, b.iCoil, b.closed ? 1 : 0, b.pulseActive ? 1 : 0, b.closures, m_model->steppedS * 1e6, b.bk.coilJ, b.bk.ringStopJ, m_model->failedSteps, b.sEnter, b.sLeave);
             fflush(trace);
          }
          // what the table asks for and this model does not have, once on screen (rule 8; the log has it from the load)
@@ -245,9 +245,7 @@ void Bumper::PhysicSetup(PhysicsEngine* physics, const bool isUI)
       {
          const JetBumper::Bumper &b = m_bumperModel->gp.cfg;
          PLOGI << "Bumper " << GetName() << ": unified part on the group step (skirt " << b.p.skirtMass * 1e3 << " g, ring assembly " << b.p.ringMass * 1e3 << " g, switch closes at "
-               << b.p.switchCloseMm << " mm, drive " << (b.p.mode == JetBumper::DriveMode::Held ? "held" : b.p.mode == JetBumper::DriveMode::External ? "external" : "pulse") << ", pulse " << b.p.pulseMs << " ms, supply " << b.p.coil.vSupply << " V, skirt spring " << b.p.skirtKNPerM * 1e-3 << " N/mm preload " << b.p.skirtPreloadN << " N zeta " << b.p.skirtZeta
-               << ", spoon spring " << b.p.spoonKNPerM * 1e-3 << " N/mm preload " << b.p.spoonPreloadN << " N zeta " << b.p.spoonZeta
-               << ", skirt massless " << b.p.skirtMassless << " threshold " << b.p.skirtThresholdN << " N full tilt " << b.p.skirtFullTiltN << " N damping " << b.p.skirtDampingNsPerM << " N s/m"
+               << b.p.switchCloseMm << " mm, drive " << (b.p.mode == JetBumper::DriveMode::Held ? "held" : b.p.mode == JetBumper::DriveMode::External ? "external" : "pulse") << ", pulse " << b.p.pulseMs << " ms, supply " << b.p.coil.vSupply << " V, skirt threshold " << b.p.skirtThresholdN << " N full tilt " << b.p.skirtFullTiltN << " N damping " << b.p.skirtDampingNsPerM << " N s/m"
                << " (tilt weight " << m_bumperModel->gp.TiltInertia() << " kg m^2))";
       }
       m_partHost->m_enabled = m_d.m_collidable;
@@ -563,14 +561,14 @@ void Bumper::BuildSkirt(const float rotX, const float rotY, const float dzU)
                            * Matrix3D::MatrixRotateY(ANGTORAD(rotY)))
                            * Matrix3D::MatrixRotateX(ANGTORAD(rotX));
 
-   // the massless skirt (JetBumperDesign 2.2R b2-1) turns about its top centre: the mesh's flat top (0.0566 of the mesh, scaled to skirt_t_inner_mm); the skirt with mass about the flat bottom's centre
-   const float pivotU = m_bumperModel != nullptr && m_bumperModel->gp.Massless() ? 0.0566f * m_skirtKzU : 0.0f;
+   // the skirt (massless, JetBumperDesign 2.2R b2-1) turns about its top centre: the mesh's flat top (0.0566 of the mesh, scaled to skirt_t_inner_mm)
+   const float pivotU = 0.0566f * m_skirtKzU;
    Vertex3D_NoTex2 *buf;
    m_socketMeshBuffer->m_vb->Lock(buf);
    for (unsigned int i = 0; i < bumperSocketNumVertices; i++)
    {
       Vertex3Ds vert;
-      if (m_physRender)   // the model's size first, then the tilt about the centre of the flat bottom
+      if (m_physRender)   // the model's size first, then the tilt about its top centre (pivotU)
       {
          vert = rMatrix * Vertex3Ds{bumperSocket[i].x*scalexy, bumperSocket[i].y*scalexy, bumperSocket[i].z*m_skirtKzU - pivotU};
          buf[i].x = vert.x + m_d.m_vCenter.x;

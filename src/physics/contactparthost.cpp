@@ -137,10 +137,6 @@ void ContactPartHost::VelocityAt(const RubberContact::TubeProbe &pr, RubberConta
    m_part->SurfaceVelocity(pr.point, v, w);
 }
 
-double ContactPartHost::SurfaceSpeedBoundMS(const double cycleS) const
-{
-   return m_part->SurfaceSpeedBound(cycleS);
-}
 
 void ContactPartHost::CalcHitBBox()
 {

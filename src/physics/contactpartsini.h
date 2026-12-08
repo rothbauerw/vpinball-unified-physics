@@ -94,17 +94,18 @@ namespace PartsIni
    // Jet bumper settings over `p` (docs/unified-physics/JetBumperDesign.txt section 5): [Bumpers] for all, then [Bumper:<name>]. Lengths in mm, masses in g, spring rates in N/mm unless the key says otherwise.
    // ignored: the keys the model on the group step does not have (the old loop's own step, the spoon as a body, the way back to stock), for the caller to tell (rule 8)
    // Then the checks (rule 8: each told once per table start, WARN and on screen; the reader runs twice, physics and render, so both take the same values): skirt_clearance_mm
-   // not above 0 (no tilt, beta_f 0, a division by 0 in K_F) and, massless, skirt_threshold_n or skirt_damping_ns_per_m below 0 (a pull, an energy source) and skirt_full_tilt_n giving
-   // K_F <= 0 (V not convex: the full tilt at or under the threshold's share) take their keys' defaults; massless, the with-mass skirt's keys set in the ini are listed as not used
+   // not above 0 (no tilt, beta_f 0, a division by 0 in K_F), skirt_threshold_n or skirt_damping_ns_per_m below 0 (a pull, an energy source) and skirt_full_tilt_n giving
+   // K_F <= 0 (V not convex: the full tilt at or under the threshold's share) take their keys' defaults. The retired keys of the skirt with mass (deleted 2026-12-07, the skirt is
+   // massless, JetBumperDesign 2.2R: skirt_massless, the skirt's spring, the spoon, its cone, the switch's hysteresis) set in the ini are told as ignored
    inline void LoadBumper(JetBumper::Params &p, const std::filesystem::path &file, const std::string &name, std::string *const ignored = nullptr)
    {
       using JetBumper::DriveMode;
-      std::string withMass;   // the with-mass skirt's keys set here (its springs, spoon, cone and switch hysteresis): unused under skirt_massless 1
+      std::string retired;   // the retired keys of the skirt with mass set here (skirt_massless, its spring, spoon, cone and switch hysteresis): read and ignored, told once below
       ReadSections(file, "bumpers", "bumper:" + name, [&](const std::string &k, double v, const std::string &lv) {
-         if (k == "skirt_spring_n_per_mm" || k == "skirt_spring_preload_n" || k == "skirt_spring_radius_mm" || k == "skirt_damping_zeta" || k == "spoon_spring_n_per_mm"
+         if (k == "skirt_massless" || k == "skirt_spring_n_per_mm" || k == "skirt_spring_preload_n" || k == "skirt_spring_radius_mm" || k == "skirt_damping_zeta" || k == "spoon_spring_n_per_mm"
              || k == "spoon_spring_preload_n" || k == "spoon_damping_zeta" || k == "spoon_cone_radius_mm" || k == "spoon_cone_depth_mm" || k == "switch_hyst_mm")
-            withMass += (withMass.find(" " + k + ",") == std::string::npos ? " " + k + "," : std::string());
-         if (k == "body_dia_mm") p.bodyDiaMm = v;
+            retired += (retired.find(" " + k + ",") == std::string::npos ? " " + k + "," : std::string());
+         else if (k == "body_dia_mm") p.bodyDiaMm = v;
          else if (k == "body_height_mm") p.bodyTopMm = v;
          else if (k == "skirt_dia_mm") p.skirtOdMm = v;
          else if (k == "skirt_inner_dia_mm") p.skirtInnerDiaMm = v;
@@ -115,8 +116,6 @@ namespace PartsIni
          else if (k == "stem_length_mm") p.stemLenMm = v;
          else if (k == "stem_dia_mm") p.stemDiaMm = v;
          else if (k == "stem_tip_radius_mm") p.tipRadiusMm = v;
-         else if (k == "spoon_cone_radius_mm") p.coneRadiusMm = v;
-         else if (k == "spoon_cone_depth_mm") p.coneDepthMm = v;
          else if (k == "ring_od_mm") p.ringOdMm = v;
          else if (k == "ring_id_mm") p.ringIdMm = v;
          else if (k == "ring_thickness_mm") p.ringSheetMm = v;
@@ -126,13 +125,6 @@ namespace PartsIni
          else if (k == "own_step_us" || k == "spoon_mass_g" || k == "spoon_travel_mm" || k == "physical") { if (ignored != nullptr) *ignored += " " + k; }
          else if (k == "skirt_mass_g") p.skirtMass = v * 1e-3;
          else if (k == "ring_assembly_mass_g") p.ringMass = v * 1e-3;
-         else if (k == "skirt_spring_n_per_mm") p.skirtKNPerM = v * 1e3;
-         else if (k == "skirt_spring_preload_n") p.skirtPreloadN = v;
-         else if (k == "skirt_spring_radius_mm") p.springRadiusMm = v;
-         else if (k == "skirt_damping_zeta") p.skirtZeta = v;
-         else if (k == "spoon_spring_n_per_mm") p.spoonKNPerM = v * 1e3;
-         else if (k == "spoon_spring_preload_n") p.spoonPreloadN = v;
-         else if (k == "spoon_damping_zeta") p.spoonZeta = v;
          else if (k == "return_spring_n_per_mm") p.returnKNPerM = v * 1e3;
          else if (k == "return_spring_preload_n") p.returnPreloadN = v;
          else if (k == "ring_friction_ns_per_m") p.ringViscousNsPerM = v;
@@ -140,8 +132,6 @@ namespace PartsIni
          else if (k == "ring_coil_stop_e") p.ringCoilE = v;
          else if (k == "ring_rest_stop_e_mpa") p.ringRestEMpa = v;
          else if (k == "switch_close_mm") p.switchCloseMm = v;
-         else if (k == "switch_hyst_mm") p.switchHystMm = v;
-         else if (k == "skirt_massless") p.skirtMassless = v != 0.0 ? 1 : 0;   // (JetBumperDesign 2.2R: 1 the massless skirt, 0 the skirt with mass; JetBumper::Params)
          else if (k == "skirt_threshold_n") p.skirtThresholdN = v;
          else if (k == "skirt_full_tilt_n") p.skirtFullTiltN = v;
          else if (k == "skirt_damping_ns_per_m") p.skirtDampingNsPerM = v;   // (2.2R b2-9: the tilt damper, N s/m at the rim; JetBumper::Params)
@@ -169,8 +159,6 @@ namespace PartsIni
          ContactSystem::NoticeRetired(who + "skirt_clearance_mm = " + std::to_string(p.skirtClearanceMm) + " is not above 0 (the skirt could not tilt): the default " + std::to_string(def.skirtClearanceMm) + " is used");
          p.skirtClearanceMm = def.skirtClearanceMm;
       }
-      if (p.skirtMassless == 0)
-         return;
       if (!(p.skirtThresholdN >= 0.0))
       {
          ContactSystem::NoticeRetired(who + "skirt_threshold_n = " + std::to_string(p.skirtThresholdN) + " is below 0 (a pull at rest): the default " + std::to_string(def.skirtThresholdN) + " is used");
@@ -191,10 +179,10 @@ namespace PartsIni
          ContactSystem::NoticeRetired(who + "skirt_full_tilt_n = " + std::to_string(full) + " is not above the threshold's share at the full tilt (K_F <= 0, the tilt's resistance not convex): the default "
                                       + std::to_string(def.skirtFullTiltN) + (thr ? " is used, and skirt_threshold_n's default " + std::to_string(def.skirtThresholdN) : std::string(" is used")));
       }
-      if (!withMass.empty())
+      if (!retired.empty())
       {
-         withMass.pop_back();
-         ContactSystem::NoticeRetired(who + "skirt_massless = 1 does not use the with-mass skirt's" + withMass + " (the part's speed and energy bounds still read the skirt spring's two)");
+         retired.pop_back();
+         ContactSystem::NoticeRetired(who + "the retired keys" + retired + " are ignored: the skirt is massless (JetBumperDesign 2.2R), the skirt with mass and its spring, spoon and switch hysteresis are deleted");
       }
    }
 

@@ -23,7 +23,7 @@ f. Don't take a stock VPX property into a model because it exists; use it only i
 ---------------------------------
 a. One interface. A moving part describes itself and the engine steps it with the balls: it implements GroupStep::Part (groupstep.h: its coordinates, stored energy
    and forces, step facts, stops, loads, Accept, SaveState / RestoreState) and ContactMovingPart's GroupPart, GroupSurfaces, GroupProbe, GroupLaw, TouchBegan, Probe,
-   SurfaceSpeedBound, Origin, Reach and SaveState / RestoreState. Patterns: bumpergroup.h, hingegroup.h, batgroup.h, cordfixed.h, contactdiscpart.h.
+   EnergyMove, EnergyCap, Origin, Reach and SaveState / RestoreState. Patterns: bumpergroup.h, hingegroup.h, batgroup.h, cordfixed.h, contactdiscpart.h.
    No private stepping path, no shapes of its own, no special case for the model inside contactsystem.cpp. Until goal 1 (to-do) deletes the old loop, ContactItem, BallStep,
    StepInIsland and AdvanceAlone stay in the interface with no logic of their own (AdvanceAlone calls GroupStep::AdvanceAlone).
 b. One path. Balls touching the model are stepped by the group step, the one shared path. It gives every part the same guards:
@@ -52,7 +52,7 @@ a. The stiffest contact sets the step for the whole island. For every internal c
    If not, use the impact law: restitution from the same Hertz + damping law, then a resting constraint, no stiff spring. (Proven on the bumper ring stops 2026-10-27.)
    The bounce can never return more energy than came in.
 b. A part with a ball on it steps with the group; a part alone steps on its own (AdvanceAlone), with fine steps only near a stop. The engine chooses the step sizes, not the part.
-c. A part with nothing driving it and nothing touching it sleeps, and SurfaceSpeedBound still covers what can wake it.
+c. A part with nothing driving it and nothing touching it sleeps, and its energy reach (EnergyMove, EnergyCap) still covers what can wake it.
 d. Steep fields count as stiff too: a force that rises sharply over a short distance (e.g. a magnet's pull near the pole) sets the step like a stiff contact.
 e. Exact slopes (user, 2026-12-06): every solver, paper or engine, uses the slopes worked out from the code's own formulas, never slopes from trial moves.
    At a kink (friction at its limit, a contact opening, a stop) the law fixes which side's slope applies; the solver never guesses. Trial moves (finite
