@@ -151,6 +151,8 @@ namespace
             s.hitEvent = on;
          else if (key == "compact_contact")
             s.compactContact = on;
+         else if (key == "static_features")
+            s.staticFeatures = on;
          else if (key == "newton_energy_tol")
             s.newtonEnergyTol = on;
          else if (key == "newton_energy_lim_uj" && num)
@@ -224,6 +226,11 @@ namespace
          else if (key == "twist_patch_mm" && num)
             s.twistPatchMm = d;   // (a key not listed here is ignored)
       }
+      if (s.staticFeatures && s.compactContact)   // static features piece 4: compact_contact's one-face test reads a mesh face (PieceGeo kind 3), which the feature read does not write: not taken (rule 8)
+      {
+         s.compactContact = false;
+         ContactSystem::NoticeRetired("[Contact] compact_contact = 1 is not taken with static_features = 1 (its one-face test reads mesh faces); treated as off");
+      }
       if (!PhysicsIni::Active(file).contact)   // [Features] contact = 0 is the old enable = 0; stock engine: off
          s.enable = false;
       ClampKey("mu_dynamic_ratio", s.muDynamicRatio, 0.1, 1.0);
@@ -261,7 +268,7 @@ namespace
       cur = s;
       Publish();
       PLOGI << "Contact settings loaded from " << path.string() << ": " << (s.enable ? "on" : "off") << ", dynamic ratio " << s.muDynamicRatio << ", pin_memory " << (s.pinMemory ? 1 : 0)
-            << ", rolling resistance " << s.rollingResistance << ", twist " << (s.twist ? "on" : "off") << " patch " << s.twistPatchMm << " mm, roll_model " << s.rollModel << ", step_model " << s.stepModel << ", step_swing_cap " << (s.stepSwingCap ? 1 : 0) << ", term_arrival " << (s.termArrival ? 1 : 0) << ", eps_rest_um " << s.epsRestUm << ", hinge_piece_sum " << (s.hingePieceSum ? 1 : 0) << ", damp_dir_slope " << (s.dampDirSlope ? 1 : 0) << ", lever_roll_slope " << (s.leverRollSlope ? 1 : 0) << ", twist_slope " << (s.twistSlope ? 1 : 0) << ", end_grad_slope " << (s.endGradSlope ? 1 : 0) << ", push_average " << (s.pushAverage ? 1 : 0) <<", term_force_rows " << (s.termForceRows ? 1 : 0) << ", term_energy " << (s.termEnergy ? 1 : 0) <<", gonzalez_mass " << (s.gonzalezMass ? 1 : 0) << ", physics_defaults " << (s.physicsDefaults ? 1 : 0) << ", damping_integral " << (s.dampingIntegral ? 1 : 0) << ", rolling_patch " << (s.rollingPatch ? 1 : 0) << ", stick_zone_trial " << (s.stickZoneTrial ? 1 : 0) << ", patch_path " << (s.patchPath ? 1 : 0) << ", grip_in_step " << (s.gripInStep ? 1 : 0) << ", part_guess_accel " << (s.partGuessAccel ? 1 : 0) << ", touch_predict " << (s.touchPredict ? 1 : 0) << ", touchable_faces " << (s.touchableFaces ? 1 : 0) << ", lasting_rule " << (s.lastingRule ? 1 : 0) << ", hit_event " << (s.hitEvent ? 1 : 0) << ", compact_contact " << (s.compactContact ? 1 : 0) << ", newton_energy_tol " << (s.newtonEnergyTol ? 1 : 0) << ", newton_energy_lim_uj " << s.newtonEnergyLimUj << ", hit_points " << s.hitPoints << ", hit_law_end " << (s.hitLawEnd ? 1 : 0) << ", squash_first " << (s.squashFirst ? 1 : 0) << ", law_fixes " << (s.lawFixes ? 1 : 0) << ", local_hit " << (s.localHit ? 1 : 0) << ", local_hit_steps " << s.localHitSteps << ", local_hit_pair_steps " << s.localHitPairSteps << ", local_hit_hold " << s.localHitHold;
+            << ", rolling resistance " << s.rollingResistance << ", twist " << (s.twist ? "on" : "off") << " patch " << s.twistPatchMm << " mm, roll_model " << s.rollModel << ", step_model " << s.stepModel << ", step_swing_cap " << (s.stepSwingCap ? 1 : 0) << ", term_arrival " << (s.termArrival ? 1 : 0) << ", eps_rest_um " << s.epsRestUm << ", hinge_piece_sum " << (s.hingePieceSum ? 1 : 0) << ", damp_dir_slope " << (s.dampDirSlope ? 1 : 0) << ", lever_roll_slope " << (s.leverRollSlope ? 1 : 0) << ", twist_slope " << (s.twistSlope ? 1 : 0) << ", end_grad_slope " << (s.endGradSlope ? 1 : 0) << ", push_average " << (s.pushAverage ? 1 : 0) <<", term_force_rows " << (s.termForceRows ? 1 : 0) << ", term_energy " << (s.termEnergy ? 1 : 0) <<", gonzalez_mass " << (s.gonzalezMass ? 1 : 0) << ", physics_defaults " << (s.physicsDefaults ? 1 : 0) << ", damping_integral " << (s.dampingIntegral ? 1 : 0) << ", rolling_patch " << (s.rollingPatch ? 1 : 0) << ", stick_zone_trial " << (s.stickZoneTrial ? 1 : 0) << ", patch_path " << (s.patchPath ? 1 : 0) << ", grip_in_step " << (s.gripInStep ? 1 : 0) << ", part_guess_accel " << (s.partGuessAccel ? 1 : 0) << ", touch_predict " << (s.touchPredict ? 1 : 0) << ", touchable_faces " << (s.touchableFaces ? 1 : 0) << ", lasting_rule " << (s.lastingRule ? 1 : 0) << ", hit_event " << (s.hitEvent ? 1 : 0) << ", compact_contact " << (s.compactContact ? 1 : 0) << ", newton_energy_tol " << (s.newtonEnergyTol ? 1 : 0) << ", newton_energy_lim_uj " << s.newtonEnergyLimUj << ", hit_points " << s.hitPoints << ", hit_law_end " << (s.hitLawEnd ? 1 : 0) << ", squash_first " << (s.squashFirst ? 1 : 0) << ", law_fixes " << (s.lawFixes ? 1 : 0) << ", local_hit " << (s.localHit ? 1 : 0) << ", local_hit_steps " << s.localHitSteps << ", local_hit_pair_steps " << s.localHitPairSteps << ", local_hit_hold " << s.localHitHold << ", static_features " << (s.staticFeatures ? 1 : 0);
    }
 }
 

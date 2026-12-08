@@ -1250,11 +1250,13 @@ namespace RubberContact
    // -(j + 1)), patch p's ids id[off[p]] .. id[off[p + 1] - 1]. Written by BarsTriangles / BarsTube beside their patch list; thread-local, capacity reused.
    // Each patch also names its deepest piece's signed geometry (plan 2.5 C1: a patch not pressed at the step's middle is evaluated there from it): kind 0 a face's plane (its
    // depth d - n . (c' - c)), 1 a segment a-b (a shared edge, a tube segment), 2 a point a (a joint, a face's rim point): depth d + dist(c) - dist(c')
+   struct RegionShape;
    struct PieceGeo
    {
       int kind = 0;
       V3 a, b;
       V3 c;   // level_stiffness (fault B2): kind 3, a mesh face's own triangle a-b-c (PieceData only; its depth elsewhere from its closest point, ClosestOnTriangle)
+      const RegionShape *reg = nullptr;   // static features piece 4: kind 4, a flat region (PieceData only): its nearest point RegionNearest (the plane's foot inside the outline, else the outline's nearest point)
    };
    // level_stiffness (B-lin, plan 2.4b): one pressed piece beside its id: its depth (as a probe's delta), its normal (the depth's gradient direction), its own
    // signed geometry (PieceGeo, as above for the piece itself; a mesh face: kind 3, its triangle) and its two neighbours in the merge tree (static from the ids: a mesh edge -(1 + 3 t + e) joins faces t and
@@ -1543,6 +1545,134 @@ namespace RubberContact
          return p0;
       const double s = (c - p0).Dot(t) / L2;
       return s <= 0.0 ? p0 : s >= 1.0 ? p1 : p0 + t * s;
+   }
+   // static features piece 4 (StaticSurfaceDesign 7.3): a flat region's outline in its plane's 2-D frame (e1, e2), built once at load (coresurfaces.h BuildOutline2D): each outline
+   // edge a -> b, loop by loop (holes allowed), from the loop's previous vertex to its vertex; past 16 edges a row index: the y range (widened by kRowPad) cut in as many rows as
+   // edges, row k listing the edges whose own y range (widened by kRowPad) meets it, edges rowEdge[rowOff[k] .. rowOff[k + 1]) in edge order (empty: no index, every edge walked).
+   // The one copy of the region's 'holds' rule (Holds: the read, the step pieces, the nearest read and the group step's region piece all take it)
+   struct Outline2D
+   {
+      struct Edge
+      {
+         double ax, ay, bx, by;
+      };
+      // the closed test's tolerance (1e-12 m in the plane), squared: a point within it of an outline edge is on the outline; the pad that widens each edge's y range in the row
+      // index (any point within the tolerance of an edge lies inside its padded range, rounding included: the index never leaves out an edge that can hold or cross the row)
+      static constexpr double kOn2 = 1e-24, kRowPad = 1e-9;
+      std::vector<Edge> e;
+      std::vector<int> rowOff, rowEdge;
+      double rowY0 = 0.0, rowInvH = 0.0;
+      int RowOf(const double y) const
+      {
+         const int rows = (int)rowOff.size() - 1;
+         const double t = std::floor((y - rowY0) * rowInvH);
+         return t < 0.0 ? 0 : t >= (double)(rows - 1) ? rows - 1 : (int)t;
+      }
+      void Index()   // the row index over e (at load; none for 16 edges or fewer)
+      {
+         rowOff.clear();
+         rowEdge.clear();
+         const int n = (int)e.size();
+         if (n <= 16)
+            return;
+         double y0 = INFINITY, y1 = -INFINITY;
+         for (const Edge &E : e)
+         {
+            y0 = std::min(y0, std::min(E.ay, E.by));
+            y1 = std::max(y1, std::max(E.ay, E.by));
+         }
+         y0 -= kRowPad;
+         y1 += kRowPad;
+         rowY0 = y0;
+         rowInvH = (double)n / (y1 - y0);   // (n rows)
+         rowOff.assign(n + 1, 0);
+         for (int pass = 0; pass < 2; pass++)   // count, then fill
+         {
+            std::vector<int> at(rowOff.begin(), rowOff.end() - 1);
+            for (int k = 0; k < n; k++)
+            {
+               const Edge &E = e[k];
+               const int r0 = RowOf(std::min(E.ay, E.by) - kRowPad), r1 = RowOf(std::max(E.ay, E.by) + kRowPad);
+               for (int r = r0; r <= r1; r++)
+                  if (pass == 0)
+                     rowOff[r + 1]++;
+                  else
+                     rowEdge[at[r]++] = k;
+            }
+            if (pass == 0)
+            {
+               for (int r = 0; r < n; r++)
+                  rowOff[r + 1] += rowOff[r];
+               rowEdge.assign(rowOff[n], 0);
+            }
+         }
+      }
+      // the region holds the point (qx, qy) of its plane (closed: on the outline counts as inside, by squared distance): even-odd over the edges; with a row index only the edges
+      // of its row (an edge out of it can neither cross the row nor come within the tolerance)
+      bool Holds(const double qx, const double qy) const
+      {
+         const Edge *const ed = e.data();
+         const int *ix = nullptr;
+         int n = (int)e.size();
+         if (!rowOff.empty())
+         {
+            const int r = RowOf(qy);
+            ix = rowEdge.data() + rowOff[r];
+            n = rowOff[r + 1] - rowOff[r];
+         }
+         bool in = false;
+         for (int k = 0; k < n; k++)
+         {
+            const Edge &E = ix != nullptr ? ed[ix[k]] : ed[k];
+            const double ax = E.ax, ay = E.ay, bx = E.bx, by = E.by;
+            const double dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+            const double s = l2 > 0.0 ? std::clamp(((qx - ax) * dx + (qy - ay) * dy) / l2, 0.0, 1.0) : 0.0;
+            const double ex = qx - (ax + dx * s), ey = qy - (ay + dy * s);
+            if (ex * ex + ey * ey <= kOn2)
+               return true;   // on the outline
+            if ((ay > qy) != (by > qy) && qx < ax + (qy - ay) * dx / dy)
+               in = !in;
+         }
+         return in;
+      }
+      // the outline's nearest point (x, y) to (qx, qy), by squared distance over every edge (the first of equal ones)
+      void Nearest(const double qx, const double qy, double &x, double &y) const
+      {
+         double best = INFINITY;
+         x = qx;
+         y = qy;
+         for (const Edge &E : e)
+         {
+            const double dx = E.bx - E.ax, dy = E.by - E.ay, l2 = dx * dx + dy * dy;
+            const double s = l2 > 0.0 ? std::clamp(((qx - E.ax) * dx + (qy - E.ay) * dy) / l2, 0.0, 1.0) : 0.0;
+            const double px = E.ax + dx * s, py = E.ay + dy * s, d2 = (qx - px) * (qx - px) + (qy - py) * (qy - py);
+            if (d2 < best)
+            {
+               best = d2;
+               x = px;
+               y = py;
+            }
+         }
+      }
+   };
+   // static features piece 4: a flat region's plain geometry (coresurfaces.h Region, built once at load, kept for the table): its plane n . x = d, its 2-D frame e1, e2 (with n
+   // orthonormal: Basis) and its stored 2-D outline
+   struct RegionShape
+   {
+      V3 n, e1, e2;
+      double d = 0.0;
+      const Outline2D *out = nullptr;
+   };
+   // a region's nearest point to c, closed form on the region's own geometry (a plane polygon): c's foot on the plane where the region holds c's projection (Outline2D::Holds, the
+   // read's rule), else the outline's nearest point in the plane (the foot being outside the region), so the two meet on the outline
+   inline V3 RegionNearest(const RegionShape &r, const V3 &c)
+   {
+      const double qx = c.Dot(r.e1), qy = c.Dot(r.e2), h = r.n.Dot(c) - r.d;
+      if (r.out->Holds(qx, qy))
+         return c - r.n * h;
+      double x, y;
+      r.out->Nearest(qx, qy, x, y);
+      return c - r.e1 * (qx - x) - r.e2 * (qy - y) - r.n * h;
    }
 
    // link_windows (rule T; runs/2026-11-23-link-rule rule_t.py win_seg, win_pt): the window [t0, t1] of t in [0, 1] where the centre c0 + t m is within r of the segment p -> q (of the

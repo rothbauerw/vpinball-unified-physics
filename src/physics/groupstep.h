@@ -7340,13 +7340,18 @@ namespace GroupStep
       // of a solve inside VPX_GROUP_JAC_WINDOW (none without the window), the central-difference Jacobian also at 10 and 100 times JacFd's step (JacFd10, JacFd100;
       // the extra Evals are undone by the round's Eval at x, as NumericJacobian's own), and to the file: "JACQ t <ms> ms step <n> h <us> us round <r> rn <rn>", then per part
       // coordinate with an unknown "  jac p<p> c<c> q<i> (round <r>): qq a/f1/f10/f100" (its own diagonal), and per ball "    row q vs b<i>:" and "    col q in b<i>:" with
-      // six a/f1/f10/f100 (the ball's move x y z, spin x y z). a: the solve's own Jacobian, f1/f10/f100: the differences at 1, 10, 100 times the step. No cap: the window bounds it
+      // six a/f1/f10/f100 (the ball's move x y z, spin x y z). a: the solve's own Jacobian, f1/f10/f100: the differences at 1, 10, 100 times the step. No cap: the window bounds it.
+      // Also per round, after the JACQ line (static features piece 4c: the static contacts judged as the parts'): each contact of the round's Eval "  con b<i> with <surface (shape
+      // s) | part p (shape s) | ball j> pieces <its end probe's pieces by PieceGeo kind, sorted: R region, E edge / segment, C corner / joint / point, F face, P plane; - none> np <peaks>
+      // N <N> <slide|stick> d1 <um>", then per ball i and ball j "  jacb b<i> b<j> r<a>:" with six a/f1/f10/f100 (ball i's row a against ball j's move x y z, spin x y z)
       static FILE *JacFile()
       {
          static FILE *const f = []() -> FILE * { const char *const e = getenv("VPX_GROUP_JAC_FILE"); return e != nullptr && e[0] != 0 ? fopen(e, "w") : nullptr; }();
          return f;
       }
       bool jacFileNow = false;   // VPX_GROUP_JAC_FILE: this round's three difference Jacobians formed (in the window, the file on); its lines are written after the round's Eval
+      bool jacFileDump = false;  // VPX_GROUP_JAC_FILE: the round's main Eval: each contact's kind into jacFileCon (written by JacFileRound)
+      std::string jacFileCon;
       std::string jacWinBuf, jacWinTry;
       long jacWinLines = 0, evalCount = 0, evalCountRound = 0, jacWinTryEntries = 0;   // (jacWinLines: Jacobian entry lines written, 2000 in all)
       bool jacWinDump = false;   // the main Eval of a round in the window: each contact's state into jacWinCon (the last round's is kept with the converged solve)
@@ -9455,6 +9460,8 @@ namespace GroupStep
                int kind;
                return RubberContact::ClosestOnTriangle(t, c, kind);
             }
+            if (g.kind == 4)   // static features piece 4: a flat region, its plane's foot inside the outline, else the outline's nearest point (closed form)
+               return RubberContact::RegionNearest(*g.reg, c);
             return g.a;
          };
          const auto geoDepth = [&nearOf](const RubberContact::PieceData &p, const V3 &cR, const V3 &c, V3 &grad) {
@@ -9586,7 +9593,7 @@ namespace GroupStep
             {
                o << " [" << pid[x] << " on " << (int)on0[x] << (int)on1[x] << " d " << d0[x] * 1e6 << " " << d1[x] * 1e6 << " role " << r0[x] << " " << r1[x];
                const RubberContact::PieceData &p = on0[x] ? pdS[x] : pdE[x];
-               if (p.g.kind == 3 && on0[x] != on1[x])
+               if ((p.g.kind == 3 || p.g.kind == 4) && on0[x] != on1[x])
                   o << " plane " << (on0[x] ? p.d - p.n.Dot(c1 - c0) : p.d - p.n.Dot(c0 - c1)) * 1e6;
                o << "]";
             }
@@ -11233,6 +11240,29 @@ namespace GroupStep
                         if (ix[na + jj] >= 0)
                            J[qi][ix[na + jj]] += a * h1.c[jj].slope * h1.grad;
                   }
+               if (jacFileDump)   // VPX_GROUP_JAC_FILE: this contact's kind at the round's Eval (read only; the format at JacFile)
+               {
+                  const int sp = !pr && shape[it.s] != nullptr ? shape[it.s]->part : -1;
+                  char with[40], kinds[20], ln[200];
+                  if (pr)
+                     snprintf(with, sizeof with, "ball %d", it.b);
+                  else if (sp >= 0)
+                     snprintf(with, sizeof with, "part %d (shape %d)", sp, it.s);
+                  else
+                     snprintf(with, sizeof with, "surface (shape %d)", it.s);
+                  int nk = 0;
+                  for (int q = 0; q < h1.npc && nk < 16; q++)
+                  {
+                     const int gk = h1.pd[q].g.kind;
+                     kinds[nk++] = gk >= 0 && gk <= 4 ? "PECFR"[gk] : '?';
+                  }
+                  std::sort(kinds, kinds + nk);
+                  if (nk == 0)
+                     kinds[nk++] = '-';
+                  kinds[nk] = 0;
+                  snprintf(ln, sizeof ln, "  con b%d with %s pieces %s np %d N %.5g %s d1 %.5g um\n", it.a, with, kinds, h1.np, N, slipping ? "slide" : "stick", d1 * 1e6);
+                  jacFileCon += ln;
+               }
                if (jacWinDump)   // VPX_GROUP_JAC_WINDOW: this contact's state at this Eval (read only)
                {
                   const int sp = !pr && shape[it.s] != nullptr ? shape[it.s]->part : -1;
@@ -12125,6 +12155,16 @@ namespace GroupStep
          const Jac Ja = JacAna(), F1 = JacFd(), F10 = JacFd10(), F100 = JacFd100();
          fprintf(f, "JACQ t %u ms step %ld h %.6g us round %d rn %.6g\n", phaseMs, books.steps + 1, h * 1e6, round, rn);   // (step: the group's step being solved, its books' count + 1)
          const auto ent = [&](const int r, const int c) { fprintf(f, " %.9g/%.9g/%.9g/%.9g", Ja[r][c], F1[r][c], F10[r][c], F100[r][c]); };
+         fputs(jacFileCon.c_str(), f);   // (static features piece 4c: the contacts, then the balls' rows against every ball)
+         for (int b = 0; b < nb; b++)
+            for (int j = 0; j < nb; j++)
+               for (int a = 0; a < 6; a++)
+               {
+                  fprintf(f, "  jacb b%d b%d r%d:", b, j, a);
+                  for (int c = 0; c < 6; c++)
+                     ent(6 * b + a, 6 * j + c);
+                  fprintf(f, "\n");
+               }
          for (int p = 0; p < np; p++)
             for (int c = 0; c < part[p]->NumCoords(); c++)
             {
@@ -12845,7 +12885,10 @@ namespace GroupStep
             }
             clampDump = ClampFile() != nullptr;
             clampCon.clear();
+            jacFileDump = jacFileNow;   // (VPX_GROUP_JAC_FILE: the contacts' kinds of this round's Eval)
+            jacFileCon.clear();
             const bool evOk = Eval(h, x, Res, J, trialCached);
+            jacFileDump = false;
             jacWinDump = false;
             clampDump = false;
             if (!evOk)

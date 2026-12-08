@@ -79,7 +79,8 @@ struct SurfaceContact
    // shared finder P2b (a static mesh host): the ball's per-cycle query's faces of this object (qFaces, set by ContactSurfaceHost::FinderBind; a re-query refreshes it in place)
    const std::vector<int> &Faces(const RubberContact::V3 &c) const { return qFaces != nullptr ? *qFaces : (c - tightC).Length() <= kTightSkin ? cand : candV; }
    // no face within reach: the surface has nothing to probe this cycle
-   bool NoFaces(const RubberContact::V3 &c) const { return candR >= 0.0 && Faces(c).empty(); }
+   // static features piece 4e (static_features = 1, an object read by its features): no feature in the ball's list of this object
+   bool NoFaces(const RubberContact::V3 &c) const { return candR >= 0.0 && (qFeats != nullptr ? qFeats->empty() : Faces(c).empty()); }
    bool touching = false;         // in contact at the last substep (a hit event is a transition to touching)
    SurfaceState gs;               // the group step's state of this surface; a moving part on the group has one per surface: the first here, the others in gsMore (sized between cycles, GroupSurfaces)
    std::vector<SurfaceState> gsMore;
@@ -101,6 +102,8 @@ struct SurfaceContact
    double probeGap = 0.0, probeT = -1.0;
    void *finderQ = nullptr;       // shared_finder: the ball's per-cycle query (contactsurfacehost.cpp FinderBallQ), set at each cycle's gather and at engagement (ContactSurfaceHost::FinderBind); null = none
    const std::vector<int> *qFaces = nullptr;   // shared finder P2b: this static mesh object's faces in the ball's query (Faces reads it in place of cand / candV); null = today's lists
+   const std::vector<int> *qFeats = nullptr;   // static features piece 4e: with static_features = 1, this object's features in the ball's query (NoFaces reads it); null = faces
+   int qObj = -1;                 // piece 4e: the finder object index the item was bound to (FinderBind; the bound item's key); -1 = not bound
    RubberContact::V3 probeC;
    bool outRow = false;           // contact table (KeepDesign 2.8c): a moving part left out of the ball's group at the gather (partOut), kept as its row and reset as a new row is; out of the
                                   // solve (BallContact::Rows skips it) until the next cycle's part test takes it back or frees it

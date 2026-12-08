@@ -37,6 +37,12 @@ namespace CoreSurf
    // 2 = also the geometry and feature checks (diagnostics only): sample points over each object, today's face distance against the held surface's and the features'
    inline int g_on = 1;
    inline bool g_built = false;   // the load's build ran (profiles noted after it are ignored)
+   // static features piece 4 (StaticSurfaceDesign 7.3): [Contact] static_features as the table loaded (ContactSurfaceHost::FinderBuild): the engine reads each static mesh with a
+   // feature build by its features (ContactSurfaceHost ProbeList, ProbeNearest, StepPieces, LinkWindows); false: by its triangles, today's reads
+   inline bool g_feat = false;
+   // a feature's piece id in the engine (patch pieces, grip memory, link windows, step-start seg): kFeatPiece + its feature id. Never a face or tube segment (below it), a shared edge or
+   // joint (negative) or PatchPieceList::kNoPiece, so no id of another read of the same item takes it
+   constexpr int kFeatPiece = 1 << 28;
 
    // the float32 storage band of a fit through several stored vertices of largest coordinate size M (m): each vertex off by sqrt(3) 2^-24 M (FlatHeight's dv,
    // rubbercontact.h), times 3 for a fit (runs/2026-12-04-core/chk3_surfaces.py)
@@ -219,6 +225,7 @@ namespace CoreSurf
       std::vector<std::vector<int>> loops;
       int outlineEdges = 0;                    // its outline's mesh edges (before the collinear merge)
       V3 lo, hi;                               // its faces' box
+      RubberContact::Outline2D out2;          // the read's outline in the 2-D frame and its row index (lead 24 cost fix, BuildOutline2D at load; RubberContact::Outline2D)
    };
    // an edge feature: one or more outline edges on one straight line between the same regions (ra, rb; rb -1 open: one region), merged where a vertex lies within FitBand of
    // the line through its neighbours (gaps.md 4a). Its segment v0 - v1 (welded ids), both regions' normals as stored (no convex / concave label: the read decides from the ball's side)
@@ -250,6 +257,7 @@ namespace CoreSurf
       std::vector<EdgeFeat> edges;
       std::vector<int> corners;                // welded vertex ids: each edge feature's ends, once
       std::vector<int> regionOf;               // per face: its region (-1: a face without area)
+      std::vector<RubberContact::RegionShape> shapes;   // piece 4, per region: its plain geometry for the engine's pieces (PieceGeo kind 4; BuildFeatLinks, after which nothing moves)
       std::vector<RubberContact::FinderNode> nodes;   // the box tree over the features (region: its faces' box; edge: its segment's; corner: its point)
       std::vector<int> order;
       int fromFlats = 0, twoRegion = 0, open = 0, pair3 = 0, merges = 0, maxOutline = 0, unclosed = 0, inner3 = 0, degPartner = 0, noRegion = 0;
@@ -1541,6 +1549,23 @@ namespace CoreSurf
    // ---- static features piece 2 (StaticSurfaceDesign 7.3 piece 2; runs/2026-12-07-surface-p2/brief.md): the feature read, plain SI. Read only by the compare mode
    // (VPX_FEATURE_COMPARE=1, contactsurfacehost.cpp FeatureCompare); nothing in the engine's path reads it ----
    // the links the read and the compare need, built once at load when the compare is on
+   // a region's outline in its 2-D frame and, past 16 edges, its row index (Region::out2), at load
+   inline void BuildOutline2D(Region &rg, const std::vector<V3> &vtx)
+   {
+      rg.out2.e.clear();
+      for (const auto &Lp : rg.loops)
+         for (size_t i = 0, j = Lp.size() - 1; i < Lp.size(); j = i++)
+         {
+            const V3 &A = vtx[Lp[j]], &B = vtx[Lp[i]];
+            rg.out2.e.push_back({ A.Dot(rg.e1), A.Dot(rg.e2), B.Dot(rg.e1), B.Dot(rg.e2) });
+         }
+      rg.out2.Index();
+   }
+   inline uint32_t &FeatEpoch()   // counts feature builds: the region-test cache's key
+   {
+      static uint32_t e = 0;
+      return e;
+   }
    inline void BuildFeatLinks(Object &o)
    {
       Features &ft = o.feat;
@@ -1632,25 +1657,57 @@ namespace CoreSurf
       for (int k = 0; k < NC; k++)
          for (int x = L.cOff[k]; x < L.cOff[k + 1]; x++)
             L.fBand[R + E + k] = std::max(L.fBand[R + E + k], L.fBand[L.cEdge[x]]);
+      ft.shapes.resize(R);   // piece 4: each region's plain geometry (a pointer to the region's 2-D outline: nothing is added to the regions after this)
+      for (int r = 0; r < R; r++)
+      {
+         RubberContact::RegionShape &sh = ft.shapes[r];
+         sh.n = ft.regions[r].n;
+         sh.e1 = ft.regions[r].e1;
+         sh.e2 = ft.regions[r].e2;
+         sh.d = ft.regions[r].d;
+         sh.out = &ft.regions[r].out2;   // (regions are not added to after this)
+         BuildOutline2D(ft.regions[r], o.vtx);   // (lead 24 cost fix)
+      }
+      FeatEpoch()++;   // (a region test kept from before this build is not reused)
    }
-   // a region holds the point c (closed: on its outline counts as inside, 1e-12 m in its plane): c's projection lies inside its loops (even-odd)
-   inline bool RegionHolds(const Object &o, const Region &rg, const V3 &c)
+   // a region holds the point c (closed: on its outline counts as inside, 1e-12 m in its plane, by squared distance): c's projection lies inside its loops (Outline2D::Holds,
+   // the one copy of the rule)
+   inline bool RegionHoldsEval(const Region &rg, const V3 &c) { return rg.out2.Holds(c.Dot(rg.e1), c.Dot(rg.e2)); }
+   // region r holds c, evaluated once per region per read: kept for the last (object, c, feature build) on this thread (the read, its corner test, the step pieces and the nearest
+   // read at the same centre reuse it; another centre starts afresh). No allocation once grown to the largest object's region count
+   inline bool RegionHolds(const Object &o, const int r, const V3 &c)
    {
-      const double qx = c.Dot(rg.e1), qy = c.Dot(rg.e2);
-      bool in = false;
-      for (const auto &Lp : rg.loops)
-         for (size_t i = 0, j = Lp.size() - 1; i < Lp.size(); j = i++)
+      struct Cache
+      {
+         const Object *o = nullptr;
+         V3 c;
+         uint32_t epoch = 0, gen = 0;
+         std::vector<uint32_t> stamp;
+         std::vector<char> val;
+      };
+      thread_local Cache h;
+      if (h.o != &o || h.epoch != FeatEpoch() || !(h.c.x == c.x && h.c.y == c.y && h.c.z == c.z))
+      {
+         h.o = &o;
+         h.c = c;
+         h.epoch = FeatEpoch();
+         if (++h.gen == 0)   // (wrapped: every stamp stale)
          {
-            const V3 &A = o.vtx[Lp[j]], &B = o.vtx[Lp[i]];
-            const double ax = A.Dot(rg.e1), ay = A.Dot(rg.e2), bx = B.Dot(rg.e1), by = B.Dot(rg.e2);
-            const double dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
-            const double s = l2 > 0.0 ? std::clamp(((qx - ax) * dx + (qy - ay) * dy) / l2, 0.0, 1.0) : 0.0;
-            if (std::hypot(qx - (ax + dx * s), qy - (ay + dy * s)) <= 1e-12)
-               return true;   // on the outline
-            if ((ay > qy) != (by > qy) && qx < ax + (qy - ay) * dx / dy)
-               in = !in;
+            std::fill(h.stamp.begin(), h.stamp.end(), 0u);
+            h.gen = 1;
          }
-      return in;
+      }
+      if (h.stamp.size() < o.feat.regions.size())
+      {
+         h.stamp.resize(o.feat.regions.size(), 0u);
+         h.val.resize(o.feat.regions.size(), 0);
+      }
+      if (h.stamp[r] != h.gen)
+      {
+         h.val[r] = RegionHoldsEval(o.feat.regions[r], c) ? 1 : 0;
+         h.stamp[r] = h.gen;
+      }
+      return h.val[r] != 0;
    }
    // today's blend (rubbercontact.h ProbeTriangles: edgeW 0 within 5 deg of the face's normal nf .. 1 beyond 15 deg, R1, sqrt(R1 R)) for a normal n
    inline double BlendReff(const double R, const double rho, const V3 &n, const V3 &nf)
@@ -1711,6 +1768,7 @@ namespace CoreSurf
       V3 normal;
       int deep = -1;            // its deepest feature's id
       int first = 0, count = 0; // its features: FeatAnswer::ids[first .. first + count)
+      int deepNode = -1;        // piece 4: its deepest node (FeatAnswer::nodes)
    };
    struct FeatAnswer
    {
@@ -1722,6 +1780,10 @@ namespace CoreSurf
       int within = 0;   // piece 3: the features within R of c this read took (from the ball's list or the tree)
       std::vector<FeatPatch> patches;
       std::vector<int> ids;
+      // piece 4: the read's nodes (pressed features, then the humps of pressed creases), each one's feature and patch (MergeBars' NodePatch; 0 every node for one patch; -1 none), the deepest
+      std::vector<RubberContact::BarNode> nodes;
+      std::vector<int> nodeFeat, nodePatch;
+      int top = -1;
    };
    // the feature read at ball centre c (radius R, the object's edge radius rho): every feature within R from the box tree; a region presses where it holds c's foot; piece 2b, the
    // nearest-point (normal cone) rule: an edge where its foot p lies on its segment (ends included) and (c - p) . t <= 0 for each of its regions (t in that region's plane, normal to
@@ -1745,6 +1807,10 @@ namespace CoreSurf
       out.deep = -1;
       out.patches.clear();
       out.ids.clear();
+      out.nodes.clear();
+      out.nodeFeat.clear();
+      out.nodePatch.clear();
+      out.top = -1;
       thread_local std::vector<int> found, regNode, nodeFeat;
       thread_local std::vector<BarNode> nodes;
       thread_local std::vector<std::pair<int, int>> adj;
@@ -1777,7 +1843,7 @@ namespace CoreSurf
          {
             const Region &rg = ft.regions[i];
             const double h = rg.n.Dot(c) - rg.d, dist = std::abs(h);
-            if (dist >= R || dist <= 1e-12 || !RegionHolds(o, rg, c))
+            if (dist >= R || dist <= 1e-12 || !RegionHolds(o, i, c))
                continue;
             regNode[i] = (int)nodes.size();
             add(i, dist, h < 0.0 ? rg.n * -1.0 : rg.n, 0, 0.0, V3());
@@ -1787,7 +1853,7 @@ namespace CoreSurf
          const double dd = d.Dot(d);
          return dd > 0.0 ? (c - a).Dot(d) / dd : -1.0;
       };
-      const auto regionHolds = [&](const int r) { return r >= 0 && RegionHolds(o, ft.regions[r], c); };
+      const auto regionHolds = [&](const int r) { return r >= 0 && RegionHolds(o, r, c); };
       for (const int i : found)   // edges
          if (i >= NR && i < NR + NE)
          {
@@ -1846,6 +1912,10 @@ namespace CoreSurf
          return;
       out.overlap = true;
       const int top = RubberContact::DeepestNode(nodes);
+      out.nodes.assign(nodes.begin(), nodes.end());   // piece 4 (capacity reused)
+      out.nodeFeat.assign(nodeFeat.begin(), nodeFeat.end());
+      out.nodePatch.assign(nodes.size(), 0);
+      out.top = top;
       const auto probeOf = [&](const int x, double &delta, V3 &n, double &reff, double &reffFar) {
          delta = nodes[x].d;
          n = nodes[x].n;
@@ -1864,6 +1934,7 @@ namespace CoreSurf
          p.deep = out.deep;
          p.first = 0;
          p.count = (int)nodeFeat.size();
+         p.deepNode = top;
          out.ids.assign(nodeFeat.begin(), nodeFeat.end());
          out.patches.push_back(p);
       };
@@ -1893,9 +1964,11 @@ namespace CoreSurf
          return;
       }
       const std::vector<int> &np = RubberContact::NodePatch();
+      out.nodePatch.assign(np.begin(), np.begin() + nodes.size());
       for (int p = 0; p < (int)patches.size(); p++)
       {
          FeatPatch fp;
+         fp.deepNode = patches[p].deep;
          RubberContact::TubeProbe q;
          probeOf(patches[p].deep, q.delta, q.normal, fp.reff, fp.reffFar);
          patches[p].sum.Finish(q);
@@ -1910,6 +1983,56 @@ namespace CoreSurf
          fp.count = (int)out.ids.size() - fp.first;
          out.patches.push_back(fp);
       }
+   }
+   // static features piece 4: the nearest point q of the object's surface to c over the listed features (list null: every feature): a region where it holds c's foot (its plane
+   // distance first, then the outline), an edge's segment with its ends (every outline point lies on an edge feature; a corner is an edge's end); on equal distances the region. dist,
+   // n (unit, surface -> c; a region's normal where c is on it), id (the feature holding q: an edge's end is its corner where it has one). False: no region or edge listed
+   inline bool FeatureNearest(const Object &o, const V3 &c, const std::vector<int> *const list, double &dist, V3 &q, V3 &n, int &id)
+   {
+      const Features &ft = o.feat;
+      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
+      double best = INFINITY;
+      id = -1;
+      const auto one = [&](const int i) {
+         if (i < NR)
+         {
+            const Region &rg = ft.regions[i];
+            const double h = rg.n.Dot(c) - rg.d, a = std::abs(h);
+            if (a >= best || !RegionHolds(o, i, c))
+               return;
+            best = a;
+            q = c - rg.n * h;
+            n = h < 0.0 ? rg.n * -1.0 : rg.n;
+            id = i;
+         }
+         else if (i < NR + NE)
+         {
+            const EdgeFeat &ef = ft.edges[i - NR];
+            const V3 &a = o.vtx[ef.v0], &b = o.vtx[ef.v1];
+            const V3 p = RubberContact::SegNearest(a, b, c), dv = c - p;
+            const double d = dv.Length();
+            if (d >= best)
+               return;
+            best = d;
+            q = p;
+            if (d > 1e-12)
+               n = dv / d;
+            else
+               n = (c - p).Dot(ef.na) < 0.0 ? ef.na * -1.0 : ef.na;
+            const int v = p.x == a.x && p.y == a.y && p.z == a.z ? ef.v0 : p.x == b.x && p.y == b.y && p.z == b.z ? ef.v1 : -1;   // (SegNearest returns an end's exact bits)
+            id = v >= 0 && ft.links.vCorner[v] >= 0 ? ft.links.vCorner[v] : i;
+         }
+      };
+      if (list != nullptr)
+      {
+         for (const int i : *list)   // (id order: the regions first)
+            one(i);
+      }
+      else
+         for (int i = 0; i < NR + NE; i++)
+            one(i);
+      dist = best;
+      return id >= 0;
    }
    inline int FeatOfMeshEdge(const Object &o, const int f, const int e)   // a mesh edge (face f, edge e): its edge feature if on an outline, else f's region
    {
