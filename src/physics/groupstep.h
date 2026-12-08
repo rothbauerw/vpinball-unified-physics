@@ -7774,7 +7774,8 @@ namespace GroupStep
          int trCmn = -1, trFound = -1;   // (VPX_PATCH_TRACE: hm patches sharing a piece with the group (0: its reference plane); GroupMemory's start patches found in it.pm (-1 not called, -2 not touching))
          // results
          V3 Ft, xi0, xi1, ut, FsTr, rA, rB, wr, wtR, mhR;
-         V3 rlD1;                         // fix2b piece 1b: the rolling torque's change with the end depth, dMr/dd1 (roll_model 1; 0 for B-lin and several groups: not derived)
+         V3 rlD1;                         // fix2b piece 1b: the rolling torque's change with the end depth, dMr/dd1 (roll_model 1; several groups: the group's own d1; 0 on B-lin)
+         M3 rlD1M;                        // B-lin (level_stiffness): the rolling torque's change with the ball's end position, dMr/dc1 (row k = Mr_k, column j = c1_j); rlD1 0
          M3 RmS;
          RubberContact::RollAngle ra1;
          double kS = 0.0, kSp = 0.0, ctSp = 0.0, k0 = 0.0, k1 = 0.0, ct = 0.0, limS = 0.0, flTr = 0.0, kTw = 0.0, kkTw = 0.0, sRo = 0.0, rhoR = 0.0, wlR = 0.0;
@@ -10410,6 +10411,7 @@ namespace GroupStep
             int twSt = 0;
             V3 wtR, mhR;
             V3 rlD1;   // (fix2b piece 1b: dMr/dd1, the rolling torque's d1 slope; the Jacobian's)
+            M3 rlD1M;   // (B-lin: dMr/dc1, a 3 x 3; rlD1 0)
             M3 RmS;
             bool rollS = false;
             e.ra1 = RubberContact::RollAngle();
@@ -10533,13 +10535,27 @@ namespace GroupStep
                   GF.rlR = ml > lim ? lim / ml : 1.0;
                   // fix2b piece 1b (paper 32: runs/2026-12-04-skirt-paper sum32 item 2, p32.py roll()): the trial torque's change with the end depth d1,
                   // dMtr/dd1 = dkr ((krS > kr0 ? 0 : th0) + h wt / 2) + dcr wt (a growing patch holds krS th0' = kr0 th0: no d1 in it); patch_path: the means' exact slopes
-                  // dkr = krU pS.p15, dcr = RollCU pS.p075; 0: at d1, dkr = 3 kr1 a'/a, dcr = R DamperSlope(kr1) dkr. Not derived (left 0): level_stiffness (B-lin), several groups
+                  // dkr = krU pS.p15, dcr = RollCU pS.p075; 0: at d1, dkr = 3 kr1 a'/a, dcr = R DamperSlope(kr1) dkr. Several groups: the same per group, on the group's own
+                  // depth path GF.P (pS) and end gradient (the Jacobian's gE = GF.gm), as the twist's twD1.
+                  // level_stiffness (B-lin; LevelOn needs patch_path 1): krS = krU BL->m.p15, cr = RollCU BL->m.p075, their slopes in the ball's end position c1 are B-lin's
+                  // vectors BL->s15, BL->s075 (each piece's end gradient -n_i inside), so dMtr/dc1 is the 3 x 3 D = Outer(a, krU s15) + Outer(wt, RollCU s075),
+                  // a = (krS > kr0 ? 0 : th0') + h wt / 2, D[k][j] = dMtr_k / dc1_j (the twist's twD1V with a vector a); rlD1 0 then. Several groups on B-lin: each group's BL.
+                  // Not covered: patch_path 0 on B-lin (krS = kr1L, the level form's end value): LevelOn excludes it, as the twist's (krU, kwU 0)
                   V3 dMtr;
-                  if (BL == nullptr && !multiF)
+                  M3 dMtrM;
+                  const V3 thA = (krS > kr0 ? V3() : r0.th) + wt * (0.5 * h);
+                  if (BL != nullptr)
+                  {
+                     const M3 Da = M3::Outer(thA, BL->s15 * krU), Dc = M3::Outer(wt, BL->s075 * L.RollCU(A.R));
+                     for (int i = 0; i < 3; i++)
+                        for (int j = 0; j < 3; j++)
+                           dMtrM.a[i][j] = Da.a[i][j] + Dc.a[i][j];
+                  }
+                  else
                   {
                      const double dkr = pp ? krU * pS.p15 : L.KrSlopeP(GF.P.p1);
                      const double dcr = pp ? L.RollCU(A.R) * pS.p075 : L.RollCSlope(kr1, A.R) * dkr;
-                     dMtr = ((krS > kr0 ? V3() : r0.th) + wt * (0.5 * h)) * dkr + wt * dcr;
+                     dMtr = thA * dkr + wt * dcr;
                   }
                   if (ml > lim)
                   {
@@ -10564,6 +10580,14 @@ namespace GroupStep
                      }
                      mhR = mh;
                      rlD1 = (MulV(Pt, dMtr) - mh * mh.Dot(dMtr)) * (lim / ml);   // (piece 1b: at the limit, the trial's change across mh; along mh: limN, limF)
+                     if (BL != nullptr)   // (B-lin: the same, (lim / |Mtr|) (Pt - mh mh^T) D)
+                     {
+                        M3 PQ;
+                        for (int i = 0; i < 3; i++)
+                           for (int j = 0; j < 3; j++)
+                              PQ.a[i][j] = lim / ml * (Pt.a[i][j] - Q.a[i][j]);
+                        rlD1M = PQ * dMtrM;
+                     }
                   }
                   else
                   {
@@ -10572,6 +10596,7 @@ namespace GroupStep
                         for (int j = 0; j < 3; j++)
                            RmS.a[i][j] = sl * Pt.a[i][j];
                      rlD1 = dMtr;   // (piece 1b: sticking, the trial torque's own)
+                     rlD1M = dMtrM;
                   }
                   if (pp)   // patch_path: the tilt from krS to the end's patch kr1 by the patch rule (a loss), stored on kr1
                   {
@@ -10631,6 +10656,7 @@ namespace GroupStep
             GF.wtR = wtR;
             GF.mhR = mhR;
             GF.rlD1 = rlD1;
+            GF.rlD1M = rlD1M;
             GF.RmS = RmS;
             GF.ra1 = e.ra1;
             GF.kS = kS;
@@ -11577,7 +11603,9 @@ namespace GroupStep
                   }
                }
                // fix2b piece 1b: the rolling torque's change with the end depth (roll_model 1), h dMr/du_j = h g1_j rlD1 (d d1/du = g1, the end probe's gradient; paper 32):
-               // ball p's spin row h s_p rlD1 g1_j, a carried surface's row -h (W_i . rlD1) g1_j, as the twist's twD1 above (B-lin, several groups: rlD1 0, not derived)
+               // ball p's spin row h s_p rlD1 g1_j, a carried surface's row -h (W_i . rlD1) g1_j, as the twist's twD1 above (several groups: gE the group's own end gradient).
+               // B-lin: dMr/dc1 is the 3 x 3 rlD1M (rlD1 0), on the ball's columns j < 3 only, as the twist's twD1V: ball p's spin row h s_p rlD1M[k][j], a carried surface's
+               // row -h (W_i . column j of rlD1M); no slope on a part's angle column (B-lin's slopes are turned to world at the end angle)
                if (rollS && (GF.rlD1.x != 0.0 || GF.rlD1.y != 0.0 || GF.rlD1.z != 0.0))
                   for (int j = 0; j < na + nq; j++)
                   {
@@ -11595,6 +11623,25 @@ namespace GroupStep
                         const int qi = cUnk[qc0 + hm.c[i].coord];
                         if (qi >= 0)
                            J[qi][ix[j]] += -c * GF.rlD1.Dot(hm.c[i].W());
+                     }
+                  }
+               if (rollS && GF.blin)
+                  for (int j = 0; j < 3 && j < na + nq; j++)
+                  {
+                     if (ix[j] < 0)
+                        continue;
+                     const V3 col(GF.rlD1M.a[0][j], GF.rlD1M.a[1][j], GF.rlD1M.a[2][j]);
+                     for (int p = 0; p < nbod; p++)
+                     {
+                        const int iw = 6 * bi[p] + 3;
+                        const double cs = h * sg[p];
+                        J[iw][ix[j]] += cs * col.x; J[iw + 1][ix[j]] += cs * col.y; J[iw + 2][ix[j]] += cs * col.z;
+                     }
+                     for (int i = 0; i < nq; i++)
+                     {
+                        const int qi = cUnk[qc0 + hm.c[i].coord];
+                        if (qi >= 0)
+                           J[qi][ix[j]] += -h * col.Dot(hm.c[i].W());
                      }
                   }
                // leverRollSlope: rolling at the limit, ball p's spin row h s_p mhR lim changes with N by s_p mhR muRr R (h dN/du_j); h dN/du = kn g1 (g1 the end depth's
