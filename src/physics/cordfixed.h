@@ -2249,6 +2249,7 @@ public:
    // inside) is the straight line's (BaseY, today's over-the-end branch) with the slice circle Rs = sqrt(Rc^2 - dz^2) always (D3 decision 4); a ball is on the band (u.on, the
    // grip) while its circle is in the path; the kept sides are barriers in the path's search (D4 REVISED). Newton's slope exact (runs/2026-12-05-band-grip/check.py evaluate) ----
    bool bandPath = true;   // [Rubber] band_path, copied at load (FixedCordValues); the spans' path geometry is set at load (SetupPath)
+   bool cornerMargin = true;   // [Rubber] band_corner_margin, copied at load (FixedCordValues); into each span's bandpd::Span::cm at load (SetupPath)
    static constexpr double kPlateEdgeM = 1e-3;   // the plate's edge radius, m (its corner circles: edge + rc). ASSUMED: BandDesign B3 (load log 481, the mesh), not measured (lead 2026-12-05, plan question 1)
    struct SpanPath
    {
@@ -2428,7 +2429,8 @@ public:
             s.P.rest = pl.rest;
             s.P.rcm = rc * 1e3;
          }
-         s.Rc = rc;   // (per call: the ball's R + rc; with no ball only the header's 1e-9 Rc margin reads it)
+         s.Rc = rc;   // (per call: the ball's R + rc; with no ball only the header's 1e-9 Rc margin and its on-circle tolerance's reach read it)
+         s.cm = cornerMargin;
          s.H0 = 0.0;
       }
    }

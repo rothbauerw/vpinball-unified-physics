@@ -19,6 +19,26 @@ namespace bandpd {
 
 constexpr int MAXBALL = 8, MAXSOL = 6, MAXNX = 3 * MAXBALL + 1, MAXSEQ = 24, MAXN = 32, MAXST = MAXN * MAXN + 3;   // MAXBALL: balls a span holds, at most 8 a band (BandDesign B6)
 constexpr double PI = 3.14159265358979323846, TW = 2 * PI;
+// band_corner_margin (Span::cm; to-do 3.11, brief runs/2026-12-08-tt4/brief_bandfix.md). tang() takes a point within e of a circle as ON it (a zero run whose heading is
+// the point's radial angle). A point d along the tangent from the circle's top is only d^2 / (2 r) off it, so the test admits points up to sqrt(2 r e) along, with a
+// heading error up to sqrt(2 e / r); every angle test that can receive such a heading must allow that much, or the path is lost (banddiag.md: 73 nm past a plate
+// corner's top, heading -1.72e-5 rad against a 1e-9 rad outline limit: no path). With cm:
+//  e, the on-circle tolerance: the rounding of the points that lie on a circle by construction (the corners XC; a notch never meets its own post in tang(): the
+//    starts and ends are not targets of the search). With C a bound on every span-frame coordinate plus radius in reach (Path::setup) and EPS the unit roundoff,
+//    a crossing of host a (radius ra) and ball circle b (rb), counted operation by operation in xpt() and the test itself (each a rounding of at most EPS times its
+//    value): off its host by at most 3 EPS C (the coordinate sums) + 20 EPS (ra + rb) (the unit vector, the products, h^2 = ra^2 - u^2 and its clamp at a
+//    tangency) <= 23 EPS C; off its ball by at most 3 EPS C + 19 EPS (ra^2 / rb + ra + rb) (u's numerator is off by ~EPS (D^2 + ra^2 + rb^2), and a shift of u
+//    moves P's distance from b by D / rb times it) <= 22 EPS C + 19 EPS ra^2 / rb. The face crossing: within 2 EPS C + 7 EPS rb of its ball. So e = 23 EPS C on any
+//    circle but a ball's, and e + 19 EPS Ra^2 / Rs on ball j's circle (Ra the span's largest host radius). Not covered: two near-equal circles crossing at an
+//    internal tangency (D << r), where the crossing itself is undefined.
+//  every heading compared on circle c carries at most sqrt(2 e / r) (a snapped run, or a real tangent just outside the window: its asin is off by at most
+//    2 EPS sqrt(r / (2 e)), which is sqrt(2 e / r) times 2 EPS r / (2 e) <= 1/23 of it, as e >= 23 EPS r); a crossing's own heading at most e / r (its position
+//    is off by at most e); the fixed outline angles 0 and pi nothing; plus ANG, the rounding of the heading arithmetic. Each margin is the sum over the two
+//    angles it compares (arcOk, inArc, turn: Path::mArc, mIn, mTurn).
+// cm false: today's values, bit for bit (ONC0 1e-12 m, MARG0 1e-9 rad; neither derived)
+constexpr double EPS = 1.1102230246251565e-16;   // 2^-53, the unit roundoff of a double
+constexpr double ANG = 10 * 8.881784197001252e-16;   // 10 roundings of 1 ulp (2^-50) of a value under 8: the at most 3 operations on each of the two headings compared (atan2, asin or the -pi/2, the sum) and the 4 of the comparison (difference, wrap, the margin's sum, the tn re-wrap)
+constexpr double ONC0 = 1e-12, MARG0 = 1e-9;     // band_corner_margin 0 (today): the on-circle distance, m, and every angle margin, rad
 
 // ---------------------------------------------------------------- inputs
 struct Plate { double E[2], re, oN, pa, ph, rest, rcm; };   // corner stations x, corner radius (edge + rc), linkage G(phi) (d2kick Gof, mm / rad)
@@ -28,6 +48,7 @@ struct Span {
    int nsol; double sol[MAXSOL][3];   // other solid circles: stop posts (r = post + rc), other posts
    bool plate; Plate P;
    double Rc, H0;               // R + rc; the band's centre-line height
+   bool cm = true;              // [Rubbers] band_corner_margin (default 1 while tested): the on-circle tolerance and the angle margins derived from rounding (EPS above); false: today's 1e-12 m and 1e-9 rad
 };
 struct Ball { double x, y, z; int side; };   // side +1: ball on the band's left (+y for a span run in +x), the band passes below its circle
 
@@ -78,6 +99,7 @@ public:
    const Span* S; const Ball* B; int nb; double phi; int nx;
    double G, G1, G2;            // G(phi) and its first two slopes (quarry Gj by hand)
    double Rs[MAXBALL]; bool has[MAXBALL];
+   double eC, eB[MAXBALL];      // the on-circle tolerance (setup): on any circle but a ball's; on ball j's circle
 
    void setup(const Span& s, const Ball* b, int n, double ph) {
       S = &s; B = b; nb = n; phi = ph; nx = 3 * n + 1;
@@ -88,6 +110,16 @@ public:
          G1 = -(A * sc * tn + P.ph * sc * sc) * 1e-3; G2 = -(A * sc * (tn * tn + sc * sc) + 2 * P.ph * sc * sc * tn) * 1e-3;
       }
       for (int j = 0; j < n; ++j) { const double dz = b[j].z - s.H0, q = s.Rc * s.Rc - dz * dz; has[j] = q > 0; Rs[j] = has[j] ? std::sqrt(q) : 0.0; }
+      // the on-circle tolerance (EPS above): C bounds every coordinate plus radius of a host in the span's frame, plus R + rc (a ball crossing a host lies within
+      // its reach); no ball enters eC, so the ball-free kept path (makeFree) and its ball test (ballsClear) see the same margins as keptPath with the balls
+      if (!s.cm) { eC = ONC0; for (int j = 0; j < n; ++j) eB[j] = ONC0; return; }
+      double C = 0.0, Ra = 0.0;
+      auto host = [&](double cx, double cy, double r) { C = std::fmax(C, std::fmax(std::fabs(cx), std::fabs(cy)) + r); Ra = std::fmax(Ra, r); };
+      for (int k = 0; k < 2; ++k) host(s.post[k][0], s.post[k][1], s.post[k][2]);
+      for (int k = 0; k < s.nsol; ++k) host(s.sol[k][0], s.sol[k][1], s.sol[k][2]);
+      if (s.plate) for (int q = 0; q < 2; ++q) host(s.P.E[q], -G - s.P.re, s.P.re);
+      eC = 23 * EPS * (C + s.Rc);
+      for (int j = 0; j < n; ++j) eB[j] = has[j] ? eC + 19 * EPS * Ra * Ra / Rs[j] : eC;
    }
    // ---- values
    void circ(const El& e, double& cx, double& cy, double& r, double& s) const {
@@ -142,20 +174,34 @@ public:
       const double u = ll == 0 ? 0.0 : std::fmax(0.0, std::fmin(1.0, ((cx - p1[0]) * vx + (cy - p1[1]) * vy) / ll));
       return std::hypot(cx - p1[0] - u * vx, cy - p1[1] - u * vy);
    }
-   // in_arc: heading th strictly inside the arc that starts at tin and turns trn (the paper's 1e-9 rad margins)
-   static bool inArc(double s, double tin, double trn, double th) {
+   // in_arc: heading th strictly inside the arc that starts at tin and turns trn, by more than m (Path::mIn; the paper's 1e-9 rad)
+   static bool inArc(double s, double tin, double trn, double th, double m) {
       double d = std::fmod(s > 0 ? tin - th : th - tin, TW); if (d < 0) d += TW;
-      return 1e-9 < d && d < trn - 1e-9;
+      return m < d && d < trn - m;
    }
-   static double turn(double s, double tin, double tout) {
+   // the turn from tin to tout; a turn within m of a full one is none (Path::mTurn; m MARG0 in cordfixed's PathDist, a nearest-point projection: either branch gives
+   // the same distance at the arc's ends, so the margin decides nothing there)
+   static double turn(double s, double tin, double tout, double m = MARG0) {
       double t = std::fmod(s > 0 ? tin - tout : tout - tin, TW); if (t < 0) t += TW;
-      if (t > TW - 1e-9) t = 0.0;
+      if (t > TW - m) t = 0.0;
       return t;
    }
 
    // ---- the graph: nodes 0, 1 the starts (n0, p0), 2, 3 the ends (n1, p1), then the mids; tc = tin0 for a start, tout1 for an end
    struct Node { El e; double cx, cy, r, s, tc; };
    struct Run { double th, l, p1[2], p2[2]; bool zero; };
+   // on-circle tolerance of node c's circle (tang's test); the heading error a snapped or near-window run carries on it, sqrt(2 e / r); the margins: an arc end
+   // against a fixed outline angle (mArc), a crossing's heading against an arc end (mIn), and the turn's wrap at c between its two runs' headings (mTurn: on a
+   // point, the headings come from its neighbours' circles; p / q null: a start or end heading, fixed)
+   double eOn(const El& e) const { return e.k == BALL ? eB[e.j] : eC; }
+   double sq(const Node& c) const { return c.r > 0 ? std::sqrt(2 * eOn(c.e) / c.r) : 0.0; }
+   double mArc(const Node& c) const { return S->cm ? sq(c) + ANG : MARG0; }
+   double mIn(const Node& c) const { return S->cm ? sq(c) + eOn(c.e) / c.r + ANG : MARG0; }
+   double mTurn(const Node& c, const Node* p, const Node* q) const {
+      if (!S->cm) return MARG0;
+      if (c.r > 0) return 2 * sq(c) + ANG;
+      return (p ? sq(*p) : 0.0) + (q ? sq(*q) : 0.0) + ANG;
+   }
    int N; Node nd[MAXN]; double TOL;
    signed char tst[MAXN][MAXN]; Run tg[MAXN][MAXN];   // tangent cache: 0 not yet, 1 a valid piece (tang and seg_ok), 2 none
    double dist[MAXST]; int par[MAXST], hp[MAXST], hpos[MAXST], hn;
@@ -194,11 +240,11 @@ public:
       return true;
    }
    static void ptat(const Node& c, double th, double P[2]) { P[0] = c.cx - c.s * c.r * std::sin(th); P[1] = c.cy + c.s * c.r * std::cos(th); }
-   // the paper's tang(a, b)
+   // the paper's tang(a, b); a point within the circle's on-circle tolerance (eOn) is on it: a zero run
    bool tang(const Node& a, const Node& b, Run& t) const {
-      if (b.r == 0.0 && a.r > 0.0 && std::fabs(std::hypot(b.cx - a.cx, b.cy - a.cy) - a.r) < 1e-12) {
+      if (b.r == 0.0 && a.r > 0.0 && std::fabs(std::hypot(b.cx - a.cx, b.cy - a.cy) - a.r) < eOn(a.e)) {
          t.th = head(a.cx, a.cy, a.s, b.cx, b.cy); t.l = 0.0; t.zero = true; return true; }
-      if (a.r == 0.0 && b.r > 0.0 && std::fabs(std::hypot(b.cx - a.cx, b.cy - a.cy) - b.r) < 1e-12) {
+      if (a.r == 0.0 && b.r > 0.0 && std::fabs(std::hypot(b.cx - a.cx, b.cy - a.cy) - b.r) < eOn(b.e)) {
          t.th = head(b.cx, b.cy, b.s, a.cx, a.cy); t.l = 0.0; t.zero = true; return true; }
       const double dx = b.cx - a.cx, dy = b.cy - a.cy, D = std::hypot(dx, dy), k = b.s * b.r - a.s * a.r;
       if (D == 0.0 || std::fabs(k) > D * (1 + 1e-9)) return false;
@@ -254,14 +300,15 @@ public:
    bool arcOk(const Node& c, double tin, double trn) const {
       if (!arcOkBalls(c, tin, trn)) return false;
       if (c.e.k == PCOR) {
-         const double tn = std::atan2(std::sin(tin), std::cos(tin));
-         if (c.e.i == 0 && !(tn <= PI + 1e-9 && tn - trn >= -1e-9)) return false;
-         if (c.e.i == 1 && !(tn <= 1e-9 && tn - trn >= -PI - 1e-9)) return false;
+         const double tn = std::atan2(std::sin(tin), std::cos(tin)), m = mArc(c);
+         if (c.e.i == 0 && !(tn <= PI + m && tn - trn >= -m)) return false;
+         if (c.e.i == 1 && !(tn <= m && tn - trn >= -PI - m)) return false;
       }
       return true;
    }
    // arcOk's ball terms alone (the ball-free span's test, D7 REVISED band-eval)
    bool arcOkBalls(const Node& c, double tin, double trn) const {
+      const double mi = mIn(c);
       for (int j = 0; j < nb; ++j) {
          if (!has[j] || (c.e.k == BALL && c.e.j == j)) continue;
          const double bx = B[j].x, by = B[j].y, rb = Rs[j];
@@ -270,18 +317,18 @@ public:
             const double u = (D * D + c.r * c.r - rb * rb) / (2 * D), h = std::sqrt(std::fmax(c.r * c.r - u * u, 0.0));
             const double mx = c.cx + u * dx / D, my = c.cy + u * dy / D;
             const double X[2][2] = { { mx - h * dy / D, my + h * dx / D }, { mx + h * dy / D, my - h * dx / D } };
-            for (int w = 0; w < 2; ++w) if (inArc(c.s, tin, trn, head(c.cx, c.cy, c.s, X[w][0], X[w][1]))) return false;
+            for (int w = 0; w < 2; ++w) if (inArc(c.s, tin, trn, head(c.cx, c.cy, c.s, X[w][0], X[w][1]), mi)) return false;
          }
          double M[2]; ptat(c, tin + (c.s > 0 ? -1 : 1) * trn / 2, M);
          if (std::hypot(M[0] - bx, M[1] - by) < rb - TOL) return false;
       }
       return true;
    }
-   // the arc on node c from tin to tout as pathL takes it: false where the paper rejects it; its turn and length
-   bool arc(int c, double tin, double tout, double& trn, double& len) const {
+   // the arc on node c from tin to tout as pathL takes it: false where the paper rejects it; its turn and length. mt: the turn's margin (mTurn)
+   bool arc(int c, double tin, double tout, double mt, double& trn, double& len) const {
       const Node& n = nd[c]; const bool end = c < 4; trn = 0.0; len = 0.0;
       if (n.r == 0.0 && end) return true;
-      const double t = turn(n.s, tin, tout);
+      const double t = turn(n.s, tin, tout, mt);
       if (t > PI) return false;
       trn = t; len = n.r * t;
       if (n.r > 0 && t > 0 && !end && !arcOk(n, tin, t)) return false;
@@ -324,12 +371,12 @@ public:
          if (s == SINK) break;
          int c; double tin;
          if (s >= NN) { c = s - NN; tin = nd[c].tc; } else { c = s % N; tin = tg[s / N][c].th; }
-         double trn, len;
-         if (c == 2 || c == 3) { if (arc(c, tin, nd[c].tc, trn, len)) relax(SINK, dist[s] + len, s); continue; }
+         double trn, len; const Node* pv = s >= NN ? nullptr : &nd[s / N];
+         if (c == 2 || c == 3) { if (arc(c, tin, nd[c].tc, mTurn(nd[c], pv, nullptr), trn, len)) relax(SINK, dist[s] + len, s); continue; }
          for (int n = 2; n < N; ++n) {
             if (n == c) continue;
             const Run* t = piece(c, n); if (!t) continue;
-            if (!arc(c, tin, t->th, trn, len)) continue;
+            if (!arc(c, tin, t->th, mTurn(nd[c], pv, &nd[n]), trn, len)) continue;
             relax(c * N + n, dist[s] + len + t->l, s);
          }
       }
@@ -343,7 +390,7 @@ public:
       Lv = 0.0;
       for (int i = 0; i < m; ++i) {
          const int c = ns[m - 1 - i]; const double tin = i == 0 ? nd[c].tc : run[i - 1].th, tout = i == m - 1 ? nd[c].tc : run[i].th; double len;
-         arc(c, tin, tout, tr[i], len); Lv += nd[c].r * tr[i];
+         arc(c, tin, tout, mTurn(nd[c], i == 0 ? nullptr : &nd[ns[m - i]], i == m - 1 ? nullptr : &nd[ns[m - 2 - i]]), tr[i], len); Lv += nd[c].r * tr[i];
       }
       for (int k = 0; k + 1 < m; ++k) Lv += run[k].l;
       return 0;
@@ -490,7 +537,7 @@ inline bool keptPath(Path& p, const Kept& k) {
       const bool end = i == 0 || i == m - 1; const double tin = i == 0 ? nd[i].tc : p.run[i - 1].th, tout = i == m - 1 ? nd[i].tc : p.run[i].th;
       p.tr[i] = 0.0;
       if (nd[i].r == 0.0 && end) continue;
-      const double t = Path::turn(nd[i].s, tin, tout);
+      const double t = Path::turn(nd[i].s, tin, tout, p.mTurn(nd[i], i == 0 ? nullptr : &nd[i - 1], i == m - 1 ? nullptr : &nd[i + 1]));
       if (t > PI) return false;
       if (nd[i].r > 0 && t > 0 && !end && !p.arcOk(nd[i], tin, t)) return false;
       p.tr[i] = t; p.Lv += nd[i].r * t;

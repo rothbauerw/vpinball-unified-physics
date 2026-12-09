@@ -2269,6 +2269,7 @@ static void FixedCordValues(CordFixed::Part &p, const RubberObjectSettings &s)
    p.stretchLaw.alpha = s.bandStretchAlpha;
    p.twistLoss = s.bandTwistLoss;
    p.bandPath = s.bandPath;
+   p.cornerMargin = s.bandCornerMargin;
    p.twistScale = s.bandTwistScale;
    p.ringRp = s.ToParams();
    p.SetPatchLaw(p.ringRp);
@@ -3678,7 +3679,7 @@ void ContactSurfaceHost::CordEnsure()
       if (p.bandPath)
       {
          for (int j = 0; j < np && j < (int)p.spP.size(); j++)
-            PLOGI << "Band " << m_name << ": band_path span " << j << ": frame y = " << p.spP[j].sj << " yh, " << p.spP[j].s.nsol << " other solids" << (p.spP[j].s.plate ? ", the plate" : "") << ", rest length " << (p.span[j].k > 0.0 ? (p.span[j].l0 + p.span[j].restT / p.span[j].k) * 1e3 : 0.0) << " mm, tension " << p.span[j].restT << " N";
+            PLOGI << "Band " << m_name << ": band_path span " << j << ": frame y = " << p.spP[j].sj << " yh, " << p.spP[j].s.nsol << " other solids" << (p.spP[j].s.plate ? ", the plate" : "") << ", corner margin " << (p.spP[j].s.cm ? 1 : 0) << ", rest length " << (p.span[j].k > 0.0 ? (p.span[j].l0 + p.span[j].restT / p.span[j].k) * 1e3 : 0.0) << " mm, tension " << p.span[j].restT << " N";
          if (p.pathSolFull > 0 || p.pathPlateFlip)
             PLOGW << "Band " << m_name << ": band_path set-up fault: " << p.pathSolFull << " solids left out (more than " << bandpd::MAXSOL << " in a span's range)" << (p.pathPlateFlip ? ", the plate pushes toward the posts' side" : "");
       }

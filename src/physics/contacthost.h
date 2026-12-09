@@ -53,6 +53,7 @@ struct RubberObjectSettings
    double bandTwistScale = 1.0;    // the twist spring against its calculated stiffness (kT / 6)
    bool bandTwistLoss = true;      // the twist spring takes the rubber's tan_delta
    bool bandPath = true;           // band_path (default 1 while tested, BandDesign Part D): the span's length is the taut path round its posts, stop posts, plate corners and balls (bandpath.h), with its exact slopes; 0 = the committed band (Length, Chain, Solve). Geometry: read at load
+   bool bandCornerMargin = true;   // band_corner_margin (default 1 while tested; to-do 3.11): band_path's on-circle tolerance and its angle margins (plate corners' outline half, a ball's crossing on an arc, a turn's wrap) derived from rounding and consistent with each other (bandpath.h EPS), so a corner a ball's circle crosses near a plate corner's top keeps its path; 0 = the fixed 1e-12 m and 1e-9 rad (no path there). Read at load
    double bandRefHz = 20.0;       // frequency at which tan_delta (the rubber's own loss tangent, shared with the rings) applies to the stretch
    double bandCurveRadiusMm = 40.0; // a centreline vertex whose local bend radius is below this belongs to a post wrap
    double bandMinSpanMm = 20.0;   // a straight run shorter than this between two posts is not a free span

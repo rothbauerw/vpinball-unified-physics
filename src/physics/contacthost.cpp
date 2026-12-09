@@ -44,7 +44,7 @@ namespace
    const BoolKey BOOL_KEYS[] = {
       { "contact", &RubberObjectSettings::contact }, { "rubber", &RubberObjectSettings::surfaceRubber }, { "normal_loss", &RubberObjectSettings::normalLoss }, { "viscoelastic_damping", &RubberObjectSettings::viscoelastic }, { "twist", &RubberObjectSettings::twist },
       { "band_twist_loss", &RubberObjectSettings::bandTwistLoss },
-      { "band_path", &RubberObjectSettings::bandPath },
+      { "band_path", &RubberObjectSettings::bandPath }, { "band_corner_margin", &RubberObjectSettings::bandCornerMargin },
    };
 
    using PhysicsIni::Trim;
