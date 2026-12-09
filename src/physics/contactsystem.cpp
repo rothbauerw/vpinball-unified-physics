@@ -371,7 +371,9 @@ struct ContactSystemImpl
       double feedE = -1.0, reachS = -1.0;   // the energy reach (ReachEnergy): its group's feed energy (J) and its travel over the cycle (m); -1 = not set
       double vTop = -1.0, eTop = -1.0;      // energy skip test (ReachEnergy): its top speed over the cycle (m/s, EnergyReach's v_max plus a held ball's given speed) and its group's energy at that speed, 1/2 m v_max^2 (J); -1 = not set
       int eGroup = -1;                      // energy skip test: its energy group (ReachEnergy's root)
-      double magReach = 0.0;  // the energy reach: |a magnet's pull| on it now, m/s2 (Sources::Begin; on or off the playfield model)
+      double magReach = 0.0;  // the energy reach: |a magnet's pull| on it now, m/s2 (Sources::Begin; on or off the playfield model); reach_max_pull: the magnets' terms over its reach (ReachMagSettle)
+      double magFixed = 0.0;  // reach_max_pull: the terms that do not grow with the reach, m/s2: |the held ball-to-ball part| + each air-core or circuit magnet's |pull| at its centre now (Sources::ReachAccFrom)
+      bool magCells = false;  // reach_max_pull: a cells magnet carries current: its term grows with the reach (settled with it: ReachMagSettle)
       double gravAcc = 0.0;   // the energy reach: |gravity + nudge| on it, m/s2 (Sources::Begin; 0 for a held ball, whose motion is given), whether or not the substeps take it
       // the energy bound's per-body terms of this contact cycle (ReadsDesign 6), computed once in CullPrepare and read by every ReachEnergy round: boundE its kinetic energy + spin + endStored (J;
       // not held), boundA gravAcc + magReach (m/s2), boundHv a held ball's 2 (|v| + |heldA| T) (m/s); boundCycle: the cycle they belong to (0 = not computed: a lone ball's own cycle)
@@ -437,10 +439,44 @@ struct ContactSystemImpl
       {
          w.gravAcc = V3(g.x * VS, g.y * VS, g.z * VS).Length() / PHYSICS_STEPTIME_S;
          // a magnet's pull on a magnetic ball while a coil carries current, whether or not the substeps give it (the stock increment gives it to a ball off the playfield model);
-         // at the ball's place now (the field's change over the cycle's travel is not bounded here)
-         w.magReach = 0.0;
+         // reach_max_pull 0: at the ball's place now (the field's change over the cycle's travel is not bounded); 1 (MagnetReachDesign 3a, 3c): each cells magnet's largest pull over the
+         // box the ball's reach covers, here the reach 0 (the ball's place; ReachMagSettle grows it with the reach), + each other magnet's and the held ball-to-ball part's magnitude now
+         w.magReach = w.magFixed = 0.0;
+         w.magCells = false;
          if (w.pb->m_magnetic && Magnets::Active())
-            w.magReach = V3((a.x - g.x) * VS, (a.y - g.y) * VS, (a.z - g.z) * VS).Length() / PHYSICS_STEPTIME_S;
+         {
+            if (!Magnets::ReachMaxPull())
+               w.magReach = V3((a.x - g.x) * VS, (a.y - g.y) * VS, (a.z - g.z) * VS).Length() / PHYSICS_STEPTIME_S;
+            else
+            {
+               const HitBall *const pb = w.pb;
+               const float p[3] = { pb->m_d.m_pos.x, pb->m_d.m_pos.y, pb->m_d.m_pos.z };   // (the place ExternalVelocityIncrement reads)
+               const double pair = V3(pb->m_magPair[0] * VS, pb->m_magPair[1] * VS, pb->m_magPair[2] * VS).Length();
+               w.magFixed = (pair + Magnets::OtherPullsInc(p, pb->m_d.m_radius, pb->m_d.m_mass) * VS) / PHYSICS_STEPTIME_S;
+               const double c[3] = { w.c.x, w.c.y, w.c.z };
+               w.magReach = w.magFixed + Magnets::CellsReachAcc(c, w.bs.R, pb->m_d.m_mass, 0.0, &w.magCells);
+            }
+         }
+      }
+
+      // reach_max_pull (MagnetReachDesign 3b): the magnets' term of a ball whose reach is s: its fixed terms + each cells magnet's largest pull over the box s covers (ReachAccFrom)
+      static double ReachMagAt(const Body &w, const double s)
+      {
+         const double c[3] = { w.c.x, w.c.y, w.c.z };
+         return w.magFixed + Magnets::CellsReachAcc(c, w.bs.R, w.pb->m_d.m_mass, s);
+      }
+      // the reach and the pull settle together: the term over the box the ball's reach s covers; true when it grew (the caller works the reach out again). The term only grows, and as a read
+      // of a cell envelope it takes finitely many values as s grows, so the settle ends
+      static bool ReachMagSettle(Body &w, const double s)
+      {
+         if (!w.magCells)
+            return false;
+         const double m = ReachMagAt(w, s);
+         if (!(m > w.magReach))
+            return false;
+         w.magReach = m;
+         w.boundA = w.gravAcc + m;   // (the cycle's kept term, read by the next ReachEnergy round)
+         return true;
       }
 
       static void Begin(Body &w, const double dt, const bool always = false)
@@ -1014,6 +1050,39 @@ struct ContactSystemImpl
             g_cullTravel.assign(nw, -1.0);
             for (size_t i = 0; i < nw; i++)
                g_cullTravel[i] = TravelBound(Efull, cy.bodies[i].bs.m, af, hv, T + GroupStep::Group::LhLag(cy.bodies[i].pb));   // (local_hit build 4: a carried hit's ball moves over its lag too)
+            // reach_max_pull (MagnetReachDesign 3b): the cull's travels and the magnets' terms settle together too, so no travel the grouping settles at (its energy and forces are this
+            // cull's or less) is above the cull's: each ball's term over the box its travel at Efull covers, the forces' sum again, every travel again, until no term grows. The terms are the
+            // cull's own (ReachEnergy settles each ball's from its reach at the cycle's start)
+            bool magCull = false;
+            for (size_t i = 0; i < nw && Magnets::ReachMaxPull(); i++)
+               magCull = magCull || cy.bodies[i].magCells;
+            if (magCull)
+            {
+               std::vector<double> mc(nw);
+               for (size_t i = 0; i < nw; i++)
+                  mc[i] = cy.bodies[i].magReach;
+               for (bool more = true; more;)
+               {
+                  more = false;
+                  for (size_t i = 0; i < nw; i++)
+                     if (cy.bodies[i].magCells)
+                     {
+                        const double m = Sources::ReachMagAt(cy.bodies[i], g_cullTravel[i]);
+                        if (m > mc[i])
+                        {
+                           mc[i] = m;
+                           more = true;
+                        }
+                     }
+                  if (!more)
+                     break;
+                  af = 0.0;
+                  for (size_t i = 0; i < nw; i++)
+                     af += cy.bodies[i].gravAcc + mc[i];
+                  for (size_t i = 0; i < nw; i++)
+                     g_cullTravel[i] = TravelBound(Efull, cy.bodies[i].bs.m, af, hv, T + GroupStep::Group::LhLag(cy.bodies[i].pb));
+               }
+            }
             double E0 = Eb, a = 0.0, h = 0.0;
             for (size_t k = 0; k < np; k++)
             {
@@ -1557,6 +1626,9 @@ struct ContactSystemImpl
          s_capA[p] = s_capH[p] = 0.0;
          s_cap[p] = parts[p]->EnergyCap(T, s_capA[p], s_capH[p]);
       }
+      bool magSettle = false;   // (reach_max_pull: a ball with a cells magnet's term, which grows with its travel)
+      for (int i = 0; i < nw && Magnets::ReachMaxPull(); i++)
+         magSettle = magSettle || cy.bodies[i].magCells;
       for (bool grew = true; grew;)
       {
          grew = false;
@@ -1625,6 +1697,17 @@ struct ContactSystemImpl
          {
             const int g = find(i);
             sb[i] = TravelBound(ef[g], cy.bodies[i].bs.m, af[g], hv[g], T + GroupStep::Group::LhLag(cy.bodies[i].pb));   // (local_hit build 4: a carried hit's ball moves over the cycle and its lag, LhCarry)
+         }
+         if (magSettle)   // reach_max_pull (MagnetReachDesign 3b): each ball's magnets' term over the box its travel covers; one that grew: every travel again before anything joins on it
+         {
+            bool more = false;
+            for (int i = 0; i < nw; i++)
+               more = Sources::ReachMagSettle(cy.bodies[i], sb[i]) || more;
+            if (more)
+            {
+               grew = true;
+               continue;
+            }
          }
          for (Edge &ed : edges)
          {

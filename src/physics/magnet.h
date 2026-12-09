@@ -48,6 +48,13 @@ namespace Magnets
    // adds the velocity change over one physics step (VPU/VPT) of a ball at pos (U) with radius (U) and mass (VPX mass units) to dv. heldOnly: the magnets whose pull the group step holds for the cycle (not core_model = cells: CellPulls)
    // aircoreInStep ([Features] aircore_in_step, with heldOnly): the air-core coils are left out too, the group step reads them at the step's midpoint (AircoreForce)
    void AddVelocityIncrement(const float pos[3], float radius, float mass, float dv[3], bool heldOnly = false, bool aircoreInStep = false);
+   // The energy reach's magnet terms ([Magnets] reach_max_pull, MagnetReachDesign 3a-3c; ContactSystem's Sources::ReachAccFrom and the reach's settle):
+   bool ReachMaxPull();
+   // the air-core and circuit magnets' terms: the sum over those magnets of |its velocity increment| (AddVelocityIncrement's units) at pos (U) now
+   double OtherPullsInc(const float pos[3], float radiusU, float mass);
+   // the cells magnets' terms (m/s2): the sum over those with current of the largest pull of the step's law (Model::PullBound) over the box a reach s (m) covers round a ball of radius R (m) centred
+   // at c (m), over the steel mass the magnets use; any: set to whether a cells magnet carries current (the term can grow with s)
+   double CellsReachAcc(const double c[3], double R, float mass, double s, bool *any = nullptr);
    // The air-core coils' pull on a solid steel ball (7800 kg/m3) of radius radiusU (U) centred at pos (U), summed over the coils with current: F (N, table frame) and, when S is
    // given, its slope S[i][j] = dF_i / dpos_j per metre of the centre's move. The law of AddVelocityIncrement's air-core branch (one shared function); a ball of Ball.Mass m
    // and steel mass M_s = 7800 V m feels F x (its mass / M_s), as there.

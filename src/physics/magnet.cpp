@@ -112,6 +112,16 @@ namespace Magnets
       // magnet's axis) cannot carry a force with an unbounded stiffness; and the group step puts each term's curvature (the exact slope of its Gonzalez push) in its Jacobian.
       // 0 = unit columns and no curvature in the Jacobian (the fit and solve before 2026-12-08)
       bool g_pairFormReach = true;
+      // [Magnets] rim_rule_energy (default 1 while tested, 2026-12-08, MagnetReachDesign 3d, runs/2026-12-08-tt4/row.md): the iron-core rim rule as a correction of the pull's energy. 1 = each
+      // point between the trusted ends (5.5 mm inside, 2.5 mm outside the face edge) no higher than the chord between its height row's own raw values there (d = min(raw, chord) - raw, smooth
+      // in the gap), and the energy changes by minus d's integral up the column, so the side force changes with it and the pull falls moving away from the face, in the table and the step.
+      // 0 = the walk from the inner end, each point out of band onto the chord from its corrected neighbour, down only (before 2026-12-08; one rising point flattened the whole row, the next row stayed raw)
+      bool g_rimEnergy = true;
+      // [Magnets] reach_max_pull (default 1 while tested, 2026-12-08, MagnetReachDesign 3a-3c): a cells magnet's term in the energy reach is the largest pull of the step's own law over the
+      // box the ball's reach covers (Model::PullBound at the box's corner nearest the axis and the face; ContactSystem settles reach and pull together), and every magnet's term and the
+      // held ball-to-ball part are added as magnitudes. Air-core and circuit magnets and the held ball-to-ball part: their value at the ball's centre now (no derivation of a bound over the
+      // reach yet; no logged case). 0 = |the magnets' and the held part's increment| at the ball's centre now, as one vector (before 2026-12-08)
+      bool g_reachMaxPull = true;
       std::unordered_map<const HitBall *, std::array<double, 3>> g_partStart;   // the balls' centres (m) when the step's solve ran   // Option A solver: warm state and the last result (gate (b)); its last result is cleared at table start
       std::map<std::string, size_t> g_byName;
       const void *g_owner = nullptr;
@@ -449,7 +459,7 @@ namespace Magnets
             const double dw = 1e-3 * m.wireMm, perLayer = std::max(1.0, std::floor(m.length / dw)), build = std::ceil(m.turns / perLayer) * dw;
             MagnetCore::Geometry g;
             g.coreRadius = m.radius; g.windLen = m.length; g.exposed = 1e-3 * m.coreExposedMm;
-            g.windIn = m.radius + 1e-3; g.windOut = g.windIn + build; g.turns = m.turns; g.bSat = m.bSatT;
+            g.windIn = m.radius + 1e-3; g.windOut = g.windIn + build; g.turns = m.turns; g.bSat = m.bSatT; g.rimEnergy = g_rimEnergy;
             std::vector<double> amps;
             for (const double v : (m.operatingVolts.empty() ? std::vector<double> { m.ratedVolts } : m.operatingVolts))
                amps.push_back(v / m.r);
@@ -523,6 +533,8 @@ namespace Magnets
          Magnet *cur = nullptr;
          bool inMagnets = false;   // ([Magnets]: the settings of all magnets together)
          g_pairFormReach = true;
+         g_rimEnergy = true;
+         g_reachMaxPull = true;
          while (std::getline(in, line))
          {
             const size_t c = line.find_first_of("#;");
@@ -552,6 +564,8 @@ namespace Magnets
             if (inMagnets)
             {
                if (key == "pair_form_reach") g_pairFormReach = v != 0;   // (the member's comment: g_pairFormReach)
+               else if (key == "rim_rule_energy") g_rimEnergy = v != 0;   // (the member's comment: g_rimEnergy)
+               else if (key == "reach_max_pull") g_reachMaxPull = v != 0;   // (the member's comment: g_reachMaxPull)
                else unknown += (unknown.empty() ? "" : ", ") + std::string("Magnets.") + key;
                continue;
             }
@@ -609,7 +623,7 @@ namespace Magnets
          }
          if (g_magnets.empty())
             PLOGI << "Magnets: " << file.string() << " has no [Magnet:<name>] section";
-         PLOGI << "Magnets settings: pair_form_reach " << (g_pairFormReach ? 1 : 0);
+         PLOGI << "Magnets settings: pair_form_reach " << (g_pairFormReach ? 1 : 0) << ", rim_rule_energy " << (g_rimEnergy ? 1 : 0) << ", reach_max_pull " << (g_reachMaxPull ? 1 : 0);
          for (size_t i = 0; i < g_magnets.size(); ++i)
          {
             Magnet &m = g_magnets[i];
@@ -1468,94 +1482,138 @@ namespace Magnets
       }
    }
 
+   // one magnet's velocity change over one physics step (AddVelocityIncrement's law for that magnet), added to dv
+   static void AddOne(const Magnet &m, const float pos[3], const float radiusU, const float mass, float dv[3], const bool heldOnly, const bool aircoreInStep)
+   {
+      const double px = VPUTOM(pos[0] - (float)m.x), py = VPUTOM(pos[1] - (float)m.y), pz = VPUTOM(pos[2] - (float)m.z);   // ball relative to the face centre, m
+      if (!m.core && px * px + py * py + pz * pz > REACH * REACH)
+         return;
+      if (m.aircore)
+      {
+         if (heldOnly && aircoreInStep)
+            return;   // ([Features] aircore_in_step) the group step reads it at the step's midpoint: AircoreForce
+         const double a = VPUTOM(radiusU);
+         double k, G[3];
+         if (!AircorePull(m, px, py, pz, a, k, G, nullptr))
+            return;
+         const double s = k / (7800.0 * 4.0 / 3.0 * PI * a * a * a * std::max(0.001f, mass)) * MS2TOVPUVPT2(1.0f) * PHYS_FACTOR;
+         dv[0] += (float)(s * G[0]);
+         dv[1] += (float)(s * G[1]);
+         dv[2] += (float)(s * G[2]);
+         return;
+      }
+      if (m.core)
+      {
+         if (heldOnly)
+            return;
+         // core_model = cells (magnetcore.h): the force table of the operating levels around the coil current: the order-4 ball in the bare field, the core's
+         // answer (on-axis reaction carried by the tube equivalent height), the ball's saturation and the rim rule. Built for the standard ball (radius 25 U).
+         const double zc = px * m.nx + py * m.ny + pz * m.nz;
+         if (zc <= 0)
+            return;   // the ball centre behind the pole face plane: no table there
+         const double rx = px - zc * m.nx, ry = py - zc * m.ny, rz = pz - zc * m.nz, rr = std::sqrt(rx * rx + ry * ry + rz * rz);
+         const double a = VPUTOM(radiusU);
+         if (std::fabs(a - m.core->g.ballR) > 0.02 * m.core->g.ballR && !m.radiusWarned)
+         {
+            m.radiusWarned = true;
+            const std::string msg = "Magnet " + m.name + ": a ball of radius " + std::to_string(a * 1e3) + " mm; core_model = cells tables are built for the standard 13.49 mm ball, so its pull is approximate.";
+            PLOGW << msg;
+            if (g_pplayer && g_pplayer->m_liveUI)
+               g_pplayer->m_liveUI->PushNotification(msg, 8000);
+         }
+         double down, side;
+         if (!m.core->Force(rr, zc - a, m.amps, down, side))
+            return;
+         // down: toward the face (-n); side: toward the axis (-r); a = F / (7800 kg/m^3 * V * mass)
+         const double s = 1.0 / (7800.0 * 4.0 / 3.0 * PI * a * a * a * std::max(0.001f, mass)) * MS2TOVPUVPT2(1.0f) * PHYS_FACTOR;
+         const double ur = rr > 1e-9 ? side / rr : 0.0;
+         dv[0] += (float)(-s * (down * m.nx + ur * rx));
+         dv[1] += (float)(-s * (down * m.ny + ur * ry));
+         dv[2] += (float)(-s * (down * m.nz + ur * rz));
+         return;
+      }
+      // magnetic circuit: far pole (open to space unless there is an iron return) in series with the near pole, whose conductance is the
+      // spreading into space plus a parallel-plate term mu0 A / gap that takes over as the ball nears the face (the ball closes the circuit)
+      const double gap = std::max(0.5e-3, std::sqrt(px * px + py * py + pz * pz) - VPUTOM(radiusU));
+      const double farR = m.returnDistMm > 0 ? 1.0 / m.spreadY : (1 - m.returnFraction) / m.spread;
+      const double reluctance = farR + 1.0 / (m.spread + MU0 * m.area / gap);
+      const double bc = std::min(m.bSatT, m.turns * std::fabs(m.amps) / reluctance / m.area);
+      const double q = (m.amps < 0 ? -1.0 : 1.0) * bc * PI * m.radius * m.radius / NPTS / (4 * PI);   // pole strength of one point / 4 pi
+      double Bx = 0, By = 0, Bz = 0, G[6] = { 0, 0, 0, 0, 0, 0 };   // gradient tensor xx yy zz xy xz yz
+      auto add = [&](double qq, double sx, double sy, double sz)
+      {
+         const double rx = px - sx, ry = py - sy, rz = pz - sz;
+         const double r2 = rx * rx + ry * ry + rz * rz, ir3 = qq / (r2 * std::sqrt(r2)), ir5 = ir3 / r2;
+         Bx += rx * ir3; By += ry * ir3; Bz += rz * ir3;
+         G[0] += ir3 - 3 * rx * rx * ir5; G[1] += ir3 - 3 * ry * ry * ir5; G[2] += ir3 - 3 * rz * rz * ir5;
+         G[3] -= 3 * rx * ry * ir5; G[4] -= 3 * rx * rz * ir5; G[5] -= 3 * ry * rz * ir5;
+      };
+      for (const auto &p : m.pts)
+         add(q, p[0], p[1], p[2]);
+      if (m.returnDistMm > 0)
+         for (int i = 0; i < m.nY; ++i)
+            add(-NPTS * q / m.nY, m.ypts[i][0], m.ypts[i][1], m.ypts[i][2]);   // the yoke's flange poles, in the face plane
+      else
+         add(-NPTS * q, -m.length * m.nx, -m.length * m.ny, -m.length * m.nz);   // the far face as one charge behind the near face
+      const double b = std::sqrt(Bx * Bx + By * By + Bz * Bz);
+      if (b < 1e-9)
+         return;
+      // grad|B| = G B / |B|;  F = V M grad|B|, M = min(3 |B| / mu0, Ms);  a = F / (7800 kg/m^3 * V * mass)
+      const double gx = (G[0] * Bx + G[3] * By + G[4] * Bz) / b, gy = (G[3] * Bx + G[1] * By + G[5] * Bz) / b, gz = (G[4] * Bx + G[5] * By + G[2] * Bz) / b;
+      const double M = std::min(3 * b / MU0, m.msAm);
+      const double a = M / (7800.0 * std::max(0.001f, mass));   // m/s^2 per (T/m)
+      const double s = a * MS2TOVPUVPT2(1.0f) * PHYS_FACTOR;
+      dv[0] += (float)(s * gx); dv[1] += (float)(s * gy); dv[2] += (float)(s * gz);
+   }
+
    void AddVelocityIncrement(const float pos[3], float radiusU, float mass, float dv[3], const bool heldOnly, const bool aircoreInStep)
    {
       if (!g_anyCurrent)
          return;
       for (const Magnet &m : g_magnets)
+         if (m.amps != 0)
+            AddOne(m, pos, radiusU, mass, dv, heldOnly, aircoreInStep);
+   }
+
+   bool ReachMaxPull() { return g_reachMaxPull; }
+
+   double OtherPullsInc(const float pos[3], float radiusU, float mass)
+   {
+      double sum = 0.0;
+      if (!g_anyCurrent)
+         return sum;
+      for (const Magnet &m : g_magnets)
+         if (m.amps != 0 && !(m.core && !m.aircore))
+         {
+            float dv[3] = { 0.f, 0.f, 0.f };
+            AddOne(m, pos, radiusU, mass, dv, false, false);
+            sum += std::sqrt((double)dv[0] * dv[0] + (double)dv[1] * dv[1] + (double)dv[2] * dv[2]);
+         }
+      return sum;
+   }
+
+   double CellsReachAcc(const double c[3], const double R, const float mass, const double s, bool *any)
+   {
+      double sum = 0.0;
+      if (any != nullptr)
+         *any = false;
+      if (!g_anyCurrent)
+         return sum;
+      for (const Magnet &m : g_magnets)
       {
-         if (m.amps == 0)
+         if (m.amps == 0 || !m.core || m.aircore)
             continue;
-         const double px = VPUTOM(pos[0] - (float)m.x), py = VPUTOM(pos[1] - (float)m.y), pz = VPUTOM(pos[2] - (float)m.z);   // ball relative to the face centre, m
-         if (!m.core && px * px + py * py + pz * pz > REACH * REACH)
-            continue;
-         if (m.aircore)
-         {
-            if (heldOnly && aircoreInStep)
-               continue;   // ([Features] aircore_in_step) the group step reads it at the step's midpoint: AircoreForce
-            const double a = VPUTOM(radiusU);
-            double k, G[3];
-            if (!AircorePull(m, px, py, pz, a, k, G, nullptr))
-               continue;
-            const double s = k / (7800.0 * 4.0 / 3.0 * PI * a * a * a * std::max(0.001f, mass)) * MS2TOVPUVPT2(1.0f) * PHYS_FACTOR;
-            dv[0] += (float)(s * G[0]);
-            dv[1] += (float)(s * G[1]);
-            dv[2] += (float)(s * G[2]);
-            continue;
-         }
-         if (m.core)
-         {
-            if (heldOnly)
-               continue;
-            // core_model = cells (magnetcore.h): the force table of the operating levels around the coil current: the order-4 ball in the bare field, the core's
-            // answer (on-axis reaction carried by the tube equivalent height), the ball's saturation and the rim rule. Built for the standard ball (radius 25 U).
-            const double zc = px * m.nx + py * m.ny + pz * m.nz;
-            if (zc <= 0)
-               continue;   // the ball centre behind the pole face plane: no table there
-            const double rx = px - zc * m.nx, ry = py - zc * m.ny, rz = pz - zc * m.nz, rr = std::sqrt(rx * rx + ry * ry + rz * rz);
-            const double a = VPUTOM(radiusU);
-            if (std::fabs(a - m.core->g.ballR) > 0.02 * m.core->g.ballR && !m.radiusWarned)
-            {
-               m.radiusWarned = true;
-               const std::string msg = "Magnet " + m.name + ": a ball of radius " + std::to_string(a * 1e3) + " mm; core_model = cells tables are built for the standard 13.49 mm ball, so its pull is approximate.";
-               PLOGW << msg;
-               if (g_pplayer && g_pplayer->m_liveUI)
-                  g_pplayer->m_liveUI->PushNotification(msg, 8000);
-            }
-            double down, side;
-            if (!m.core->Force(rr, zc - a, m.amps, down, side))
-               continue;
-            // down: toward the face (-n); side: toward the axis (-r); a = F / (7800 kg/m^3 * V * mass)
-            const double s = 1.0 / (7800.0 * 4.0 / 3.0 * PI * a * a * a * std::max(0.001f, mass)) * MS2TOVPUVPT2(1.0f) * PHYS_FACTOR;
-            const double ur = rr > 1e-9 ? side / rr : 0.0;
-            dv[0] += (float)(-s * (down * m.nx + ur * rx));
-            dv[1] += (float)(-s * (down * m.ny + ur * ry));
-            dv[2] += (float)(-s * (down * m.nz + ur * rz));
-            continue;
-         }
-         // magnetic circuit: far pole (open to space unless there is an iron return) in series with the near pole, whose conductance is the
-         // spreading into space plus a parallel-plate term mu0 A / gap that takes over as the ball nears the face (the ball closes the circuit)
-         const double gap = std::max(0.5e-3, std::sqrt(px * px + py * py + pz * pz) - VPUTOM(radiusU));
-         const double farR = m.returnDistMm > 0 ? 1.0 / m.spreadY : (1 - m.returnFraction) / m.spread;
-         const double reluctance = farR + 1.0 / (m.spread + MU0 * m.area / gap);
-         const double bc = std::min(m.bSatT, m.turns * std::fabs(m.amps) / reluctance / m.area);
-         const double q = (m.amps < 0 ? -1.0 : 1.0) * bc * PI * m.radius * m.radius / NPTS / (4 * PI);   // pole strength of one point / 4 pi
-         double Bx = 0, By = 0, Bz = 0, G[6] = { 0, 0, 0, 0, 0, 0 };   // gradient tensor xx yy zz xy xz yz
-         auto add = [&](double qq, double sx, double sy, double sz)
-         {
-            const double rx = px - sx, ry = py - sy, rz = pz - sz;
-            const double r2 = rx * rx + ry * ry + rz * rz, ir3 = qq / (r2 * std::sqrt(r2)), ir5 = ir3 / r2;
-            Bx += rx * ir3; By += ry * ir3; Bz += rz * ir3;
-            G[0] += ir3 - 3 * rx * rx * ir5; G[1] += ir3 - 3 * ry * ry * ir5; G[2] += ir3 - 3 * rz * rz * ir5;
-            G[3] -= 3 * rx * ry * ir5; G[4] -= 3 * rx * rz * ir5; G[5] -= 3 * ry * rz * ir5;
-         };
-         for (const auto &p : m.pts)
-            add(q, p[0], p[1], p[2]);
-         if (m.returnDistMm > 0)
-            for (int i = 0; i < m.nY; ++i)
-               add(-NPTS * q / m.nY, m.ypts[i][0], m.ypts[i][1], m.ypts[i][2]);   // the yoke's flange poles, in the face plane
-         else
-            add(-NPTS * q, -m.length * m.nx, -m.length * m.ny, -m.length * m.nz);   // the far face as one charge behind the near face
-         const double b = std::sqrt(Bx * Bx + By * By + Bz * Bz);
-         if (b < 1e-9)
-            continue;
-         // grad|B| = G B / |B|;  F = V M grad|B|, M = min(3 |B| / mu0, Ms);  a = F / (7800 kg/m^3 * V * mass)
-         const double gx = (G[0] * Bx + G[3] * By + G[4] * Bz) / b, gy = (G[3] * Bx + G[1] * By + G[5] * Bz) / b, gz = (G[4] * Bx + G[5] * By + G[2] * Bz) / b;
-         const double M = std::min(3 * b / MU0, m.msAm);
-         const double a = M / (7800.0 * std::max(0.001f, mass));   // m/s^2 per (T/m)
-         const double s = a * MS2TOVPUVPT2(1.0f) * PHYS_FACTOR;
-         dv[0] += (float)(s * gx); dv[1] += (float)(s * gy); dv[2] += (float)(s * gz);
+         if (any != nullptr)
+            *any = true;
+         // the ball relative to the face centre (m; the face centre as Step's CellPull), its offset from the axis and its gap below the face; the box its reach s covers: x - s, gap - s at
+         // its corner nearest the axis and the face, the gap clamped at 0 (the step's pull behind the face plane is not bounded here)
+         const double px = c[0] - m.x * 0.53975e-3, py = c[1] - m.y * 0.53975e-3, pz = c[2] - m.z * 0.53975e-3;
+         const double zc = px * m.nx + py * m.ny + pz * m.nz, rx = px - zc * m.nx, ry = py - zc * m.ny, rz = pz - zc * m.nz;
+         const double x = std::sqrt(rx * rx + ry * ry + rz * rz), h = zc - R;
+         const double F = m.core->PullBound(std::max(x - s, 0.0), std::max(h - s, 0.0), m.amps);
+         sum += F / (7800.0 * 4.0 / 3.0 * PI * R * R * R * std::max(0.001f, mass));   // (the step's acceleration: F over the steel mass the magnets use, as AddVelocityIncrement)
       }
+      return sum;
    }
 
    bool SetVoltage(const char *name, float volts)

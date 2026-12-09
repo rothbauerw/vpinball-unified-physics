@@ -5,6 +5,7 @@
 
 #include "physics/magnetcore.h"
 #include <algorithm>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -560,6 +561,67 @@ namespace MagnetCore
       }
    }
 
+   // The level's envelope of the pull (Level::env, Model::PullBound; MagnetReachDesign 3a). Per cell, a strict upper bound of |the pull of Model::Energy| from the cell's Hermite data, no sampling:
+   // on the cell, eu = dV/du (degree 2 in u, 3 in v) and ev = dV/dv (3 in u, 2 in v) are polynomials whose Bernstein coefficients bound them (convex hull); Vx = eu / dx, and Vh = ev / (ds h) with
+   // h >= hg[k] on the cell. The cubic Hermite shapes in Bernstein form: value at the near end A0 = (1, 1, 0, 0), far end A1 = (0, 0, 1, 1), slopes C0 = (0, 1/3, 0, 0), C1 = (0, 0, -1/3, 0);
+   // their derivatives (degree 2): A0' (0, -3, 0), A1' (0, 3, 0), C0' (1, -1, 0), C1' (0, -1, 1). The first row of cells also covers the gaps 0 .. GAP_MIN, where Energy goes on with Vh and
+   // Vx + Vxh (h - GAP_MIN): |Vxh (h - GAP_MIN)| <= |dV/du dv (u, 0)| / (dx ds), its Bernstein coefficients 3 (b[j][1] - b[j][0]).
+   // Rounding: Energy's value and these coefficients are each the exact polynomial within gamma_n of the sum of their terms' magnitudes (Higham), n = 60 rounded operations at most in a chain
+   // (Energy: shapes 4, products 2, the coefficient's scale 2, 32 sums over two levels, 2 divisions; here: 20); each term is at most 12 x 12 = 144 times its node coefficient (12 = the largest
+   // sum of the absolute values of the monomials of a Hermite shape or its derivative on [0, 1], A0' = 6 t^2 - 6 t), so 144 gamma_60 times the sum of the cell's |coefficients| is added to each.
+   // Then env(i, k) = the largest of the bound of cell (i, k), env(i + 1, k) and env(i, k + 1): the largest over every cell farther from the axis and the face.
+   static void BuildEnvelope(const std::vector<double> &xg, const std::vector<double> &hg, Level &L)
+   {
+      const int NX = (int)xg.size(), NH = (int)hg.size(), CX = NX - 1, CH = NH - 1;
+      L.env.assign((size_t)std::max(0, CX * CH), 0.0);
+      if (CX < 1 || CH < 1 || L.V.size() != (size_t)(NX * NH))
+         return;
+      static const double bA[2][4] = { { 1, 1, 0, 0 }, { 0, 0, 1, 1 } }, bC[2][4] = { { 0, 1.0 / 3, 0, 0 }, { 0, 0, -1.0 / 3, 0 } };
+      static const double dA[2][3] = { { 0, -3, 0 }, { 0, 3, 0 } }, dC[2][3] = { { 1, -1, 0 }, { 0, -1, 1 } };
+      const double un = 60 * 0.5 * DBL_EPSILON, gam = 144 * un / (1 - un);
+      for (int i = 0; i < CX; i++)
+         for (int k = 0; k < CH; k++)
+         {
+            const double dx = xg[i + 1] - xg[i], ds = std::log(hg[k + 1] / hg[k]);
+            double bx[3][4] = {}, bh[4][3] = {}, S = 0;
+            for (int c = 0; c < 2; c++)
+               for (int e = 0; e < 2; e++)
+               {
+                  const int q = (i + c) * NH + k + e;
+                  const double a = L.V[q], px = L.Vx[q] * dx, ps = L.Vs[q] * ds, pm = L.Vxs[q] * dx * ds;
+                  S += std::fabs(a) + std::fabs(px) + std::fabs(ps) + std::fabs(pm);
+                  for (int j = 0; j < 3; j++)
+                     for (int l = 0; l < 4; l++)
+                        bx[j][l] += dA[c][j] * bA[e][l] * a + dC[c][j] * bA[e][l] * px + dA[c][j] * bC[e][l] * ps + dC[c][j] * bC[e][l] * pm;
+                  for (int j = 0; j < 4; j++)
+                     for (int l = 0; l < 3; l++)
+                        bh[j][l] += bA[c][j] * dA[e][l] * a + bC[c][j] * dA[e][l] * px + bA[c][j] * dC[e][l] * ps + bC[c][j] * dC[e][l] * pm;
+               }
+            double mx = 0, mh = 0, mv = 0;
+            for (int j = 0; j < 3; j++)
+               for (int l = 0; l < 4; l++)
+                  mx = std::max(mx, std::fabs(bx[j][l]));
+            for (int j = 0; j < 4; j++)
+               for (int l = 0; l < 3; l++)
+                  mh = std::max(mh, std::fabs(bh[j][l]));
+            for (int j = 0; j < 3; j++)
+               mv = std::max(mv, 3 * std::fabs(bx[j][1] - bx[j][0]));
+            const double R = gam * S;
+            double Bx = (mx + R) / dx;
+            if (k == 0)
+               Bx += (mv + R) / (dx * ds);
+            const double Bh = (mh + R) / (ds * hg[k]);
+            L.env[(size_t)i * CH + k] = std::sqrt(Bx * Bx + Bh * Bh);
+         }
+      for (int i = CX - 1; i >= 0; i--)
+         for (int k = CH - 1; k >= 0; k--)
+         {
+            double &E = L.env[(size_t)i * CH + k];
+            if (i + 1 < CX) E = std::max(E, L.env[(size_t)(i + 1) * CH + k]);
+            if (k + 1 < CH) E = std::max(E, L.env[(size_t)i * CH + k + 1]);
+         }
+   }
+
    bool Model::Build(const Geometry &geom, const std::vector<double> &ampsIn)
    {
       g = geom; levels.clear(); xg.clear(); hg.clear();
@@ -640,7 +702,41 @@ namespace MagnetCore
          const double xin = std::max(0.0, g.coreRadius - RIM_IN), xout = g.coreRadius + RIM_OUT;
          auto atx = [&](int k, double x) { int i = 0; while (i < NX - 2 && xg[i + 1] < x) i++; const double u = (x - xg[i]) / (xg[i + 1] - xg[i]); return (1 - u) * L.down[i * NH + k] + u * L.down[(i + 1) * NH + k]; };
          int nfix = 0;
-         for (int k = 0; k < NH && g.rimRule; k++)
+         if (g.rimRule && g.rimEnergy)   // (MagnetReachDesign 3d) the rule as a correction of the pull's energy, so down and side come from one energy and the fit has no circulation to absorb
+         {
+            // d = min(raw, chord) - raw on every band point of every row (chord: between the row's own raw values at xin and xout, smooth in h, so d is continuous across rows)
+            std::vector<double> d(NX * NH, 0.0), dU(NX * NH, 0.0);
+            for (int k = 0; k < NH; k++)
+            {
+               const double fp = atx(k, xin), fo = atx(k, xout);
+               for (int i = 0; i < NX; i++)
+               {
+                  if (xg[i] <= xin || xg[i] >= xout) continue;
+                  const double f = L.down[i * NH + k], c = fp + (fo - fp) * (xg[i] - xin) / (xout - xin);
+                  if (f > c) { d[i * NH + k] = c - f; nfix++; }
+               }
+            }
+            // dU(x, h) = the integral of d from h to the table's top, d linear in ln h along each edge: BuildEnergy's own quadrature of the down force's work along a gap edge
+            for (int i = 0; i < NX; i++)
+               for (int k = NH - 2; k >= 0; k--)
+               {
+                  const int p = i * NH + k;
+                  const double h0 = hg[k], h1 = hg[k + 1], dh = h1 - h0, la = std::log(h1 / h0);
+                  dU[p] = dU[p + 1] + d[p] * dh + (d[p + 1] - d[p]) * (h1 - dh / la);
+               }
+            // the energy changes by -dU (zero at the top): down' = raw + d, side' = raw - d(dU)/dx, the slope in x taken as BuildEnergy takes its mixed slope (the neighbours' central difference,
+            // one-sided at the far end, zero on the axis where the energy is even in x). Beyond a level's bare table there is no force, and none is added
+            for (int i = 0; i < NX; i++)
+               for (int k = 0; k < NH; k++)
+               {
+                  const int p = i * NH + k;
+                  L.down[p] += d[p];
+                  if (i == 0 || !L.bare.Inside(xg[i] + g.ballR, hg[k] + 2 * g.ballR)) continue;
+                  const int i0 = i - 1, i1 = std::min(NX - 1, i + 1);
+                  L.side[p] -= (dU[i1 * NH + k] - dU[i0 * NH + k]) / (xg[i1] - xg[i0]);
+               }
+         }
+         for (int k = 0; k < NH && g.rimRule && !g.rimEnergy; k++)
          {
             double xp = xin, fp = atx(k, xin); const double fo = atx(k, xout);
             for (int i = 0; i < NX; i++)
@@ -652,6 +748,7 @@ namespace MagnetCore
             }
          }
          BuildEnergy(xg, hg, g, L);
+         BuildEnvelope(xg, hg, L);
          nfixes[li] = nfix; lf[li] = Now() - tf;
       });
       for (size_t li = 0; li < levels.size(); li++)
@@ -748,6 +845,26 @@ namespace MagnetCore
          const double dh = h - GAP_MIN;
          p.V += p.Vh * dh; p.Vx += p.Vxh * dh; p.Vhh = 0;
       }
+   }
+
+   double Model::PullBound(double x, double h, double I) const
+   {
+      I = std::fabs(I);
+      const int NX = (int)xg.size(), NH = (int)hg.size();
+      if (levels.empty() || I == 0 || NX < 2 || NH < 2 || x > xg.back() || h > hg.back())
+         return 0.0;   // (every place farther is beyond the tables too: no pull, as Energy)
+      // the two levels around I and their weights, as Energy (above the top level the low one's weight is negative: its absolute value)
+      size_t hi = 0; while (hi < levels.size() && levels[hi].amps < I) hi++;
+      const Level *lo_ = nullptr, *hi_ = nullptr; double wl = 0, wh = 1;
+      if (hi == 0) { hi_ = &levels[0]; wh = I / hi_->amps; }
+      else if (hi == levels.size()) { hi_ = &levels.back(); if (levels.size() > 1) { lo_ = &levels[levels.size() - 2]; wh = (I - lo_->amps) / (hi_->amps - lo_->amps); wl = 1 - wh; } else wh = I / hi_->amps; }
+      else { lo_ = &levels[hi - 1]; hi_ = &levels[hi]; wh = (I - lo_->amps) / (hi_->amps - lo_->amps); wl = 1 - wh; }
+      x = std::max(x, 0.0);
+      const double hg0 = std::max(h, GAP_MIN);   // (the first row of cells covers the gaps below GAP_MIN down to 0: BuildEnvelope)
+      const int i = std::min(NX - 2, x <= X_KNEE ? (int)(x / DX_NEAR) : NX_NEAR + (int)((x - X_KNEE) / DX_FAR));
+      const int k = std::min(NH - 2, std::max(0, (int)(std::log(hg0 / GAP_MIN) / HStepLog())));
+      const size_t c = (size_t)i * (NH - 1) + k;
+      return std::fabs(wh) * hi_->env[c] + (lo_ ? std::fabs(wl) * lo_->env[c] : 0.0);
    }
 
    bool Model::Field(double x, double z, double I, double &Br, double &Bz) const
