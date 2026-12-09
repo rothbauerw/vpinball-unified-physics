@@ -3,9 +3,13 @@
 Detail for two tools the testing playbook (TestingPlaybook.md) points to. Current practice only: when a practice changes, edit its line in place; the reason goes in the commit message.
 
 ## Accuracy bench (TestingPlaybook section 3)
-- Folder `runs\2026-11-01-roll-smooth`. 750 real hits (stress p1-p3, Gorgar), each replayed alone: `run_replay.py <tag> <exe> <mode>`; the reference is the same with `-env VPX_GROUP_HFIX=1` (1 us steps);
-  runs with `-env VPX_TEST_IMPULSES=1`.
-- `judge_hit.py <ref> <ref 0.5 us> <build> <build k 0.5> <build k 0.25>` (VPX_STEP_SCALE) judges each hit by the impulse its surface gave (bounce, slide, spin; runs\2026-11-10-hit-judge\design.md):
+- Folder `runs\2026-11-01-roll-smooth`: the 750 hits (`replay\*_rp*.txt`, index `replay\index.csv`), the judge and the compare. One copy of each tool, here; older copies in other run folders are stale.
+- Replay (12 chunks in parallel), from `runs\2026-11-19-standup-p2\bytes`: `python -I rr.py <tag> <exe full path> C:\Pinball\VPX-Physics\runs\2026-12-07-reads-s5\mode_none.ini -env VPX_TEST_IMPULSES=1`
+  (+ `-env VPX_STEP_SCALE=0.5` tag `<tag>k5`, `0.25` tag `<tag>k25`); runs land in `runs\2026-11-19-standup-p2\bytes\bruns`. References: the head's exe with `-env VPX_GROUP_HFIX=1` and `=0.5`
+  (make fresh ones when the geometry changed; ~37 s and ~87 s). A set at k1 ~7 s, k0.5 ~30 s, k0.25 ~15 s.
+- Judge, from `runs\2026-11-01-roll-smooth`: `python -I judge_hit.py <ref> <ref05> <tag> <tag>k5 <tag>k25 judge_<tag>` (~7 min; writes `judge_judge_<tag>.txt`; do not pipe it into `select -First`).
+  Same-vs-same: `python -I cmp_replay.py <base tag> <new tag>` (limits 5 % speed, 2 deg).
+- `judge_hit.py` (VPX_STEP_SCALE) judges each hit by the impulse its surface gave (bounce, slide, spin; runs\2026-11-10-hit-judge\design.md):
   noise floor from the 0.5 us twin, step error or fault by convergence, and pass = the exit direction error moves the ball under 1 mm by its next contact.
 - `check_imp.py <run out folder>` checks the log adds up to each ball's momentum change.
 

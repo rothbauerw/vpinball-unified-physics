@@ -97,7 +97,9 @@ public:
    // floats are rounded copies for scripts and drawing, never an input while unchanged). The load at the cycle's start (ContactSystemImpl::OwnLoad) keeps each part whose floats are
    // still those and takes the float of a part something outside the engine changed (a script, a kicker, the drag, the driver, the editor); a changed position is a placement.
    // Written only by the engine's one write (ContactSystemImpl::WriteBall) and the snapshot. set = false: no state yet (a new ball): its first load takes its floats.
-   struct OwnState { double c[3] = {}, v[3] = {}, w[3] = {}; Vertex3Ds pos, vel, am; bool set = false; };
+   // a (m/s^2), al (rad/s^2): the ball's acceleration and spin acceleration over its last group step, its next step's first guess ([Contact] ball_guess_kept, GapTurnDesign 7);
+   // carried in and out of the group with v and w (ContactSystemImpl::LoadState, CordIsland, WriteBack); no float, never cleared by a placement; zero for a new ball (first load).
+   struct OwnState { double c[3] = {}, v[3] = {}, w[3] = {}, a[3] = {}, al[3] = {}; Vertex3Ds pos, vel, am; bool set = false; };
    OwnState m_own;
    bool m_magnetic = true;                      // Ball.Magnetic: false = non-magnetic (ceramic): no pull from the magnets, no field of its own
    int m_sleepGroup = 0;                        // pile sleep: the group this ball sleeps in, 0 = awake (contactsystem.cpp, Pile sleep)

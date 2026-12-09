@@ -291,7 +291,7 @@ candidate pairs; per item a far-for-the-cycle mark; per item a flag "start read 
 - 87, 89 per-ball stores past play / destroyed parts: regions, kept groups and candidate indexes keyed by ball or part are cleared at a ball's removal, at play end and at
   EndTable (the 'ball entries at table start' log line must stay 0).
 - 98, 114 state outside the snapshot / first guess kept between steps: kept groups, regions and far marks go into SaveStart and the self-test (2.6, K-C6); the first guess
-  is unchanged (aLast in the group, as today).
+  is the ball's: its last acceleration is kept in its owned state across cycles (user 2026-12-08, GapTurnDesign 7; was 'aLast in the group, as today').
 - 118, 119, 126 a kept read or field used by another shape or kind: built records are kept only with their own group; work records are still wiped per cycle (2.5); a kept
   start read (4.1) is used only by its own item at the positions it was taken (stamp).
 - 123, 135 limits: no cap on region lists, groups or items (storage grown between cycles).

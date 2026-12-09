@@ -353,6 +353,7 @@ struct ContactSystemImpl
       HitBall *pb = nullptr;
       BallSI bs;
       V3 c, v, w;
+      V3 a, al;                 // the ball's acceleration (m/s^2) and spin acceleration (rad/s^2) over its last group step: its owned first guess (ball_guess_kept), carried as v and w
       V3 extBaseVS;             // m/s per physics step: gravity and nudge (the part that does not depend on the position)
       Vertex3Ds posStart;
       double lScale = 1.0;
@@ -538,6 +539,9 @@ struct ContactSystemImpl
    {
       HitBall::OwnState &s = pb->m_own;
       const bool first = !s.set;
+      if (first)   // (a new ball has no last step: the straight-line first guess; a placement keeps them, as it keeps v and w)
+         for (int i = 0; i < 3; i++)
+            s.a[i] = s.al[i] = 0.0;
       if (first || !(pb->m_d.m_pos == s.pos))
       {
          s.pos = pb->m_d.m_pos;
@@ -562,6 +566,8 @@ struct ContactSystemImpl
    static V3 OwnC(const HitBall *const pb) { return V3(pb->m_own.c[0], pb->m_own.c[1], pb->m_own.c[2]); }   // (after the load: every ball has a state)
    static V3 OwnV(const HitBall *const pb) { return V3(pb->m_own.v[0], pb->m_own.v[1], pb->m_own.v[2]); }
    static V3 OwnW(const HitBall *const pb) { return V3(pb->m_own.w[0], pb->m_own.w[1], pb->m_own.w[2]); }
+   static V3 OwnA(const HitBall *const pb) { return V3(pb->m_own.a[0], pb->m_own.a[1], pb->m_own.a[2]); }   // (the ball's last acceleration and spin's: ball_guess_kept)
+   static V3 OwnAl(const HitBall *const pb) { return V3(pb->m_own.al[0], pb->m_own.al[1], pb->m_own.al[2]); }
    // The engine's one write of a ball's state (design 4.1: the step's write-back, the sleep's zero, an engagement's seat): the owned doubles and the floats together, the floats
    // recorded as written, so the next load sees no outside change. Writing the floats does no work (17.5): the ball goes on from the doubles.
    static void WriteBall(HitBall *const pb, const V3 &c, const V3 &v, const V3 &w)
@@ -588,6 +594,8 @@ struct ContactSystemImpl
       w.c = OwnC(pb);
       w.v = OwnV(pb);
       w.w = OwnW(pb);
+      w.a = OwnA(pb);
+      w.al = OwnAl(pb);
       if (w.held)
          w.w = V3();   // (spin zero: KickerDesign 1h)
    }
@@ -2219,6 +2227,9 @@ struct ContactSystemImpl
                   << " depth" << o.str() << " cluster " << isl.members.size();
          }
          WriteBall(pb, w.c, w.v, w.w);
+         HitBall::OwnState &own = pb->m_own;   // (with them, its last acceleration and spin's: the next cycle's first guess, ball_guess_kept)
+         own.a[0] = w.a.x; own.a[1] = w.a.y; own.a[2] = w.a.z;
+         own.al[0] = w.al.x; own.al[1] = w.al.y; own.al[2] = w.al.z;
          const Vertex3Ds ds = pb->m_d.m_pos - w.posStart;
          pb->m_lastEventSqrDist += ds.LengthSquared();
 #ifdef C_DYNAMIC
@@ -3346,6 +3357,11 @@ struct ContactSystemImpl
          g.acceptedAt = &ContactSurfaceHost::FinderAccepted;
          b.v = w.v;
          b.w = w.w;   // (c, v, w: the ball's owned state, as loaded: one state, nothing to pick)
+         if (cy.cs->ballGuessKept)   // (its last acceleration and spin's, the first guess: ball_guess_kept; off = BeginUse's zero, the straight-line guess)
+         {
+            g.GuessA(ib) = w.a;
+            g.GuessAl(ib) = w.al;
+         }
          b.fExt = w.dragged ? (w.extBaseVS * (1.0 / PHYSICS_STEPTIME_S)) * (-b.m) : V3();   // (a dragged ball: the hand holds it against gravity and the nudge, every ball's g.set.g)
          b.held = w.held;
          b.heldA = w.heldA;
@@ -4428,6 +4444,11 @@ struct ContactSystemImpl
          ContactSurfaceHost::FinderAddsBind(w.pb, nullptr);   // (the count kept for the cycle's rest; the group's slot is the next island's)
          w.v = g.ball[ib].v;
          w.w = g.ball[ib].w;   // (a step that could not be solved: what is left of the cycle is not stepped, so nothing is gained: below)
+         if (cy.cs->ballGuessKept)
+         {
+            w.a = g.GuessA(ib);
+            w.al = g.GuessAl(ib);
+         }
          ib++;
       }
       if (GroupStep::Group::ImpOn())   // test tooling (VPX_TEST_IMPULSES=1): the cycle's impulses by ball and source to the test driver, now that its result is kept

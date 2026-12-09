@@ -659,6 +659,10 @@ namespace GroupStep
       // swingCap ([Contact] step_swing_cap, with stepModel 1): the phase error is at most the mode's whole swing 2 A (the midpoint step keeps its energy, so its
       // amplitude), so a mode whose 2 A is within epsRest sets no limit; the other rules still bound the step. false (default) = the phase law alone.
       bool swingCap = true;
+      // gapTurn ([Contact] gap_turn, docs/unified-physics/GapTurnDesign.md): the gap of a contact with a turning distance curvDist > 0 (a ball pair: the centre distance; a post, ring,
+      // cord: its radius) accelerates at s'' = aRel . n + |vt|^2 / curvDist (kinematics of a distance: the second term is the turning of the line between the centres). The steady
+      // test and stepModel 1's amplitude read that; a pile turning as one body then has s'' = 0. Step length only: no force, no state. false = aRel . n alone (the old rule).
+      bool gapTurn = true;
       // termArrival ([Contact] term_arrival): a contact made of terms (Hit::t, hinge_piece_sum) gives each term not yet pressing (d_t < 0) the arrival rule of any contact:
       // its closing rate dDot_t = -v . n_t + slope_t * rate (the term's exact gradient), and when closing the step is at most max(0.5 * -d_t / dDot_t, hs_t) with hs_t the
       // clock an untouched approaching contact gets there (rule 3). The union's depth sees only the deepest piece, so a second piece arriving inside a step is otherwise invisible.
@@ -3024,6 +3028,10 @@ namespace GroupStep
          warmA.Grow(n);
          warmAl.Grow(n);
       }
+      // Ball i's acceleration and spin acceleration over its last step (aLast / alphaLast, its next step's first guess): the caller carries the ball's own in after BeginUse
+      // and out after the steps, with its v and w ([Contact] ball_guess_kept, GapTurnDesign 7); left alone, a use starts from zero (the straight-line guess)
+      V3 &GuessA(const int i) { return aLast[i]; }
+      V3 &GuessAl(const int i) { return alphaLast[i]; }
       void AddField(const BallField *const f)
       {
          field.b.Grow((size_t)nf + 1);
@@ -6184,6 +6192,9 @@ namespace GroupStep
             const auto one = [&](const double delta, const V3 &n, const double curvDist, const int e) {
                const V3 vr = it.b >= 0 ? A.v - ball[it.b].v : A.v - vs;
                const double dDot = -vr.Dot(n);   // closing speed
+               const V3 vt = vr - n * vr.Dot(n);   // the relative velocity across the normal (the turning rule's, below)
+               // gapTurn (Settings): the gap's acceleration s'' = aRel . n + |vt|^2 / curvDist; turnAcc the second term (0 with no turning distance or the setting off)
+               const double turnAcc = set.gapTurn && curvDist > 0.0 ? vt.Dot(vt) / curvDist : 0.0;
                const double vc = std::max(dDot, set.vFloor);
                // termArrival: each term's closing rate by its own gradient, -v . n_t + slope_t * rate (the part's one coordinate, column 0)
                const bool terms = e < 0 && set.termArrival && hp.nt > 0 && nq > 0;   // (an entry has no terms)
@@ -6252,13 +6263,14 @@ namespace GroupStep
                      if (it.b >= 0)
                         aRel = aRel - (ball[it.b].held ? ball[it.b].heldA : fNet[it.b] * (1.0 / ball[it.b].m));
                      const double omNow = std::sqrt(L.K(delta) / L.mRed);
-                     steady = std::fabs(dDot) <= set.vSteady && std::fabs(aRel.Dot(n)) <= set.vSteady * omNow && (slipNow <= set.vSteady || (set.slideFree && slipNow * std::sqrt(ktE * L.mt) > L.ShearLimC() * L.F(dE)));
+                     const double aN = set.gapTurn ? aRel.Dot(n) + turnAcc : aRel.Dot(n);   // the gap's acceleration (gapTurn)
+                     steady = std::fabs(dDot) <= set.vSteady && std::fabs(aN) <= set.vSteady * omNow && (slipNow <= set.vSteady || (set.slideFree && slipNow * std::sqrt(ktE * L.mt) > L.ShearLimC() * L.F(dE)));
                      if (!steady)
                      {
                         if (std::fabs(dDot) > set.vSteady)
                            why = 1, whyVal = dDot, whyLim = set.vSteady;
-                        else if (std::fabs(aRel.Dot(n)) > set.vSteady * omNow)
-                           why = 2, whyVal = aRel.Dot(n), whyLim = set.vSteady * omNow;
+                        else if (std::fabs(aN) > set.vSteady * omNow)
+                           why = 2, whyVal = aN, whyLim = set.vSteady * omNow;
                         else
                            why = 3, whyVal = slipNow, whyLim = set.vSteady;
                      }
@@ -6278,7 +6290,8 @@ namespace GroupStep
                   V3 aRel = fNet[it.a] * (1.0 / A.m);
                   if (it.b >= 0)
                      aRel = aRel - (ball[it.b].held ? ball[it.b].heldA : fNet[it.b] * (1.0 / ball[it.b].m));
-                  const double x = dDot / omR, y = aRel.Dot(n) / (omR * omR), amp = std::sqrt(x * x + y * y);
+                  const double aN = set.gapTurn ? aRel.Dot(n) + turnAcc : aRel.Dot(n);   // the gap's acceleration (gapTurn)
+                  const double x = dDot / omR, y = aN / (omR * omR), amp = std::sqrt(x * x + y * y);
                   const double hm = amp > 0.0 ? std::sqrt(12.0 * set.epsRest / amp) / omR : set.hMax;
                   hs = std::max(hs, std::min(hm, set.hMax));
                   if (set.swingCap && 2.0 * amp <= set.epsRest)
@@ -6481,7 +6494,6 @@ namespace GroupStep
                }
                if (curvDist > 0.0 && delta > -1e-4)   // rolling round a post or a ball
                {
-                  const V3 vt = vr - n * vr.Dot(n);
                   const double sp = vt.Length();
                   if (sp > 1e-9)
                      lim(set.turnMaxRad * curvDist / sp, 4);
