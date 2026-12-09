@@ -187,6 +187,14 @@ e. Every test run writes its pass/fail report to disk the day it runs.
 - A merged probe depth used as a distance: ProbePatches' depth is the Hertz energy sum of every pressed peak (FoldSum), so a read at a larger radius
   added hole rims, floor and walls into 2-7 mm of overlap that was not there; the push-out lifted a ball 4.5 mm and froze four (runs/2026-12-07-reads-p5
   build 5). Catches it: the push-out lines against the build before at the same moment; a distance is read by the nearest-point probe only.
+- The mesh's triangles taken as the surface: an internal edge of a flat region (two coplanar triangles) was read as a line piece with its own depth,
+  and the friction stiffness level (B-lin, 52d32b261, 11-22) mixed it in: a ball rolling off it lost 7 % of its shear stiffness, spin 0.4 % off
+  (Gorgar M8, runs/2026-12-07-surface-lead). Energy books close and paths repeat, so nothing saw it. Catches it: static features (one region per
+  plane, StaticSurfaceDesign); a ball rolled across a triangle edge against the same ball on one face.
+- A distance test near a tangency admits a long run along the tangent: a point d along a circle's tangent is only d^2 / (2 r) off the circle, so the band path's
+  on-circle test (1e-12 m) took a face crossing 73 nm past a plate corner's top as on it, with a heading error of d / r (1.7e-5 rad) that the corner's 1e-9 rad
+  test rejected: no path, a halved step (runs/2026-12-08-tt4/banddiag.md). Two hand-picked tolerances that never met. Catches it: the offline sweep of the
+  engine's own header through the window (sweep_bf.cpp); each margin derived from the other's error (bandpath.h, band_corner_margin).
 Each trap names the test that now catches it ("none yet" until one exists); the older entries above get theirs as they are reviewed.
 
 

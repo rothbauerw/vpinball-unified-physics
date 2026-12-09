@@ -13,8 +13,9 @@ G4. Contact system runs once per 1 ms cycle, not per stock sub-interval.
 
 ## Now
 Core (1.55): EngineDesign 8 approved; pieces 1 (law) and 2 (surfaces) committed ceb4bd2a0; hit/step patches there off until decided.
-Core next: ring out of hold. Later: rest friction at 1 ms (F4). Reads (ReadsDesign): all built; open: timing (no gain seen in play). K0/K0b/K5a in wt-bench.
-Static surfaces (1.64, StaticSurfaceDesign, all sections agreed): paper 1-3 done (runs/2026-12-07-static-paper); next: the code plan in measured pieces. Reads timing waits for an idle machine.
+Core next: ring out of hold. Later: rest friction at 1 ms (F4). Reads (ReadsDesign): all built; open: timing (no gain seen in play).
+Turn table test 4 (1.43, GapTurnDesign): gap_turn + ball_guess_kept committed ea1b1a7a4 (contact 888 -> 459 us/cycle). Faults (user 12-08: none allowed): pair form 9452ba05a, magnet reach 8dc701891; open 1.68 (Newton at the friction kink). runs/2026-12-08-lead/log.md.
+Static surfaces (1.64, StaticSurfaceDesign 9, plan and open list there): wt-bench-2 = 9f7e2682c + s2b.patch (VPXBench_s2b). Steps 1-2 done but the stand-up still freezes balls (since the radius-exact read). Next: trace it. runs/2026-12-08-surface-lead/log.md end.
 Jet bumpers (section 4): ring overhaul (4.2) waits on the user. runs/2026-12-07-skirt-lead/log.md.
 Step halvings (1.42, 1.50): averaged push (push_average, bca6c9925) cleared stress v2 76690 and 249784 (tested on 2df841ee4, not on 6988fb3e1). Cost not run. Rest: 1.50 below. runs/2026-11-23-lead19/log.md.
 Drop targets: branch drop-axis (wt-drop-axis, not merged). PAUSED (user 11-22): hits 15-30x over 30 us. To be rewritten on the shared path to ModelStandards; drop-axis code not reused (user 11-22). DropTargetDesign 6 STATUS.
@@ -35,9 +36,11 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 31. After G1: check every converted part (flipper, gates, spinners, bumper, disc, rubbers, cord) against the ModelStandards definition of done (top of the file).
 30. part_guess_accel (default off): design evaluation for all moving parts, then a test plan if kept. After the shared-engine items, unless one of them needs it.
 42. Step halvings: recheck the 11-15 repro: slow ball rocking on a slope below the flippers, 1,269 halvings (runs/2026-11-15-finder-P6b3/drive_burst.txt).
-43. After the finder work (1.34): tables/turn table/turn table test 4 (user's worst-case table) runs slower on today's build than on the 11-09 build (user's play). Measure both on one machine and find the cause.
-41. Magnet pull in the energy reach is taken at the ball's place, not the largest over its travel: a true bound needs current, saturation, in-winding and per-type terms. Re-looks while a magnet is on (stress C1).
+43. tables/turn table/turn table test 4 (user's worst-case table): unplayable (user 12-08). Contact halved (ea1b1a7a4); the magnet's ball-ball model ~210 us/cycle is left; whole loop 707 us per 1 ms on the test machine.
+68. Turn table pile halving (9452ba05a exe, drive_tt4, engine t 6789): Newton crosses stick/slide on several contacts; halve-only line search stalls, exact slopes too (core F4). runs/2026-12-08-tt4/fric.md. Fault (user 12-08).
+41. Magnet pull in the energy reach: iron-core cells bounded (8dc701891). Left (MagnetReachDesign limit): air core, circuit model and the ball-ball pair form keep the pull at the ball's place; no logged case; a bound needs a derivation first.
 50. Mid-probe only (groupstep.h ~11130, ~10134): Newton block of moving parts (not jet, not 2+-peak meshes) and ball pairs; push direction of parts, pairs, wire terms; friction plane, flips at a corner tie (lead19/endslope; skirt-lead log).
+67. Per-contact check never saw the rolling depth slope with B-lin at the rolling limit, or B-lin with several friction groups: find a case that has each and check it.
 52. touch_predict (built 6988fb3e1, default 1: part stops and ball touches on one go-back): accept, then delete touch_predict 0 and the stop-search net.
 54. Playfield and turntable damp the bounce by their own alpha law (contacthost.cpp LoadPlayfieldSettings, TurntableSettings); every other hard surface uses the viscoelastic law: use the shared one (user 2026-11-21). Needs a playfield restitution (see 9.7).
 53. One 'on the stop' rule for the engine (design 1.52 Q7): 35 checks and 5+ nearness constants decide it today (runs/2026-11-21-onstop-read/onstop.md). Paper first.
@@ -62,7 +65,6 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 ## 3. Bands and slings
 2. One Switch event instead of SwitchClosed/Opened.
 3. SlingTrigger to the jet bumper Solenoid form (check).
-8. Band Part D: no step halvings at the plate edges (user 12-05: every band model so far had them). Part D's stress set crossed no plate edge: one engine shot across each sling plate edge, halvings counted.
 9. Bands closed (user 12-06): delete band_path 0 and the old band law (Touch::top, cordfixed.h:199-212 and what only it uses).
 10. Band post and plate-tube contacts: Jacobian errors up to 0.11 (Rubber1/Rubber3 post 0, Rubber1 plate tube; Gorgar d_ring, runs/2026-12-07-skirt-lead/fix2b). Objects inferred: put the shape's name in the dump first.
 
@@ -70,7 +72,7 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 2. Ring performance overhaul (user 12-07), likely the worst-performing part: worst Gorgar cycle = BottomJet ring kick on its contact clock; ring kick ~45 % of struck-cycle steps (runs/2026-11-23-struck-skirt). Read-in: runs/2026-12-07-skirt-lead/ring_cost_read.md.
 3. Ring geometry (user 12-02): measured OD 62.23, ID 46.99, rise 7.87 mm (45.9 deg; PartData 3); the code has mesh values 63.5 / 45 / 7.7 (39.8 deg, contactbumper.h:44-46). Set the measured values.
 4. Ring stops (user 11-23): pinned dead or bounce? Today elasticity 0.4 rest / 0.3 coil stop, code defaults, not measured (contactbumper.h:55). Kept on the bounce rule (touch-predict 3.2d rule 1) until investigated.
-5. Centre body: its curvature slopes (nh 3) are checked on paper only (paper 33): on Gorgar the table's cap mesh covers it. Test on a table without a cap object.
+5. Centre body and cap (user 12-07): both read as ordinary static meshes once static surfaces piece 5 (curves) lands; delete its own profile read and nh 3 slopes (paper 33, never engine-checked). One shared contact path.
 
 ## 5. Gates and spinners
 1. Cases not covered: gate_hold, gap_back, overlap, spinner switches on a table, two-way and plate gates.
@@ -89,6 +91,7 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 ## 8. Testing
 1. Accuracy bench: add speed error (arrival timing). 24 bounce step faults, all under 1 mm, parked by the user (judge_RA3).
 5. MCP server (later).
+14. Play faults the tests missed (user 12-08, older than today's commits): 'found inside playfield' warnings, a kicker (hole not cut) not working, turntable stalls, energy steps. Build a regression set that plays every part kind on the user's tables; later.
 11. Accuracy bench for moving parts: real hits on flipper bats, jet bumpers, gates, spinners, wire switches and sling plates, judged by impulse against the 1 us reference as the static bench is (today's 750 hits are static surfaces only).
 
 ## 9. Still stock (ask before converting)
