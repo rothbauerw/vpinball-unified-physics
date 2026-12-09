@@ -38,9 +38,41 @@ namespace PairForm
       return 0.5 * (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
    }
 
-   // The terms for N balls at pos (m, 3 per ball) and the axes (o, n: 3 per magnet, n unit), fitted to dF (N, 3 per ball): least squares, least norm over unit-scaled
+   // The curvature of q (its Hessian, PairFormDesign 3) at centres ca, cb (cb: kind 0 only; null: b < 0, the other ball held at o). Returns the spectral norm of one ball's
+   // block: kind 0: (I - u u) / l -> 1 / l (u the unit line between the centres, l their distance; 0 at l = 0, where the slope is 0 too); kind 1: I - n n -> 1; kind 2: 0.
+   // H (when wanted): the whole n x n Hessian, row-major, n = 6 for a kind 0 term with cb (blocks [P, -P; -P, P] / l, P = I - u u), else 3
+   inline double Curv(const Term &t, const double *ca, const double *cb, double *H = nullptr)
+   {
+      const int n = t.kind == 0 && cb != nullptr ? 6 : 3;
+      if (H) for (int a = 0; a < n * n; a++) H[a] = 0.0;
+      if (t.kind == 2)
+         return 0.0;
+      if (t.kind == 1)
+      {
+         if (H) for (int a = 0; a < 3; a++) for (int c = 0; c < 3; c++) H[a * 3 + c] = (a == c ? 1.0 : 0.0) - t.n[a] * t.n[c];
+         return 1.0;
+      }
+      const double *const pb = cb != nullptr ? cb : t.o;
+      const double d[3] = { ca[0] - pb[0], ca[1] - pb[1], ca[2] - pb[2] }, l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+      if (!(l > 0))
+         return 0.0;
+      if (H)
+         for (int a = 0; a < 3; a++)
+            for (int c = 0; c < 3; c++)
+            {
+               const double p = ((a == c ? 1.0 : 0.0) - d[a] * d[c] / (l * l)) / l;
+               H[a * n + c] = p;
+               if (n == 6) { H[(a + 3) * n + c + 3] = p; H[a * n + c + 3] = -p; H[(a + 3) * n + c] = -p; }
+            }
+      return 1.0 / l;
+   }
+
+   // The terms for N balls at pos (m, 3 per ball) and the axes (o, n: 3 per magnet, n unit), fitted to dF (N, 3 per ball): least squares, least norm over scaled
    // columns (a tiny ridge, 1e-12 of the trace, picks the least norm among fits that give the same force). Returns the fit's residual |G g - dF| (N, all balls).
-   inline double Fit(int N, const double *pos, int nMag, const double *o, const double *n, const double *dF, std::vector<Term> &terms)
+   // Column scale: reach null: 1 / |slope| (unit columns). reach (m per ball, [Magnets] pair_form_reach, PairFormDesign 3a): 1 / sqrt(sum over the term's balls of
+   // |slope_i|^2 + |H|^2 s_i^2), s_i = reach[i] the ball's travel bound over the cycle, |H| the term's curvature (Curv): the term's force change over the ball's own reach,
+   // so a term whose slope vanishes at a ball carries at most about g s there, not g r (g bounded by F / s, not F / r)
+   inline double Fit(int N, const double *pos, int nMag, const double *o, const double *n, const double *dF, std::vector<Term> &terms, const double *reach = nullptr)
    {
       terms.clear();
       for (int i = 0; i < N; i++)
@@ -62,6 +94,11 @@ namespace PairForm
          double s2 = 0;
          for (int c = 0; c < 3; c++) { G[(size_t)(3 * t.a + c) * K + k] = ga[c]; s2 += ga[c] * ga[c]; }
          if (t.b >= 0) for (int c = 0; c < 3; c++) { G[(size_t)(3 * t.b + c) * K + k] = gb[c]; s2 += gb[c] * gb[c]; }
+         if (reach != nullptr)   // (the term's curvature over each of its balls' reach)
+         {
+            const double hn = Curv(t, &pos[3 * t.a], t.b >= 0 ? &pos[3 * t.b] : nullptr);
+            s2 += hn * hn * (reach[t.a] * reach[t.a] + (t.b >= 0 ? reach[t.b] * reach[t.b] : 0.0));
+         }
          sc[k] = s2 > 0 ? 1.0 / std::sqrt(s2) : 0.0;
       }
       // (A^T A + lam I) y = A^T dF with A = G diag(sc); g = sc y

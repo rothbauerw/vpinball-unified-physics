@@ -663,6 +663,9 @@ namespace GroupStep
       // cord: its radius) accelerates at s'' = aRel . n + |vt|^2 / curvDist (kinematics of a distance: the second term is the turning of the line between the centres). The steady
       // test and stepModel 1's amplitude read that; a pile turning as one body then has s'' = 0. Step length only: no force, no state. false = aRel . n alone (the old rule).
       bool gapTurn = true;
+      // formReach ([Magnets] pair_form_reach, PairFormDesign.md 3b; set from Magnets::PairFormReach where the group takes the form): each pair-form term's curvature goes
+      // into the Jacobian as the exact slope of its Gonzalez push (Eval), so the solve's slopes are the code's own. false = the form's push alone, no Jacobian rows (before 2026-12-08)
+      bool formReach = true;
       // termArrival ([Contact] term_arrival): a contact made of terms (Hit::t, hinge_piece_sum) gives each term not yet pressing (d_t < 0) the arrival rule of any contact:
       // its closing rate dDot_t = -v . n_t + slope_t * rate (the term's exact gradient), and when closing the step is at most max(0.5 * -d_t / dDot_t, hs_t) with hs_t the
       // clock an untouched approaching contact gets there (rule 3). The union's depth sees only the deepest piece, so a second piece arriving inside a step is otherwise invisible.
@@ -8717,7 +8720,11 @@ namespace GroupStep
       // inverse mass or inertia (0: it takes no correction). byMass: W = M / M_0, the kinetic-energy metric (one unit for metres and radians, so each body's speed changes
       // by its own move; M_0 the first coordinate's, so the weights are mass ratios: runs/2026-11-10-gonzalez-metric/design.md). Else W = iM: a light part took a heavy
       // body's mismatch as a false force (the 15441 ms halvings on a wire switch)
-      static void Gonzalez(const double *gm, double df, double dfNoise, const double *dq, const double *iM, int n, bool byMass, double *out, bool *cfZero = nullptr)
+      // dOut (when wanted, n x n row-major): the exact slope of out in dq, given dgm (n x n: d gm_a / d dq_c) and g1 (n: d df / d dq). With x = dq and
+      // e = df - gm . x: d e / dx = g1 - gm - dgm^T x, d qq / dx = 2 W x, so d cf / dx = (g1 - gm - dgm^T x - 2 cf W x) / qq, and
+      // d out_a / d x_c = dgm_ac + W_a x_a (d cf / dx_c) + cf W_a [a == c]. With the correction left out (cf = 0 by the noise or qq): dOut = dgm (the branch the push took)
+      static void Gonzalez(const double *gm, double df, double dfNoise, const double *dq, const double *iM, int n, bool byMass, double *out, bool *cfZero = nullptr,
+         const double *dgm = nullptr, const double *g1 = nullptr, double *dOut = nullptr)
       {
          const auto W = [&](int a) { return !byMass ? iM[a] : iM[a] > 0.0 ? iM[0] / iM[a] : 0.0; };
          double gdq = 0.0, qq = 0.0;
@@ -8726,11 +8733,26 @@ namespace GroupStep
             gdq += gm[a] * dq[a];
             qq += dq[a] * W(a) * dq[a];
          }
-         const double cf = qq > 1e-300 && std::fabs(df - gdq) > dfNoise ? (df - gdq) / qq : 0.0;
+         const bool corr = qq > 1e-300 && std::fabs(df - gdq) > dfNoise;
+         const double cf = corr ? (df - gdq) / qq : 0.0;
          for (int a = 0; a < n; a++)
             out[a] = gm[a] + cf * W(a) * dq[a];
          if (cfZero != nullptr)   // (VPX_GROUP_CLAMP_TRACE: the correction left out)
             *cfZero = cf == 0.0;
+         if (dOut != nullptr)
+         {
+            double dcf[6] = { 0, 0, 0, 0, 0, 0 };   // (n <= 6: a ball pair)
+            for (int c = 0; corr && c < n; c++)
+            {
+               double s = g1[c] - gm[c] - 2.0 * cf * W(c) * dq[c];
+               for (int a = 0; a < n; a++)
+                  s -= dgm[a * n + c] * dq[a];
+               dcf[c] = s / qq;
+            }
+            for (int a = 0; a < n; a++)
+               for (int c = 0; c < n; c++)
+                  dOut[a * n + c] = dgm[a * n + c] + W(a) * dq[a] * dcf[c] + (a == c ? cf * W(a) : 0.0);
+         }
       }
       // The same elimination over the nonzero entries of each pivot row: a group's bodies touch few others
       // VPX_EVAL_COST (diagnostic; reads the group, writes only local copies and the cost book): the contact the law evaluates (active at this round's Eval) with the most
@@ -9864,8 +9886,10 @@ namespace GroupStep
                impFld[i] = F[i] - impFld[i];
                impForm[i] = F[i];
             }
-         // the pair form: each term's discrete gradient over the move (Gonzalez), so its work is the exact change of -g q. Its curvature (about g / l, 0.4 N/mm against
-         // the contacts' 3.5e3 N/mm) is left out of the Jacobian: it changes the rounds, not the answer
+         // the pair form: each term's discrete gradient over the move (Gonzalez), so its work is the exact change of -g q. Its Jacobian (set.formReach, PairFormDesign 3b):
+         // the force on the term's balls is g gd(x), x = the move dq (3, or 6 for a pair), gd = Gonzalez(gm, q1 - q0, ...) with gm = grad q at the midpoint c0 + x / 2 and
+         // q1 = q(c0 + x). So d gm / dx = H(cm) / 2 (H: PairForm::Curv, the term's Hessian) and d (q1 - q0) / dx = grad q(c1); Gonzalez gives d gd / dx from them (its
+         // comment). The residual row is inertia - F h, so the term adds -h g d gd / dx into its balls' rows and columns, the cross blocks of a pair included
          for (int t = 0; t < nform; t++)
          {
             const PairForm::Term &T = form[t];
@@ -9884,7 +9908,21 @@ namespace GroupStep
             const double dq[6] = { dc[T.a].x, dc[T.a].y, dc[T.a].z, two ? dc[T.b].x : 0.0, two ? dc[T.b].y : 0.0, two ? dc[T.b].z : 0.0 };
             const double iM[6] = { ball[T.a].InvM(), ball[T.a].InvM(), ball[T.a].InvM(), two ? ball[T.b].InvM() : 0.0, two ? ball[T.b].InvM() : 0.0, two ? ball[T.b].InvM() : 0.0 };
             double gd[6];
-            Gonzalez(gm, q1 - q0, 16.0 * 2.220446049250313e-16 * std::fabs(q1) + noiseD, dq, iM, two ? 6 : 3, set.gonzalezMass, gd);
+            const int nq = two ? 6 : 3;
+            if (J && set.formReach)
+            {
+               double g1[6] = { 0, 0, 0, 0, 0, 0 }, dgm[36], dgd[36];
+               PairForm::Q(T, c1a, two ? c1b : nullptr, g1, g1 + 3);
+               PairForm::Curv(T, cma, two ? cmb : nullptr, dgm);
+               for (int a = 0; a < nq * nq; a++)
+                  dgm[a] *= 0.5;   // (the midpoint moves half as far as the end)
+               Gonzalez(gm, q1 - q0, 16.0 * 2.220446049250313e-16 * std::fabs(q1) + noiseD, dq, iM, nq, set.gonzalezMass, gd, nullptr, dgm, g1, dgd);
+               for (int a = 0; a < nq; a++)
+                  for (int c = 0; c < nq; c++)
+                     J[6 * (a < 3 ? T.a : T.b) + a % 3][6 * (c < 3 ? T.a : T.b) + c % 3] -= h * T.g * dgd[a * nq + c];
+            }
+            else
+               Gonzalez(gm, q1 - q0, 16.0 * 2.220446049250313e-16 * std::fabs(q1) + noiseD, dq, iM, nq, set.gonzalezMass, gd);
             F[T.a] = F[T.a] + V3(gd[0], gd[1], gd[2]) * T.g;
             if (two)
                F[T.b] = F[T.b] + V3(gd[3], gd[4], gd[5]) * T.g;

@@ -3471,6 +3471,7 @@ struct ContactSystemImpl
             }
       }
       // the magnets' ball-pair form: its terms on this group's balls. A pair with one ball outside the group: that ball held where it is now (its own island steps it)
+      g.set.formReach = Magnets::PairFormReach();   // ([Magnets] pair_form_reach: the terms' curvature in the Jacobian)
       for (const Magnets::FormTerm &ft : Magnets::PairFormTerms())
       {
          int ia = -1, ib = -1;

@@ -107,6 +107,11 @@ namespace Magnets
       // the pair form (pairform.h): this step's terms and the last solve's (for the store's carry and J), the store U carried across a refit, the detector J, the update's time
       std::vector<FormTerm> g_form, g_formOld;
       struct FormLog { double store = 0, jSum = 0, jPos = 0, usSum = 0, resMax = 0; long solves = 0, cycles = 0; } g_formLog;
+      // [Magnets] pair_form_reach (default 1 while tested, 2026-12-08, PairFormDesign.md 3): 1 = the pair form's fit scales each term by its force change over each ball's
+      // reach in the cycle (|slope|^2 + |curvature|^2 s^2, s = |v| h + |a| h^2 / 2, v the ball's owned velocity, a the forces acting now as the contact system's travel bound takes them), so a term whose slope vanishes at a ball (a ball on a
+      // magnet's axis) cannot carry a force with an unbounded stiffness; and the group step puts each term's curvature (the exact slope of its Gonzalez push) in its Jacobian.
+      // 0 = unit columns and no curvature in the Jacobian (the fit and solve before 2026-12-08)
+      bool g_pairFormReach = true;
       std::unordered_map<const HitBall *, std::array<double, 3>> g_partStart;   // the balls' centres (m) when the step's solve ran   // Option A solver: warm state and the last result (gate (b)); its last result is cleared at table start
       std::map<std::string, size_t> g_byName;
       const void *g_owner = nullptr;
@@ -516,6 +521,8 @@ namespace Magnets
          std::ifstream in(file);
          std::string line, unknown;
          Magnet *cur = nullptr;
+         bool inMagnets = false;   // ([Magnets]: the settings of all magnets together)
+         g_pairFormReach = true;
          while (std::getline(in, line))
          {
             const size_t c = line.find_first_of("#;");
@@ -528,6 +535,7 @@ namespace Magnets
             {
                cur = nullptr;
                const std::string head = PhysicsIni::Trim(line.substr(1, line.size() - 2));
+               inMagnets = PhysicsIni::Lower(head) == "magnets";
                if (PhysicsIni::Lower(head).rfind("magnet:", 0) == 0)
                {
                   g_magnets.emplace_back();
@@ -537,10 +545,16 @@ namespace Magnets
                continue;
             }
             const size_t eq = line.find('=');
-            if (cur == nullptr || eq == std::string::npos)
+            if ((cur == nullptr && !inMagnets) || eq == std::string::npos)
                continue;
             const std::string key = PhysicsIni::Lower(PhysicsIni::Trim(line.substr(0, eq)));
             const double v = atof(PhysicsIni::Trim(line.substr(eq + 1)).c_str());
+            if (inMagnets)
+            {
+               if (key == "pair_form_reach") g_pairFormReach = v != 0;   // (the member's comment: g_pairFormReach)
+               else unknown += (unknown.empty() ? "" : ", ") + std::string("Magnets.") + key;
+               continue;
+            }
             if (key == "x") cur->x = v;
             else if (key == "y") cur->y = v;
             else if (key == "z") cur->z = v;
@@ -595,6 +609,7 @@ namespace Magnets
          }
          if (g_magnets.empty())
             PLOGI << "Magnets: " << file.string() << " has no [Magnet:<name>] section";
+         PLOGI << "Magnets settings: pair_form_reach " << (g_pairFormReach ? 1 : 0);
          for (size_t i = 0; i < g_magnets.size(); ++i)
          {
             Magnet &m = g_magnets[i];
@@ -970,8 +985,27 @@ namespace Magnets
                      oo.insert(oo.end(), { s.origin.x, s.origin.y, s.origin.z });
                      if (an > 0) nn.insert(nn.end(), { s.axis.x / an, s.axis.y / an, s.axis.z / an }); else nn.insert(nn.end(), { 0.0, 0.0, 1.0 });
                   }
+                  // pair_form_reach: each ball's travel bound over the cycle, s = |v| h + (|gravity + nudge| + |magnets' pull|) h^2 / 2 (m): its owned velocity and the
+                  // accelerations the contact system's travel bound takes (TravelBound's a = gravAcc + magReach, contactsystem.cpp Sources::ReachAccFrom), from the same source:
+                  // the ball's ExternalVelocityIncrement without and with the magnets. This runs before the contact cycle sets magReach, and the ball's m_magPair was zeroed
+                  // above, so the magnets' term here is their pull on the ball alone, without the ball pair force this solve gives (the fit's own result)
+                  std::vector<double> reach;
+                  if (g_pairFormReach)
+                  {
+                     reach.resize((size_t)Nb);
+                     const double h = PHYSICS_STEPTIME_S, VS = ContactSystem::kVelocityScale;
+                     for (int k = 0; k < Nb; k++)
+                     {
+                        const HitBall &hb = *bs[gidx[k]].hb;
+                        const double v = std::sqrt(hb.m_own.v[0] * hb.m_own.v[0] + hb.m_own.v[1] * hb.m_own.v[1] + hb.m_own.v[2] * hb.m_own.v[2]);
+                        const Vertex3Ds g = hb.ExternalVelocityIncrement(false), am = hb.ExternalVelocityIncrement(true);
+                        const double gravAcc = VS * std::sqrt((double)g.x * g.x + (double)g.y * g.y + (double)g.z * g.z) / h;
+                        const double dx = am.x - g.x, dy = am.y - g.y, dz = am.z - g.z, magAcc = VS * std::sqrt(dx * dx + dy * dy + dz * dz) / h;
+                        reach[(size_t)k] = v * h + 0.5 * (gravAcc + magAcc) * h * h;
+                     }
+                  }
                   std::vector<PairForm::Term> terms;
-                  const double res = PairForm::Fit(Nb, pp.data(), (int)src.size(), oo.data(), nn.data(), ff.data(), terms);
+                  const double res = PairForm::Fit(Nb, pp.data(), (int)src.size(), oo.data(), nn.data(), ff.data(), terms, g_pairFormReach ? reach.data() : nullptr);
                   g_formLog.resMax = std::max(g_formLog.resMax, res);
                   // the store carried across the refit: the old form's U at these places (a ball gone takes its terms' share with it)
                   std::unordered_map<const HitBall *, int> at;
@@ -1287,6 +1321,7 @@ namespace Magnets
    }
 
    const std::vector<FormTerm> &PairFormTerms() { return g_form; }
+   bool PairFormReach() { return g_pairFormReach; }
    bool HasPairForm(const HitBall *hb)
    {
       for (const FormTerm &ft : g_form)

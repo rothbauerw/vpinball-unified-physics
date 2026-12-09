@@ -44,6 +44,7 @@ namespace Magnets
    struct FormTerm { const HitBall *a = nullptr, *b = nullptr; PairForm::Term t; };
    const std::vector<FormTerm> &PairFormTerms();
    bool HasPairForm(const HitBall *hb);
+   bool PairFormReach();   // [Magnets] pair_form_reach (magnet.cpp g_pairFormReach): the group step's Jacobian takes the form's curvature
    // adds the velocity change over one physics step (VPU/VPT) of a ball at pos (U) with radius (U) and mass (VPX mass units) to dv. heldOnly: the magnets whose pull the group step holds for the cycle (not core_model = cells: CellPulls)
    // aircoreInStep ([Features] aircore_in_step, with heldOnly): the air-core coils are left out too, the group step reads them at the step's midpoint (AircoreForce)
    void AddVelocityIncrement(const float pos[3], float radius, float mass, float dv[3], bool heldOnly = false, bool aircoreInStep = false);
