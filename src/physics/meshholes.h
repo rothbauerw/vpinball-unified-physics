@@ -51,7 +51,7 @@ namespace MeshHoles
       // rim loop (brief_ring2 L1; StaticSurfaceDesign 8 R1): the rim of a cut whose shape is declared with straight sides (rectangle, triangle, slot) as ONE closed loop, counter-
       // clockwise around the hole (the hole on its left), metres: kind 0 a line (x0, y0) -> (x1, y1); 1 a circle arc: centre (cx, cy), radius r, from angle a0 by the signed sweep
       // da (+ counter-clockwise; a rounded corner, a slot's round end), rPoly its polygon's vertex radius; 2 a slot ramp's parabola piece u = L - w^2 / (2 U1) in the frame at the
-      // end's centre (cx, cy), (lx, ly) along out of the end, (px, py) across, from w0 to w1 (chained into circle arcs at the read's build, coresurfaces.h ChainOfCurve's fit);
+      // end's centre (cx, cy), (lx, ly) along out of the end, (px, py) across, from w0 to w1 (chained into circle arcs at the read's build, coresurfaces.h ArcFit);
       // floored: its lower side the ramp's V floor (to the axis point at depth dF (L - u) / (L - ua)), else the wall below it (or open). Empty: no loop (a circle, a chamfer: their
       // circles; a joined hole: its polygon)
       struct LoopSeg

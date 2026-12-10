@@ -246,7 +246,6 @@ namespace GroupStep
       int ktG = -1;   // brief_ring2 S3: a ring node's patch: its grip slopes in the hit's own store (HitPeaks::own[ktG]: d ktW / dc, d ktS / dc, brief_ringpatch: d dk / dc); -1 every other (in the padding)
       V3 ga, gb;
       const RubberContact::CurveShape *gc = nullptr;   // surface bundle B: gk 6, a curved feature (PieceGeo::cur)
-      const RubberContact::SmoothShape *gs = nullptr;  // surface bundle C: gk 7, a smooth surface (PieceGeo::smooth)
       double ktW = 0.0;   // ring contact (StaticSurfaceDesign 8 R5, option B): > 0 a ring node's patch: its shear stiffness is Gs ktW (the line law's kt W, contactlaw.h LineKt), read by
                           // the friction groups in place of the law's Kt(d) (FG::ktW0, ktW1); 0 unset: every other patch, the shared code unchanged
       double ktS = 0.0;   // ring contact (lead F-a): its span's total ktW: the node's damper is the span's ShearC(Gs ktS) shared by stiffness, ktW / ktS (E_ring_fric.py); 0 unset
@@ -9791,7 +9790,7 @@ namespace GroupStep
             const HitPatch &R = pat(ref);
             const V3 cR = ref >= n0 ? c1 : c0;
             const auto dist = [&R](const V3 &c) {
-               return R.gk == 1 ? (c - RubberContact::SegNearest(R.ga, R.gb, c)).Length() : R.gk == 5 ? (c - RubberContact::GrooveNearest(R.ga, R.gb, c)).Length() : R.gk == 6 && R.gc != nullptr ? (c - RubberContact::CurveNearest(*R.gc, c)).Length() : R.gk == 7 && R.gs != nullptr ? (c - RubberContact::SmoothNearest(*R.gs, c)).Length() : (c - R.ga).Length();
+               return R.gk == 1 ? (c - RubberContact::SegNearest(R.ga, R.gb, c)).Length() : R.gk == 5 ? (c - RubberContact::GrooveNearest(R.ga, R.gb, c)).Length() : R.gk == 6 && R.gc != nullptr ? (c - RubberContact::CurveNearest(*R.gc, c)).Length() : (c - R.ga).Length();
             };   // (piece 5a: kind 5 a groove's cylinder)
             const auto plane = [&](const V3 &c) {   // plan 2.5 C1: the reference's deepest piece's signed depth at c (its depth falls as c moves along n)
                return R.gk == 0 ? R.d - R.n.Dot(c - cR) : R.d + dist(cR) - dist(c);
@@ -10050,8 +10049,6 @@ namespace GroupStep
                return RubberContact::GrooveNearest(g.a, g.b, c);
             if (g.kind == 6 && g.cur != nullptr)   // surface bundle B: a curved feature, its nearest point (closed form)
                return RubberContact::CurveNearest(*g.cur, c);
-            if (g.kind == 7 && g.smooth != nullptr)   // surface bundle C: an author curve's smooth surface, its nearest point (Newton)
-               return RubberContact::SmoothNearest(*g.smooth, c);
             return g.a;
          };
          const auto geoDepth = [&nearOf](const RubberContact::PieceData &p, const V3 &cR, const V3 &c, V3 &grad) {
@@ -11987,7 +11984,7 @@ namespace GroupStep
                   for (int q = 0; q < h1.npc && nk < 16; q++)
                   {
                      const int gk = h1.pd[q].g.kind;
-                     kinds[nk++] = gk == 6 && h1.pd[q].g.cur != nullptr ? "ow"[h1.pd[q].g.cur->kind] : gk == 7 ? 'm' : gk >= 0 && gk <= 5 ? "PECFRG"[gk] : '?';   // (surface bundle B: o circle edge, w hole wall; C: m a smooth surface)
+                     kinds[nk++] = gk == 6 && h1.pd[q].g.cur != nullptr ? "ow"[h1.pd[q].g.cur->kind] : gk >= 0 && gk <= 5 ? "PECFRG"[gk] : '?';   // (surface bundle B: o circle edge, w hole wall)
                   }
                   std::sort(kinds, kinds + nk);
                   if (nk == 0)

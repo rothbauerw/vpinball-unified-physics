@@ -47,8 +47,6 @@ namespace CoreSurf
    inline bool g_feat = false;
    // surface bundle (runs/2026-12-08-surface-bundle/brief.md): [Contact] static_curves as the table loaded, taken only with g_feat: the cuts' curved features are built and read
    inline bool g_curves = false;
-   // surface split (runs/2026-12-08-surface-split/brief.md 1): [Contact] author_curves as the table loaded, taken only with g_curves: the author curves (bundle C, G, H; MarkSmoothFaces) are built
-   inline bool g_author = false;
    // a feature's piece id in the engine (patch pieces, grip memory, link windows, step-start seg): kFeatPiece + its feature id. Never a face or tube segment (below it), a shared edge or
    // joint (negative) or PatchPieceList::kNoPiece, so no id of another read of the same item takes it
    constexpr int kFeatPiece = 1 << 28;
@@ -368,39 +366,7 @@ namespace CoreSurf
       std::vector<RubberContact::CurveShape> curves;
       std::vector<int> curveRim;
       std::vector<char> dead;
-      // surface bundle C: the author curves' smooth surfaces (ids after the curved features), each one's box, its welded vertices (welded id -> its local id), its log (faces, the fits
-      // tried); per edge feature and corner, the smooth surface it bounds (-1 none: it presses only where that surface's nearest point is not its own, SmoothHolds)
-      struct SmoothLog
-      {
-         int faces = 0, flats = 0, folds = 0, sign = 0;
-         double fitR[3] = { -1.0, -1.0, -1.0 }, fitRes[3] = { -1.0, -1.0, -1.0 }, band = 0.0, coneDeg = 0.0;   // sphere, cylinder, cone: radius (m; a cone's at the group's centroid) and largest vertex residual (m)
-         double torusRm = -1.0, torusR = -1.0, torusRes = -1.0;   // part G1: the torus fit's major and tube radius and largest vertex residual (m)
-         int used = 0;          // part G1: the exact shape read (RubberContact::ExactShape kind; 0 none)
-         int fitHolds = 0;      // part G1: the first fit within the band (kind), 0 none
-         int chainArcs = 0, chainStraight = 0, chainFail = 0;   // part G2: its border chains' arcs, chords whose curve is straight (the chord kept), chains not built
-         double chainG1 = 0.0;  // part G2: the largest tangent turn at an arc join (rad; within a chord and between chords at a border vertex: 3-point arcs meet G0, G1 to this)
-         int chainJoins = 0, chainJoinsOver = 0;   // part G2: arc joins, of them turning more than 0.1 deg (lead 12-08)
-         int borderCubic = 0, borderParallel = 0;   // part H1: border edges given the shared cubic; their ends where the two tangent planes are parallel (no crease: should not be a border)
-      };
-      std::vector<RubberContact::SmoothShape> smooth;
-      std::vector<V3> smoothLo, smoothHi;
-      std::vector<std::unordered_map<int, int>> smoothVtx;
-      std::vector<SmoothLog> smoothLog;
-      std::vector<int> edgeSmooth, cornerSmooth;
-      // part G2 (brief_ring.md G2): the border chains: an exact author shape (SmoothShape::ex) meeting a flat region: per chord of the group's border with it (a mesh edge a-b, the
-      // region's face across it) the intersection curve of the shape and that face's plane as circle arcs within 2 um (ft.curves, kind 0 in the plane's frame, curveRim -1), each
-      // arc's chord; per smooth surface its chain arcs (curve indices). BuildFeatLinks: the chord's edge feature and corners on it dead, the region's outline decided by the arcs
-      struct ChainArc
-      {
-         int curve = -1, group = -1, face = -1;
-         V3 a, b;
-      };
-      std::vector<ChainArc> chains;
-      std::vector<std::vector<int>> smoothChain;
-      std::vector<std::array<V3, 2>> cutBoxes;   // surface bundle C (lead 12-08): each cut's box (its rim's plan box, from the walls' bottom to its top): a cut's faces are engine shapes, not author curves
-      int cutFlats = 0;                            // the flats left out of the curve test as a cut's (a face's centre inside a cut's box below its top)
-      int SmoothBase() const { return CurveBase() + (int)curves.size(); }
-      int Count() const { return (int)(regions.size() + edges.size() + corners.size() + grooves.size() + curves.size() + smooth.size()); }
+      int Count() const { return (int)(regions.size() + edges.size() + corners.size() + grooves.size() + curves.size()); }
       int GrooveBase() const { return (int)(regions.size() + edges.size() + corners.size()); }   // piece 5a: the first groove's id
       int CurveBase() const { return GrooveBase() + (int)grooves.size(); }   // surface bundle B: the first curved feature's id
       bool Dead(const int id) const { return !dead.empty() && dead[id] != 0; }
@@ -925,12 +891,6 @@ namespace CoreSurf
          hi = V3(std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z));
          return;
       }
-      if (id >= ft.SmoothBase())   // surface bundle C: a smooth surface's box (its nets' boxes)
-      {
-         lo = ft.smoothLo[id - ft.SmoothBase()];
-         hi = ft.smoothHi[id - ft.SmoothBase()];
-         return;
-      }
       if (id >= ft.CurveBase())   // surface bundle B: a curved feature's box (MarkCurveFaces)
       {
          lo = ft.curves[id - ft.CurveBase()].lo;
@@ -1442,22 +1402,7 @@ namespace CoreSurf
       }
       return true;
    }
-   // surface bundle C (design Q1, lead D9; runs/2026-12-08-surface-bundle/brief.md C): the author curves. The curve test over the flats (BuildMesh): a group grows from a flat across
-   // folds (the crease between two flats, the angle of their normals) each above 0.01 deg and at most 22.5 deg, all of one sign (convex or concave on the side the group's normals
-   // point to: the normals turned to agree across each fold, sign of (n_b - n_a) . (c_b - c_a), c the flats' centroids), each fold's curvature (its angle / the centroids' distance)
-   // within 1.5x of the fold it was reached through; 3 or more folds make a curve. Its faces leave the regions (Object::grooveOf, as a groove's floor) and are read as one smooth
-   // surface (RubberContact::SmoothShape): the PN cubic per face from the vertices' shared normals (angle-weighted, turned to the group's side); a face edge across which the group
-   // ends straight (a region's edge, an open edge or another group's) so the neighbours' polygons meet it exactly. The fits (sphere, cylinder, cone) are tried and logged with their
-   // largest vertex residual against the object's float band; NOT read as exact shapes in this build (coder's report: an exact shape's rim does not meet the neighbouring region's
-   // polygon outline: the depth would step by up to the rim's sagitta; it needs rim features as the cuts' (part B) and the ring-contact decision for concave ones). A flat with a
-   // face already replaced (a groove's floor, a hole's wall) takes no part
-   // part G2 (brief_ring.md G2; StaticSurfaceDesign 8 R7): a border curve from a to b (its points onCurve(t)) between a surface and a flat region's face F, as circle arcs, each
-   // through its piece's ends and middle point,
-   // split in halves until the curve's quarter points lie within 2 um of the arc (depth 6 at most: else false). A curve straight within 0.1 um: the chord is exact (kept, no arc).
-   // Each arc: CurveShape kind 0 in F's plane (u its normal, turned so the arc runs counter-clockwise), the region's side (regionOut), its band from the chord (bLo a cos(da/2)) to
-   // the arc, its two sides at its middle for the normal-cone rule and the fade: the region (in plane, F's normal) and the shape (its tangent normal to the curve, its normal)
-   // part H2 uses the same form on a PN surface's border cubic (curveAt its point at t in [0, 1] from a to b, normalAt the surface's normal near a point of it): one copy
-   // the arc fit (one copy: ChainOfCurve below and brief_ring2 L1's slot ramp, ChainLoopArcs): the curve onCurve over [t0, t1] from A to B as circle arcs, each through its
+   // the arc fit (brief_ring2 L1's slot ramp, ChainLoopArcs): the curve onCurve over [t0, t1] from A to B as circle arcs, each through its
    // piece's ends and middle point, split in halves until the curve's quarter points lie within 2 um of the arc (depth 6 at most: else false); emit(t0, t1, A, M, Q1, Q3, B, C, r)
    // per arc in order (false: stop)
    template <class Emit> inline bool ArcFit(const std::function<bool(double, V3 &)> &onCurve, const double t0, const double t1, const V3 &A, const V3 &B, const int depth, Emit &emit)
@@ -1484,735 +1429,6 @@ namespace CoreSurf
          return ArcFit(onCurve, t0, 0.5 * (t0 + t1), A, M, depth + 1, emit) && ArcFit(onCurve, 0.5 * (t0 + t1), t1, M, B, depth + 1, emit);
       }
       return emit(t0, t1, A, M, Q1, Q3, B, C, r);
-   }
-   template <class Log> inline bool ChainOfCurve(Features &ft, const std::function<bool(double, V3 &)> &onCurve, const std::function<V3(const V3 &, double)> &normalAt, const V3 &pa,
-                                                 const V3 &pb, const SurfaceTri &F, const int face, const int group, std::vector<int> &chainOf, Log &lg, std::vector<std::pair<V3, V3>> &ends)
-   {
-      constexpr double kStraight = 1e-7, kBox = 1e-4;
-      const V3 nF = F.n / F.n.Length(), ab = pb - pa;
-      V3 mid;
-      if (!onCurve(0.5, mid))
-         return false;
-      if ((mid - (pa + ab * 0.5)).Length() < kStraight)   // (a straight curve: the chord is exact)
-      {
-         const V3 t = ab / ab.Length();
-         ends.emplace_back(pa, t);
-         ends.emplace_back(pb, t);
-         lg.chainStraight++;
-         return true;
-      }
-      const V3 G = (F.a + F.b + F.c) / 3.0;
-      double lastTan = 0.0;
-      V3 lastT;
-      bool haveT = false;
-      const auto piece = [&](const double t0, const double t1, const V3 &A, const V3 &M, const V3 &Q1, const V3 &Q3, const V3 &B, const V3 &C, const double r) -> bool {
-         RubberContact::CurveShape cs;
-         cs.kind = 0;
-         cs.c = C;
-         cs.a = r;
-         cs.u = nF;
-         cs.e1 = (A - C) / r;
-         cs.e2 = cs.u.Cross(cs.e1);
-         const auto angOf = [&cs](const V3 &x) { const double t = std::atan2((x - cs.c).Dot(cs.e2), (x - cs.c).Dot(cs.e1)); return t < 0.0 ? t + 2.0 * M_PI : t; };
-         if (angOf(M) > angOf(B))   // (counter-clockwise from A through M to B about u)
-         {
-            cs.u = cs.u * -1.0;
-            cs.e2 = cs.u.Cross(cs.e1);
-         }
-         cs.a0 = 0.0;
-         cs.da = angOf(B);
-         cs.rPoly = r;
-         cs.bLo = r * std::cos(0.5 * cs.da);
-         cs.bHi = r;
-         const V3 er = (M - C) / r, tc = cs.u.Cross(er);
-         const double sg = (G - M).Dot(er) >= 0.0 ? 1.0 : -1.0;   // (the region's side of the curve, in plane)
-         cs.regionOut = sg > 0.0 ? 1 : -1;
-         V3 ns = normalAt(M, 0.5 * (t0 + t1));
-         ns = ns / ns.Length();
-         if (ns.Dot(nF) < 0.0)
-            ns = ns * -1.0;   // (the open side: the region's normal's)
-         V3 dg = ns.Cross(tc);
-         dg = dg / dg.Length();
-         if (dg.Dot(er * sg) > 0.0)
-            dg = dg * -1.0;   // (into the shape: away from the region)
-         cs.nSide = 2;
-         cs.sr[0] = sg;
-         cs.sz[0] = 0.0;
-         cs.nr[0] = nF.Dot(er);
-         cs.nz[0] = nF.Dot(cs.u);
-         cs.sr[1] = dg.Dot(er);
-         cs.sz[1] = dg.Dot(cs.u);
-         cs.nr[1] = ns.Dot(er);
-         cs.nz[1] = ns.Dot(cs.u);
-         cs.lo = cs.hi = A;
-         for (const V3 *x : std::initializer_list<const V3 *> { &A, &Q1, &M, &Q3, &B })
-         {
-            cs.lo = V3(std::min(cs.lo.x, x->x), std::min(cs.lo.y, x->y), std::min(cs.lo.z, x->z));
-            cs.hi = V3(std::max(cs.hi.x, x->x), std::max(cs.hi.y, x->y), std::max(cs.hi.z, x->z));
-         }
-         cs.lo = cs.lo - V3(kBox, kBox, kBox);
-         cs.hi = cs.hi + V3(kBox, kBox, kBox);
-         const V3 tA = cs.e2;   // (its tangent at A: the turn against the last arc's end tangent, G1 to it)
-         if (haveT)
-         {
-            const double turn = std::acos(std::min(1.0, std::max(-1.0, tA.Dot(lastT))));
-            lastTan = std::max(lastTan, turn);
-            lg.chainJoins++;
-            lg.chainJoinsOver += turn > 0.1 * M_PI / 180.0 ? 1 : 0;
-         }
-         else
-            ends.emplace_back(A, tA);   // (the chord's first end and its tangent: the joins across chords, MarkSmoothFaces)
-         lastT = cs.e1 * -std::sin(cs.da) + cs.e2 * std::cos(cs.da);
-         haveT = true;
-         ft.curves.push_back(cs);
-         ft.curveRim.push_back(-1);
-         Features::ChainArc ca;
-         ca.curve = (int)ft.curves.size() - 1;
-         ca.group = group;
-         ca.face = face;
-         ca.a = pa;
-         ca.b = pb;
-         ft.chains.push_back(ca);
-         chainOf.push_back(ca.curve);
-         lg.chainArcs++;
-         return true;
-      };
-      if (!ArcFit(onCurve, 0.0, 1.0, pa, pb, 0, piece))
-         return false;
-      ends.emplace_back(pb, lastT);   // (its last end)
-      lg.chainG1 = std::max(lg.chainG1, lastTan);
-      return true;
-   }
-   // part G2: an exact shape's border chord a-b with a flat region's face F: the curve is the shape cut with F's plane (each point: the chord's point at t moved in the plane normal
-   // to the chord onto the shape, Newton on ExactDist), the shape's normal its distance's gradient
-   template <class Log> inline bool ChainOfChord(Features &ft, const RubberContact::ExactShape &ex, const V3 &pa, const V3 &pb, const SurfaceTri &F, const int face, const int group,
-                                                std::vector<int> &chainOf, Log &lg, std::vector<std::pair<V3, V3>> &ends)
-   {
-      const V3 nF = F.n / F.n.Length(), ab = pb - pa;
-      V3 m = nF.Cross(ab);
-      const double ml = m.Length();
-      if (!(ml > 0.0))
-         return false;
-      m = m / ml;
-      const std::function<bool(double, V3 &)> onCurve = [&](const double t, V3 &x) -> bool {
-         const V3 x0 = pa + ab * t;
-         double sv = 0.0;
-         for (int it = 0; it < 40; it++)
-         {
-            const double f = RubberContact::ExactDist(ex, x0 + m * sv), h = 1e-7, df = (RubberContact::ExactDist(ex, x0 + m * (sv + h)) - f) / h;
-            if (std::abs(f) < 1e-11)
-               break;
-            if (!(std::abs(df) > 1e-6))
-               return false;
-            sv -= f / df;
-         }
-         x = x0 + m * sv;
-         return std::abs(RubberContact::ExactDist(ex, x)) < 1e-9;
-      };
-      const std::function<V3(const V3 &, double)> normalAt = [&ex](const V3 &M, double) {
-         return V3(RubberContact::ExactDist(ex, M + V3(1e-7, 0.0, 0.0)) - RubberContact::ExactDist(ex, M - V3(1e-7, 0.0, 0.0)),
-                   RubberContact::ExactDist(ex, M + V3(0.0, 1e-7, 0.0)) - RubberContact::ExactDist(ex, M - V3(0.0, 1e-7, 0.0)),
-                   RubberContact::ExactDist(ex, M + V3(0.0, 0.0, 1e-7)) - RubberContact::ExactDist(ex, M - V3(0.0, 0.0, 1e-7)));
-      };
-      return ChainOfCurve(ft, onCurve, normalAt, pa, pb, F, face, group, chainOf, lg, ends);
-   }
-   inline void MarkSmoothFaces(Object &o)
-   {
-      using RubberContact::SmoothShape;
-      Features &ft = o.feat;
-      ft.smooth.clear();
-      ft.smoothLo.clear();
-      ft.smoothHi.clear();
-      ft.smoothVtx.clear();
-      ft.smoothLog.clear();
-      ft.smoothChain.clear();
-      ft.chains.clear();
-      ft.cutFlats = 0;
-      const int NF = (int)o.flats.size(), F = (int)o.faces.size();
-      if (NF == 0)
-         return;
-      if (o.grooveOf.size() != o.faces.size())
-         o.grooveOf.assign(F, -1);
-      constexpr double kMaxFoldDeg = 22.5, kMinFoldDeg = 0.01, kRatio = 1.5;
-      std::vector<V3> cen(NF), nrm(NF);
-      std::vector<char> usable(NF, 1);
-      for (int i = 0; i < NF; i++)
-      {
-         double A = 0.0;
-         V3 s;
-         for (const int f : o.flats[i].faces)
-         {
-            const SurfaceTri &t = o.faces[f];
-            const double a = (t.b - t.a).Cross(t.c - t.a).Length() * 0.5;
-            s = s + (t.a + t.b + t.c) * (a / 3.0);
-            A += a;
-            if (!o.grooveOf.empty() && o.grooveOf[f] >= 0)
-               usable[i] = 0;
-            const V3 fc = (t.a + t.b + t.c) / 3.0;   // (lead 12-08: a cut's face, its centre inside a cut's box below its top, is an engine shape: not an author curve)
-            for (const auto &bx : ft.cutBoxes)
-               if (usable[i] && fc.x >= bx[0].x && fc.x <= bx[1].x && fc.y >= bx[0].y && fc.y <= bx[1].y && fc.z >= bx[0].z && fc.z < bx[1].z - 1e-6)
-               {
-                  usable[i] = 0;
-                  ft.cutFlats++;
-               }
-         }
-         cen[i] = A > 0.0 ? s / A : o.faces[o.flats[i].faces[0]].a;
-         nrm[i] = o.flats[i].n;
-      }
-      std::vector<int> grp(NF, -1);
-      std::vector<double> sideOf(NF, 1.0), inK(NF, 0.0);
-      std::vector<std::vector<int>> groups;   // (first every group, then their surfaces: an edge to a later group is known as one)
-      std::vector<std::array<int, 2>> gSign;
-      int ng = 0;
-      for (int s0 = 0; s0 < NF; s0++)
-      {
-         if (grp[s0] >= 0 || !usable[s0])
-            continue;
-         std::vector<int> members { s0 }, queue { s0 };
-         grp[s0] = ng;
-         sideOf[s0] = 1.0;
-         inK[s0] = 0.0;
-         int sign = 0, folds = 0;
-         for (size_t qi = 0; qi < queue.size(); qi++)
-         {
-            const int x = queue[qi];
-            const V3 nx = nrm[x] * sideOf[x];
-            for (const auto &[y, deg] : o.flats[x].nbr)
-            {
-               if (grp[y] >= 0 || !usable[y] || !(deg > kMinFoldDeg && deg <= kMaxFoldDeg))
-                  continue;
-               const double sy = nx.Dot(nrm[y]) < 0.0 ? -1.0 : 1.0;
-               const V3 ny = nrm[y] * sy, dc = cen[y] - cen[x];
-               const double dl = dc.Length(), sg = (ny - nx).Dot(dc);
-               if (!(dl > 0.0) || sg == 0.0)
-                  continue;
-               const int sgn = sg > 0.0 ? 1 : -1;
-               if (sign != 0 && sgn != sign)
-                  continue;
-               const double k = deg * M_PI / 180.0 / dl;
-               if (inK[x] > 0.0 && (k > kRatio * inK[x] || k * kRatio < inK[x]))
-                  continue;
-               sign = sgn;
-               grp[y] = ng;
-               sideOf[y] = sy;
-               inK[y] = k;
-               folds++;
-               members.push_back(y);
-               queue.push_back(y);
-            }
-         }
-         if (folds < 3)
-         {
-            for (const int m : members)
-               grp[m] = -1;
-            continue;
-         }
-         groups.push_back(members);
-         gSign.push_back({ sign, folds });
-         ng++;
-      }
-      // the group: its faces (each with its flat's side), its welded vertices' normals (each face's normal turned to its flat's side, weighted by its angle at the vertex).
-      // Part H1: every group's normals first (a border with another group takes that group's normal at the shared vertex)
-      const auto facesOf = [&](const int gid, std::vector<int> &faces, std::vector<double> &fside) {
-         faces.clear();
-         fside.clear();
-         for (const int m : groups[gid])
-            for (const int f : o.flats[m].faces)
-            {
-               faces.push_back(f);
-               const V3 fn = nrm[m] * sideOf[m];
-               fside.push_back(o.faces[f].n.Dot(fn) < 0.0 ? -1.0 : 1.0);
-            }
-      };
-      std::vector<std::unordered_map<int, V3>> gN(ng);   // per group: welded vertex id -> its unit normal
-      for (int gid = 0; gid < ng; gid++)
-      {
-         std::vector<int> faces;
-         std::vector<double> fside;
-         facesOf(gid, faces, fside);
-         std::unordered_map<int, V3> &vnOf = gN[gid];
-         for (size_t i = 0; i < faces.size(); i++)
-         {
-            const int f = faces[i];
-            const V3 fn = o.faces[f].n * fside[i];
-            for (int k = 0; k < 3; k++)
-            {
-               const V3 &p = o.vtx[o.tri[f][k]], e1 = o.vtx[o.tri[f][(k + 1) % 3]] - p, e2 = o.vtx[o.tri[f][(k + 2) % 3]] - p;
-               const double l1 = e1.Length(), l2 = e2.Length();
-               const double ang = l1 > 0.0 && l2 > 0.0 ? std::acos(std::clamp(e1.Dot(e2) / (l1 * l2), -1.0, 1.0)) : 0.0;
-               V3 &vn = vnOf[o.tri[f][k]];
-               vn = vn + fn * ang;
-            }
-         }
-         for (auto &[v, vn] : vnOf)
-         {
-            const double l = vn.Length();
-            vn = l > 0.0 ? vn / l : V3(0.0, 0.0, 1.0);
-         }
-      }
-      for (int gid = 0; gid < ng; gid++)
-      {
-         const std::vector<int> &members = groups[gid];
-         const int sign = gSign[gid][0], folds = gSign[gid][1];
-         Features::SmoothLog lg;
-         lg.flats = (int)members.size();
-         lg.folds = folds;
-         lg.sign = sign;
-         std::vector<int> faces;
-         std::vector<double> fside;
-         facesOf(gid, faces, fside);
-         std::unordered_map<int, int> loc;
-         SmoothShape sh;
-         for (const int f : faces)
-            for (int k = 0; k < 3; k++)
-               if (loc.find(o.tri[f][k]) == loc.end())
-               {
-                  loc[o.tri[f][k]] = (int)sh.P.size();
-                  sh.P.push_back(o.vtx[o.tri[f][k]]);
-                  sh.N.push_back(gN[gid][o.tri[f][k]]);
-               }
-         // each face edge: inside the group (a group face across: the lower face owns it), on a region (a region's face across: straight, the region's edge reads it), else open or
-         // another group's (straight; read here when open or this group is the lower, else by the other)
-         std::unordered_map<uint64_t, std::vector<int>> byEdge;
-         for (int f = 0; f < F; f++)
-            if (o.ok[f])
-               for (int e = 0; e < 3; e++)
-                  byEdge[EKey(o.tri[f][e], o.tri[f][(e + 1) % 3])].push_back(f);
-         sh.vInside.assign(sh.P.size(), 1);
-         std::vector<std::array<int, 3>> borderE;   // part G2: the group's border edges with a region: local vertex a, b, the region's face across
-         std::vector<std::array<V3, 2>> borderCp;   // part H2: each one's border cubic's control points near a and near b (H1)
-         std::vector<int> chainOf;                  // part G2: its chain arcs (ft.curves indices)
-         for (const int f : faces)
-         {
-            std::array<int, 3> tc;
-            std::array<int8_t, 3> fl;
-            for (int k = 0; k < 3; k++)
-               tc[k] = loc[o.tri[f][k]];
-            V3 p[3], n[3];
-            bool straight[3], cubic[3] = { false, false, false };   // (part H1: a shared border cubic, cpB its control points near the edge's first and second corner)
-            V3 cpB[3][2];
-            for (int k = 0; k < 3; k++)
-            {
-               p[k] = sh.P[tc[k]];
-               n[k] = sh.N[tc[k]];
-            }
-            // net edge order: 0 corners 0-1, 1 corners 1-2, 2 corners 2-0 (SmoothShape::edge)
-            for (int e = 0; e < 3; e++)
-            {
-               const std::vector<int> &across = byEdge[EKey(o.tri[f][e], o.tri[f][(e + 1) % 3])];
-               int inside = -1;
-               bool region = false, otherGroup = false, lowerOther = false;
-               int regionFace = -1, otherGid = -1;
-               for (const int g : across)
-               {
-                  if (g == f)
-                     continue;
-                  const int gg = o.flatOf[g] >= 0 ? grp[o.flatOf[g]] : -1;
-                  if (gg == gid)
-                     inside = inside < 0 ? g : std::min(inside, g);
-                  else if (gg >= 0)
-                  {
-                     otherGroup = true;
-                     lowerOther = lowerOther || gg < gid;
-                     otherGid = otherGid < 0 ? gg : otherGid;
-                  }
-                  else if (o.grooveOf[g] < 0 && o.flatOf[g] >= 0)
-                  {
-                     region = true;
-                     regionFace = g;
-                  }
-               }
-               if (inside >= 0 && !region && !otherGroup)
-                  fl[e] = f < inside ? 0 : 3;
-               else if (region)
-                  fl[e] = 1;
-               else
-                  fl[e] = otherGroup && lowerOther ? 4 : 2;   // (another group's chord: the lower group reads it; open: read here)
-               straight[e] = fl[e] == 1 || fl[e] == 2 || fl[e] == 4;
-               // part H1 (lead 12-08, option a generalised): a border with a region or another group: one cubic both sides share, its end tangents along the line where the two
-               // sides' tangent planes meet at each end (this group's vertex normal; the region's plane, or the other group's vertex normal), signed toward the other end, its
-               // control points vertex + d (chord . d) / 3 (against a region: a plane curve in the region's plane). Tangent planes parallel at an end: no crease there (counted;
-               // that end's control point on the chord). An open edge (nothing across): the chord, as before
-               cubic[e] = (fl[e] == 1 && regionFace >= 0) || (otherGroup && otherGid >= 0 && !region);
-               if (cubic[e])
-               {
-                  for (int end = 0; end < 2; end++)
-                  {
-                     const int ki = end == 0 ? e : (e + 1) % 3, kj = end == 0 ? (e + 1) % 3 : e, vw = o.tri[f][ki];
-                     const V3 nB = cubic[e] && fl[e] == 1 ? o.faces[regionFace].n : gN[otherGid][vw], chord = p[kj] - p[ki];
-                     V3 d = n[ki].Cross(nB);
-                     const double dl = d.Length();
-                     if (!(dl > 1e-9))
-                     {
-                        lg.borderParallel++;
-                        d = chord / chord.Length();
-                     }
-                     else
-                     {
-                        d = d / dl;
-                        if (d.Dot(chord) < 0.0)
-                           d = d * -1.0;
-                     }
-                     cpB[e][end] = p[ki] + d * (chord.Dot(d) / 3.0);
-                  }
-                  lg.borderCubic++;
-               }
-               if (fl[e] == 1 && regionFace >= 0)
-               {
-                  borderE.push_back({ tc[e], tc[(e + 1) % 3], regionFace });
-                  borderCp.push_back({ cpB[e][0], cpB[e][1] });
-               }
-               if (fl[e] == 1 || fl[e] == 4)
-                  sh.vInside[tc[e]] = sh.vInside[tc[(e + 1) % 3]] = 0;
-            }
-            std::array<V3, 10> b;
-            RubberContact::SmoothNet(p, n, straight, b);
-            if (cubic[0] || cubic[1] || cubic[2])   // part H1: the border cubics' control points in the net, the centre from them (Vlachos)
-            {
-               static const int at[3][2] = { { 3, 4 }, { 7, 8 }, { 6, 5 } };   // (edge 0: b210 b120; edge 1: b021 b012; edge 2 (corners 2 -> 0): b102 b201)
-               for (int e = 0; e < 3; e++)
-                  if (cubic[e])
-                  {
-                     b[at[e][0]] = cpB[e][0];
-                     b[at[e][1]] = cpB[e][1];
-                  }
-               RubberContact::SmoothNetCentre(p, b);
-            }
-            V3 lo = b[0], hi = b[0];
-            for (const V3 &q : b)
-            {
-               lo = V3(std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z));
-               hi = V3(std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z));
-            }
-            sh.tri.push_back(tc);
-            sh.cp.push_back(b);
-            sh.edge.push_back(fl);
-            sh.lo.push_back(lo);
-            sh.hi.push_back(hi);
-         }
-         RubberContact::ExactShape exFit[4];   // part G1: sphere, cylinder, cone, torus as fitted (kind 0: no fit)
-         // the fits (logged): the vertices against a sphere (algebraic), a cylinder (axis: the faces' normals' least eigenvector; circle in its cross-section), a cone (axis: the
-         // normals' plane, apex: the faces' planes' common point); each its largest vertex residual
-         {
-            const int nv = (int)sh.P.size();
-            double M = 0.0;
-            for (const V3 &q : sh.P)
-               M = std::max(M, MaxAbs(q));
-            lg.band = FitBand(M);
-            std::vector<double> x;
-            RubberContact::ExactShape &exS = exFit[0], &exC = exFit[1], &exK = exFit[2], &exT = exFit[3];   // (part G1: each fit's shape, kept)
-            {
-               std::vector<std::vector<double>> A(4, std::vector<double>(4, 0.0));
-               std::vector<double> bb(4, 0.0);
-               for (const V3 &q : sh.P)
-               {
-                  const double r[4] = { q.x, q.y, q.z, 1.0 }, rhs = -(q.x * q.x + q.y * q.y + q.z * q.z);
-                  for (int i = 0; i < 4; i++)
-                  {
-                     for (int j = 0; j < 4; j++)
-                        A[i][j] += r[i] * r[j];
-                     bb[i] += r[i] * rhs;
-                  }
-               }
-               if (SolveN(A, bb, x))
-               {
-                  const V3 ctr(-0.5 * x[0], -0.5 * x[1], -0.5 * x[2]);
-                  const double r2 = ctr.Dot(ctr) - x[3];
-                  if (r2 > 0.0)
-                  {
-                     lg.fitR[0] = std::sqrt(r2);
-                     lg.fitRes[0] = 0.0;
-                     for (const V3 &q : sh.P)
-                        lg.fitRes[0] = std::max(lg.fitRes[0], std::abs((q - ctr).Length() - lg.fitR[0]));
-                     exS.kind = 1;   // (part G1: kept)
-                     exS.c = ctr;
-                     exS.r = lg.fitR[0];
-                  }
-               }
-            }
-            double Nn[3][3] = {}, Cn[3][3] = {}, w[3], V[3][3];
-            V3 nm;
-            for (size_t i = 0; i < faces.size(); i++)
-            {
-               const V3 fn = o.faces[faces[i]].n * fside[i];
-               const double v3[3] = { fn.x, fn.y, fn.z };
-               for (int a = 0; a < 3; a++)
-                  for (int c = 0; c < 3; c++)
-                     Nn[a][c] += v3[a] * v3[c];
-               nm = nm + fn;
-            }
-            nm = nm / (double)faces.size();
-            for (int a = 0; a < 3; a++)
-               for (int c = 0; c < 3; c++)
-                  Cn[a][c] = Nn[a][c] / (double)faces.size() - (a == 0 ? nm.x : a == 1 ? nm.y : nm.z) * (c == 0 ? nm.x : c == 1 ? nm.y : nm.z);
-            Eig3(Nn, w, V);
-            {
-               const V3 u(V[0][0], V[1][0], V[2][0]);   // (the cylinder's axis: no face normal has a part along it)
-               V3 e1, e2;
-               Basis(u, e1, e2);
-               std::vector<std::vector<double>> A(3, std::vector<double>(3, 0.0));
-               std::vector<double> bb(3, 0.0);
-               for (const V3 &q : sh.P)
-               {
-                  const double px = q.Dot(e1), py = q.Dot(e2), r[3] = { px, py, 1.0 }, rhs = -(px * px + py * py);
-                  for (int i = 0; i < 3; i++)
-                  {
-                     for (int j = 0; j < 3; j++)
-                        A[i][j] += r[i] * r[j];
-                     bb[i] += r[i] * rhs;
-                  }
-               }
-               if (SolveN(A, bb, x))
-               {
-                  const double cx = -0.5 * x[0], cy = -0.5 * x[1], r2 = cx * cx + cy * cy - x[2];
-                  if (r2 > 0.0)
-                  {
-                     lg.fitR[1] = std::sqrt(r2);
-                     lg.fitRes[1] = 0.0;
-                     for (const V3 &q : sh.P)
-                        lg.fitRes[1] = std::max(lg.fitRes[1], std::abs(std::hypot(q.Dot(e1) - cx, q.Dot(e2) - cy) - lg.fitR[1]));
-                     exC.kind = 2;   // (part G1: kept; the axis through e1 cx + e2 cy)
-                     exC.c = e1 * cx + e2 * cy;
-                     exC.u = u;
-                     exC.r = lg.fitR[1];
-                  }
-               }
-            }
-            {
-               double W2[3][3];
-               for (int a = 0; a < 3; a++)
-                  for (int c = 0; c < 3; c++)
-                     W2[a][c] = Cn[a][c];
-               Eig3(W2, w, V);
-               V3 u(V[0][0], V[1][0], V[2][0]);   // (the cone's axis: the normals lie on a circle about it)
-               std::vector<std::vector<double>> A(3, std::vector<double>(3, 0.0));
-               std::vector<double> bb(3, 0.0);
-               for (size_t i = 0; i < faces.size(); i++)
-               {
-                  const V3 fn = o.faces[faces[i]].n * fside[i], &pa = o.faces[faces[i]].a;
-                  const double v3[3] = { fn.x, fn.y, fn.z }, d = fn.Dot(pa);
-                  for (int a = 0; a < 3; a++)
-                  {
-                     for (int c = 0; c < 3; c++)
-                        A[a][c] += v3[a] * v3[c];
-                     bb[a] += v3[a] * d;
-                  }
-               }
-               if (SolveN(A, bb, x) && nv > 0)
-               {
-                  const V3 apex(x[0], x[1], x[2]);
-                  double sAng = 0.0;
-                  for (const V3 &q : sh.P)
-                  {
-                     const V3 d = q - apex;
-                     const double al = d.Dot(u);
-                     sAng += std::atan2((d - u * al).Length(), std::abs(al));
-                  }
-                  const double alpha = sAng / nv;
-                  lg.coneDeg = alpha * 180.0 / M_PI;
-                  double sAl = 0.0;   // (part G1: the axis into the vertices' nappe)
-                  for (const V3 &q : sh.P)
-                     sAl += (q - apex).Dot(u);
-                  exK.kind = 3;
-                  exK.c = apex;
-                  exK.u = sAl >= 0.0 ? u : u * -1.0;
-                  exK.alpha = alpha;
-                  lg.fitRes[2] = 0.0;
-                  double rs = 0.0;
-                  for (const V3 &q : sh.P)
-                  {
-                     const V3 d = q - apex;
-                     const double al = d.Dot(u), rad = (d - u * al).Length();
-                     lg.fitRes[2] = std::max(lg.fitRes[2], std::abs(rad * std::cos(alpha) - std::abs(al) * std::sin(alpha)));
-                     rs += rad;
-                  }
-                  lg.fitR[2] = rs / nv;
-               }
-            }
-         }
-         // part G1 (brief_ring.md G1): the torus fit: the tube's centres m_i = P_i - s rt N_i (s = +-1: the vertex normals' side) lie on one circle; for a tube radius rt the
-         // circle is the plane fit of the m_i (FitPlane) and its circle in that plane (FitCircle); rt by golden section on the largest vertex residual | |P - m(P)| - rt |, over
-         // (0, the group's extent]. Then the fit used: the first of sphere, cylinder, cone, torus whose largest vertex residual is within the object's float band (every vertex on it)
-         {
-            RubberContact::ExactShape &exS = exFit[0], &exC = exFit[1], &exK = exFit[2], &exT = exFit[3];
-            V3 glo = sh.P.empty() ? V3() : sh.P[0], ghi = glo;
-            for (const V3 &q : sh.P)
-            {
-               glo = V3(std::min(glo.x, q.x), std::min(glo.y, q.y), std::min(glo.z, q.z));
-               ghi = V3(std::max(ghi.x, q.x), std::max(ghi.y, q.y), std::max(ghi.z, q.z));
-            }
-            const double ext = (ghi - glo).Length();
-            const auto torusAt = [&](const double rt, const double sg, RubberContact::ExactShape &t) -> double {
-               std::vector<V3> m(sh.P.size());
-               for (size_t i = 0; i < sh.P.size(); i++)
-                  m[i] = sh.P[i] - sh.N[i] * (sg * rt);
-               V3 un;
-               double dd;
-               if (!FitPlane(m, V3(0.0, 0.0, 1.0), un, dd))
-                  return INFINITY;
-               V3 a1, a2;
-               Basis(un, a1, a2);
-               std::vector<std::array<double, 2>> q2(m.size());
-               for (size_t i = 0; i < m.size(); i++)
-                  q2[i] = { m[i].Dot(a1), m[i].Dot(a2) };
-               double cx, cy, Rm;
-               if (!FitCircle(q2, cx, cy, Rm))
-                  return INFINITY;
-               t.kind = 4;
-               t.c = a1 * cx + a2 * cy + un * dd;
-               t.u = un;
-               t.Rm = Rm;
-               t.r = rt;
-               double res = 0.0;
-               for (const V3 &q : sh.P)
-               {
-                  const V3 v = q - t.c, w = v - un * v.Dot(un);
-                  const double rho = w.Length();
-                  if (!(rho > 0.0))
-                     return INFINITY;
-                  res = std::max(res, std::abs((q - (t.c + w * (Rm / rho))).Length() - rt));
-               }
-               return res;
-            };
-            double bestRes = INFINITY;
-            for (const double sg : { 1.0, -1.0 })
-            {
-               double a = 1e-6 * std::max(ext, 1e-6), b = std::max(ext, 2e-6);
-               const double gr = 0.5 * (std::sqrt(5.0) - 1.0);
-               RubberContact::ExactShape tt;
-               double x1 = b - gr * (b - a), x2 = a + gr * (b - a), f1 = torusAt(x1, sg, tt), f2 = torusAt(x2, sg, tt);
-               for (int it = 0; it < 80 && b - a > 1e-9; it++)
-               {
-                  if (f1 <= f2)
-                  {
-                     b = x2;
-                     x2 = x1;
-                     f2 = f1;
-                     x1 = b - gr * (b - a);
-                     f1 = torusAt(x1, sg, tt);
-                  }
-                  else
-                  {
-                     a = x1;
-                     x1 = x2;
-                     f1 = f2;
-                     x2 = a + gr * (b - a);
-                     f2 = torusAt(x2, sg, tt);
-                  }
-               }
-               const double res = torusAt(0.5 * (a + b), sg, tt);
-               if (res < bestRes)
-               {
-                  bestRes = res;
-                  exT = tt;
-               }
-            }
-            if (std::isfinite(bestRes))
-            {
-               lg.torusRm = exT.Rm;
-               lg.torusR = exT.r;
-               lg.torusRes = bestRes;
-            }
-            else
-               exT.kind = 0;
-            const RubberContact::ExactShape *const cand[4] = { &exS, &exC, &exK, &exT };
-            const double res[4] = { lg.fitRes[0], lg.fitRes[1], lg.fitRes[2], lg.torusRes };
-            for (int k = 0; k < 4 && lg.fitHolds == 0; k++)
-               if (cand[k]->kind > 0 && res[k] >= 0.0 && res[k] <= lg.band)
-                  lg.fitHolds = cand[k]->kind;
-            // read where every border of the group is a flat region's (flags 0, 3 inside; 1 a region's): each such border chord gets its chain (part G2, below), so the
-            // region's outline and the exact surface meet on the curve; an open border or another group's (flags 2, 4): not read (the PN chord stays; the exact surface would
-            // bulge past it by the sagitta, a step at the switch)
-            bool otherBorder = false;
-            for (const std::array<int8_t, 3> &fe : sh.edge)
-               for (const int8_t f : fe)
-                  otherBorder = otherBorder || (f == 2 || f == 4);
-            if (lg.fitHolds > 0 && !otherBorder)
-            {
-               const RubberContact::ExactShape &ex = *cand[lg.fitHolds - 1];
-               const size_t c0 = ft.curves.size(), h0 = ft.chains.size();
-               bool ok = true;
-               std::vector<std::pair<V3, V3>> ends;   // (each chord's two ends and the tangent there: the joins between chords at a border vertex)
-               for (const std::array<int, 3> &be : borderE)
-                  ok = ok && ChainOfChord(ft, ex, sh.P[be[0]], sh.P[be[1]], o.faces[be[2]], be[2], (int)ft.smooth.size(), chainOf, lg, ends);
-               for (size_t i = 0; ok && i < ends.size(); i++)   // (lead 12-08: each join's tangent turn, the line through it either way; over 0.1 deg counted)
-                  for (size_t j = i + 1; j < ends.size(); j++)
-                     if ((ends[i].first - ends[j].first).Length() <= 1e-9)
-                     {
-                        const double turn = std::acos(std::min(1.0, std::abs(ends[i].second.Dot(ends[j].second))));
-                        lg.chainG1 = std::max(lg.chainG1, turn);
-                        lg.chainJoins++;
-                        lg.chainJoinsOver += turn > 0.1 * M_PI / 180.0 ? 1 : 0;
-                     }
-               if (ok)
-               {
-                  sh.ex = ex;
-                  lg.used = lg.fitHolds;
-               }
-               else   // (a chord whose curve has no arc chain within 2 um at depth 6: the group stays PN, its arcs taken back)
-               {
-                  ft.curves.resize(c0);
-                  ft.curveRim.resize(c0);
-                  ft.chains.resize(h0);
-                  chainOf.clear();
-                  lg.chainArcs = lg.chainJoins = lg.chainJoinsOver = lg.chainStraight = 0;
-                  lg.chainG1 = 0.0;
-                  lg.chainFail++;
-               }
-            }
-         }
-         // part H2 (brief_ring.md H2): a PN surface (no exact shape read) and a flat region: each border edge's shared cubic (H1, a plane curve in the region's plane) as the arc
-         // chain (ChainOfCurve, G2's form), the region's outline on it, read by the line law (BuildFeatLinks: the chord's edge feature dead, the region's over-list). A chord
-         // whose cubic has no chain within 2 um at depth 6: counted, the chord kept (the region's polygon meets the cubic within its sagitta there)
-         if (sh.ex.kind == 0 && !borderE.empty())
-         {
-            std::vector<std::pair<V3, V3>> ends;
-            for (size_t i = 0; i < borderE.size(); i++)
-            {
-               const V3 pa = sh.P[borderE[i][0]], pb = sh.P[borderE[i][1]], ca = borderCp[i][0], cb = borderCp[i][1], na = sh.N[borderE[i][0]], nb = sh.N[borderE[i][1]];
-               const std::function<bool(double, V3 &)> bez = [&](const double t, V3 &x) -> bool {
-                  const double w = 1.0 - t;
-                  x = pa * (w * w * w) + ca * (3.0 * w * w * t) + cb * (3.0 * w * t * t) + pb * (t * t * t);
-                  return true;
-               };
-               const std::function<V3(const V3 &, double)> nrmAt = [&](const V3 &, const double t) { return na * (1.0 - t) + nb * t; };   // (the side's normal: the ends' blended)
-               const size_t c0 = ft.curves.size(), h0 = ft.chains.size(), k0 = chainOf.size(), e0 = ends.size();
-               if (!ChainOfCurve(ft, bez, nrmAt, pa, pb, o.faces[borderE[i][2]], borderE[i][2], (int)ft.smooth.size(), chainOf, lg, ends))
-               {
-                  ft.curves.resize(c0);
-                  ft.curveRim.resize(c0);
-                  ft.chains.resize(h0);
-                  chainOf.resize(k0);
-                  ends.resize(e0);
-                  lg.chainFail++;
-               }
-            }
-            for (size_t i = 0; i < ends.size(); i++)   // (lead 12-08: each join's tangent turn between chords, as G2's)
-               for (size_t j = i + 1; j < ends.size(); j++)
-                  if ((ends[i].first - ends[j].first).Length() <= 1e-9)
-                  {
-                     const double turn = std::acos(std::min(1.0, std::abs(ends[i].second.Dot(ends[j].second))));
-                     lg.chainG1 = std::max(lg.chainG1, turn);
-                     lg.chainJoins++;
-                     lg.chainJoinsOver += turn > 0.1 * M_PI / 180.0 ? 1 : 0;
-                  }
-         }
-         for (const int f : faces)
-            o.grooveOf[f] = (1 << 29) + gid;   // (left out of the regions; an id no groove or rim takes)
-         lg.faces = (int)faces.size();
-         V3 lo = sh.lo[0], hi = sh.hi[0];
-         for (size_t p = 0; p < sh.lo.size(); p++)
-         {
-            lo = V3(std::min(lo.x, sh.lo[p].x), std::min(lo.y, sh.lo[p].y), std::min(lo.z, sh.lo[p].z));
-            hi = V3(std::max(hi.x, sh.hi[p].x), std::max(hi.y, sh.hi[p].y), std::max(hi.z, sh.hi[p].z));
-         }
-         ft.smooth.push_back(sh);
-         ft.smoothLo.push_back(lo);
-         ft.smoothHi.push_back(hi);
-         ft.smoothVtx.push_back(std::move(loc));
-         ft.smoothLog.push_back(lg);
-         ft.smoothChain.push_back(chainOf);
-      }
    }
    inline void BuildFeatures(Object &o)
    {
@@ -3295,64 +2511,6 @@ namespace CoreSurf
          for (int ci = 0; ci < (int)ft.curves.size(); ci++)   // (the float band of a curved feature: at its box's size)
             L.fBand[ft.CurveBase() + ci] = FitBand(std::max(MaxAbs(ft.curves[ci].lo), MaxAbs(ft.curves[ci].hi)));
       }
-      // part G2: the border chains: a region edge feature on a chain's chord (both ends at the chord's ends, within the band) is dead (the arcs read it), its region's outline
-      // decided by the chord's arcs there (Region::over); a corner whose every incident edge is dead too; each arc's float band at its box's size
-      if (!ft.chains.empty())
-      {
-         constexpr double kBand = 1e-4;
-         if (ft.dead.size() != (size_t)ft.Count())
-            ft.dead.assign(ft.Count(), 0);
-         const auto same = [kBand](const V3 &x, const V3 &y) { return (x - y).Length() <= kBand; };
-         for (int i = 0; i < E; i++)
-         {
-            const EdgeFeat &ef = ft.edges[i];
-            const V3 &a = o.vtx[ef.v0], &b = o.vtx[ef.v1];
-            for (const Features::ChainArc &ca : ft.chains)
-            {
-               if (!((same(a, ca.a) && same(b, ca.b)) || (same(a, ca.b) && same(b, ca.a))))
-                  continue;
-               ft.dead[R + i] = 1;
-               const int rg = ca.face >= 0 && ca.face < (int)ft.regionOf.size() ? ft.regionOf[ca.face] : -1;
-               for (const int r : { ef.ra, ef.rb })
-                  if (r >= 0 && (rg < 0 || r == rg))
-                  {
-                     Region &reg = ft.regions[r];
-                     const RubberContact::CurveShape *tc = &ft.curves[ca.curve];
-                     if (std::find(reg.over.begin(), reg.over.end(), tc) == reg.over.end())
-                        reg.over.push_back(tc);
-                  }
-            }
-         }
-         for (int k = 0; k < NC; k++)
-         {
-            bool all = L.cOff[k + 1] > L.cOff[k];
-            for (int x = L.cOff[k]; x < L.cOff[k + 1] && all; x++)
-               all = ft.dead[L.cEdge[x]] != 0;
-            if (all)
-               ft.dead[R + E + k] = 1;
-         }
-         for (const Features::ChainArc &ca : ft.chains)
-            L.fBand[ft.CurveBase() + ca.curve] = FitBand(std::max(MaxAbs(ft.curves[ca.curve].lo), MaxAbs(ft.curves[ca.curve].hi)));
-      }
-      // surface bundle C: the edge features and corners on a smooth surface's border with a region (an open edge of the region whose both ends are vertices of the surface on its
-      // border; a corner at such a vertex): they press only where the surface's nearest point is not its own (SmoothHolds), as a groove's rim (piece 5a)
-      ft.edgeSmooth.assign(E, -1);
-      ft.cornerSmooth.assign(NC, -1);
-      for (int g = 0; g < (int)ft.smooth.size(); g++)
-      {
-         const auto &loc = ft.smoothVtx[g];
-         const auto border = [&](const int v) {
-            const auto it = loc.find(v);
-            return it != loc.end() && !ft.smooth[g].vInside[it->second];
-         };
-         for (int i = 0; i < E; i++)
-            if (ft.edges[i].rb < 0 && ft.edgeSmooth[i] < 0 && border(ft.edges[i].v0) && border(ft.edges[i].v1))
-               ft.edgeSmooth[i] = g;
-         for (int k = 0; k < NC; k++)
-            if (ft.cornerSmooth[k] < 0 && loc.count(ft.corners[k]))
-               ft.cornerSmooth[k] = g;
-         L.fBand[ft.SmoothBase() + g] = FitBand(std::max(MaxAbs(ft.smoothLo[g]), MaxAbs(ft.smoothHi[g])));
-      }
       FeatEpoch()++;   // (a region test kept from before this build is not reused)
    }
    // a region holds the point c (closed: on its outline counts as inside, 1e-12 m in its plane, by squared distance): c's projection lies inside its loops (Outline2D::Holds,
@@ -3414,60 +2572,6 @@ namespace CoreSurf
       const double R1 = 1.0 / BlendInv1(R, rho, n, nf);
       return std::sqrt(R1 * R);
    }
-   // surface bundle C: smooth surface g's foot at c (RubberContact::SmoothFootOf), kept per surface for the last (object, c, feature build) on this thread (the read, its edge and corner
-   // tests and the step pieces at one centre reuse it). Holds: found, its nearest point its own (not on a region's edge or corner), off the surface by more than 1e-12 m
-   inline const RubberContact::SmoothFoot &SmoothFootAt(const Object &o, const int g, const V3 &c)
-   {
-      struct Cache
-      {
-         const Object *o = nullptr;
-         V3 c;
-         uint32_t epoch = 0;
-         std::vector<char> have;
-         std::vector<RubberContact::SmoothFoot> f;
-      };
-      thread_local Cache h;
-      if (h.o != &o || h.epoch != FeatEpoch() || !(h.c.x == c.x && h.c.y == c.y && h.c.z == c.z) || h.have.size() != o.feat.smooth.size())
-      {
-         h.o = &o;
-         h.c = c;
-         h.epoch = FeatEpoch();
-         h.have.assign(o.feat.smooth.size(), 0);
-         h.f.resize(o.feat.smooth.size());
-      }
-      if (!h.have[g])
-      {
-         const long long failed0 = o.feat.smooth[g].failed.load();
-         if (!RubberContact::SmoothFootOf(o.feat.smooth[g], c, h.f[g]))
-            h.f[g].where = -1;
-         if (failed0 == 0 && o.feat.smooth[g].failed.load() > 0)   // (rule 8: a Newton that neither converged nor left its patch; counted, its total in the table-end line)
-            PLOGW << "static_curves: object " << o.name << ": smooth surface S" << o.feat.SmoothBase() + g << ": a read's Newton did not converge (residual tolerance " << RubberContact::kNewtonTol << " m) at c (" << c.x << ", " << c.y << ", " << c.z << "): that patch's inside not taken (counted)";
-         // part G2: an exact shape with border chains: within a chain arc's band (between its chord and the curve) the arc decides, not the PN locator: the region's side
-         // (the region holds there: not this surface's), else the exact foot (held, even where the PN placed it on its border chord)
-         const RubberContact::SmoothShape &sg = o.feat.smooth[g];
-         if (h.f[g].where >= 0 && sg.ex.kind > 0 && g < (int)o.feat.smoothChain.size() && !o.feat.smoothChain[g].empty())
-         {
-            RubberContact::SmoothFoot ef;
-            if (RubberContact::ExactFootOf(sg.ex, c, ef))
-               for (const int ci : o.feat.smoothChain[g])
-                  if (bool regionSide; RubberContact::CurveDecides(o.feat.curves[ci], ef.q, regionSide))
-                  {
-                     if (regionSide)
-                        h.f[g].onBoundary = true;
-                     else
-                        h.f[g] = ef;
-                     break;
-                  }
-         }
-         h.have[g] = 1;
-      }
-      return h.f[g];
-   }
-   inline bool SmoothHolds(const Object &o, const int g, const V3 &c)
-   {
-      const RubberContact::SmoothFoot &f = SmoothFootAt(o, g, c);
-      return f.where >= 0 && !f.onBoundary && f.f > 1e-12;
-   }
    // ring contact: a span's fade radius at its node nd (c the ball's centre): today's edge blend across against its nearer side's face (a sharp curved edge's rule); a cone: none (R)
    inline double RingNodeReff(const RubberContact::CurveShape &cs, const RubberContact::RingNode &nd, const V3 &c, const double R, const double rho)
    {
@@ -3499,16 +2603,6 @@ namespace CoreSurf
       reffFar = 0.0;
       if (id < NR)
          return reffFar = R;
-      if (id >= ft.SmoothBase())   // surface bundle C (D2): a smooth surface: its inside 1/R_i = 1/R + k_i; an edge today's blend across against the patch, its curve along; a vertex the corner's sphere
-      {
-         const RubberContact::SmoothFoot &f = SmoothFootAt(o, id - ft.SmoothBase(), c);
-         if (f.where < 0)
-            return reffFar = R;
-         if (f.where == 0)
-            return reffFar = CurvReff(o, 1.0 / R + f.k1s, 1.0 / R + f.k2s);
-         const double inv1 = BlendInv1(R, rho, n, f.nf);
-         return reffFar = CurvReff(o, inv1, f.where == 1 ? 1.0 / R + f.k2s : inv1);
-      }
       if (id >= ft.CurveBase())   // surface bundle B (D2): 1/R_i = 1/R + k_i; a sharp edge across: today's blend against its nearer side's face (BlendInv1, as an edge's)
       {
          const RubberContact::CurveShape &cs = ft.curves[id - ft.CurveBase()];
@@ -3691,7 +2785,7 @@ namespace CoreSurf
       using RubberContact::BarNode;
       const Features &ft = o.feat;
       const FeatLinks &L = ft.links;
-      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size(), GB = ft.GrooveBase(), CB = ft.CurveBase(), SB = ft.SmoothBase();
+      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size(), GB = ft.GrooveBase(), CB = ft.CurveBase();
       out.overlap = false;
       out.peaks = 0;
       out.delta = 0.0;   // piece 2b: no stale merged answer on a read that presses nothing
@@ -3764,9 +2858,8 @@ namespace CoreSurf
             const V3 &a = o.vtx[ef.v0], &b = o.vtx[ef.v1];
             const V3 q = RubberContact::SegNearest(a, b, c), dv = c - q;
             const double dist = dv.Length();
-            if (dist >= R || dist <= 1e-12 || dv.Dot(L.tA[i - NR]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[i - NR]) > 0.0) || (L.gEdge[i - NR] >= 0 && dv.Dot(L.tG[i - NR]) > 0.0)
-                || (!ft.edgeSmooth.empty() && ft.edgeSmooth[i - NR] >= 0 && SmoothHolds(o, ft.edgeSmooth[i - NR], c)))
-               continue;   // (piece 2b: c outside the edge's normal cone; piece 5a: or on a groove's side of it; surface bundle C: or a smooth surface it bounds holds c)
+            if (dist >= R || dist <= 1e-12 || dv.Dot(L.tA[i - NR]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[i - NR]) > 0.0) || (L.gEdge[i - NR] >= 0 && dv.Dot(L.tG[i - NR]) > 0.0))
+               continue;   // (piece 2b: c outside the edge's normal cone; piece 5a: or on a groove's side of it)
             const V3 ax = b - a;
             add(i, dist, dv / dist, 0, dist, ax / ax.Length());
          }
@@ -3787,8 +2880,6 @@ namespace CoreSurf
             }
             if (!held && L.gCorner[k] >= 0)   // piece 5a: a groove that holds c (an incident surface)
                held = ft.grooves[L.gCorner[k]].Holds(c);
-            if (!held && !ft.cornerSmooth.empty() && ft.cornerSmooth[k] >= 0)   // surface bundle C: a smooth surface at it holds c
-               held = SmoothHolds(o, ft.cornerSmooth[k], c);
             if (!held)
                add(i, dist, dv / dist, 0, dist, V3());
          }
@@ -3803,7 +2894,7 @@ namespace CoreSurf
             add(i, g.Rg - rho, m * -1.0, 0, -rho, g.u);
          }
       for (const int i : found)   // surface bundle B: curved features, where c's foot is on them and c inside their normal cone (one contact per pressing direction; D1: r, t, k2')
-         if (i >= CB && i < SB)
+         if (i >= CB)
          {
             const RubberContact::CurveShape &cs = ft.curves[i - CB];
             if (cs.kind == 0 || cs.kind == 4 || cs.kind == 2)   // ring contact (StaticSurfaceDesign 8 R1-R5): a circle edge (brief_ring2 L: a rim loop; K: a cone) is a line: each touching span one contact, the line law summed over its Gauss nodes (3 per half span)
@@ -4003,16 +3094,6 @@ namespace CoreSurf
                continue;
             add(i, cf.f, cf.n, 0, cf.r, cf.t, cf.k2);
          }
-      for (const int i : found)   // surface bundle C: smooth surfaces, where their nearest point is their own (an inside foot, an edge or vertex of theirs; D1: r, t, k2')
-         if (i >= SB)
-         {
-            if (!SmoothHolds(o, i - SB, c))
-               continue;
-            const RubberContact::SmoothFoot &f = SmoothFootAt(o, i - SB, c);
-            if (f.f >= R)
-               continue;
-            add(i, f.f, f.n, 0, f.r, f.t, f.k2);
-         }
       for (const int i : found)   // humps: a crease edge between two pressing regions, at its segment's depth when pressed
          if (i >= NR && i < NR + NE)
          {
@@ -4128,7 +3209,7 @@ namespace CoreSurf
    inline void NearestOne(const Object &o, const int i, const V3 &c, double &best, V3 &q, V3 &n, int &id)
    {
       const Features &ft = o.feat;
-      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size(), GB = ft.GrooveBase(), CB = ft.CurveBase(), SB = ft.SmoothBase();
+      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size(), GB = ft.GrooveBase(), CB = ft.CurveBase();
       {
          if (ft.Dead(i))
             return;   // (surface bundle B: a polygon edge or corner a curved feature takes)
@@ -4159,16 +3240,6 @@ namespace CoreSurf
                n = (c - p).Dot(ef.na) < 0.0 ? ef.na * -1.0 : ef.na;
             const int v = p.x == a.x && p.y == a.y && p.z == a.z ? ef.v0 : p.x == b.x && p.y == b.y && p.z == b.z ? ef.v1 : -1;   // (SegNearest returns an end's exact bits)
             id = v >= 0 && ft.links.vCorner[v] >= 0 ? ft.links.vCorner[v] : i;
-         }
-         else if (i >= SB)   // surface bundle C: a smooth surface where its nearest point is its own (on a region's edge or corner: that feature's)
-         {
-            const RubberContact::SmoothFoot &f = SmoothFootAt(o, i - SB, c);
-            if (f.where < 0 || f.onBoundary || f.f >= best)
-               return;
-            best = f.f;
-            q = f.q;
-            n = f.n;
-            id = i;
          }
          else if (i >= CB)   // surface bundle B: a curved feature: an edge's nearest point (off its arc: the arc's end), a surface where it holds c
          {
@@ -4267,8 +3338,8 @@ namespace CoreSurf
       double best = INFINITY;   // (b): the nearest other listed feature
       V3 q, n;
       int id = -1;
-      // (lead review of phase 1, Finding 2): an edge of A's own outline, convex from the ball's side (open, or its other region's in-plane direction t . n_ball <= 0), no groove or
-      // smooth surface on it: the read's normal-cone rule skips it while (c - v0) . tOwn > 0 (tOwn the unit in A's plane into A, L.tA / tB; linear in c, 1-Lipschitz), and its
+      // (lead review of phase 1, Finding 2): an edge of A's own outline, convex from the ball's side (open, or its other region's in-plane direction t . n_ball <= 0), no groove
+      // on it: the read's normal-cone rule skips it while (c - v0) . tOwn > 0 (tOwn the unit in A's plane into A, L.tA / tB; linear in c, 1-Lipschitz), and its
       // region across cannot hold c's foot there; so it bounds by max(that signed distance at c0, its distance - R). A's own corners: none of NearestOne's branches (edge ends);
       // A holds c's foot within (a), so the read's corner rule skips them
       const FeatLinks &L = o.feat.links;
@@ -4282,7 +3353,7 @@ namespace CoreSurf
          {
             const EdgeFeat &ef = o.feat.edges[(size_t)(i - NR)];
             const int e = i - NR;
-            if ((ef.ra == A || ef.rb == A) && L.gEdge[e] < 0 && (o.feat.edgeSmooth.empty() || o.feat.edgeSmooth[e] < 0)
+            if ((ef.ra == A || ef.rb == A) && L.gEdge[e] < 0
                 && (ef.rb < 0 || (ef.ra == A ? L.tB[e] : L.tA[e]).Dot(nBall) <= 0.0))
             {
                const double sg = (c0 - o.vtx[ef.v0]).Dot(ef.ra == A ? L.tA[e] : L.tB[e]);
@@ -4313,7 +3384,7 @@ namespace CoreSurf
    //     end at 15 deg moves only the raw reff, which no Eval field reads (Held: the touch's held radius), so it does not bound;
    // (c) piece 1's terms: each other listed feature's distance (NearestOne) less R; an edge sharing a vertex with F (an incident edge of a corner, a neighbour at an edge's end):
    //     max(sg, its distance - R), sg = -(c0 - v) . u (u its unit from the shared vertex v): its foot stays at v, its read skips it; the list's completeness lq.Room(c0) - R.
-   // None (0): no list; a groove or smooth surface on F (their holds tests are not linear); F dead
+   // None (0): no list; a groove on F (its holds test is not linear); F dead
    inline double HeldFeatRoom(const Object &o, const int F, const V3 &c0, const double R, const double rho, const std::vector<int> *const list, const RubberContact::ListReach &lq)
    {
       const Features &ft = o.feat;
@@ -4333,7 +3404,7 @@ namespace CoreSurf
       {
          const int e = F - NR;
          const EdgeFeat &ef = ft.edges[(size_t)e];
-         if (L.gEdge[(size_t)e] >= 0 || (!ft.edgeSmooth.empty() && ft.edgeSmooth[(size_t)e] >= 0))
+         if (L.gEdge[(size_t)e] >= 0)
             return 0.0;
          va = ef.v0;
          vb = ef.v1;
@@ -4368,7 +3439,7 @@ namespace CoreSurf
       else
       {
          const int k = F - NR - NE;
-         if (L.gCorner[(size_t)k] >= 0 || (!ft.cornerSmooth.empty() && ft.cornerSmooth[(size_t)k] >= 0))
+         if (L.gCorner[(size_t)k] >= 0)
             return 0.0;
          va = ft.corners[(size_t)k];
          const V3 &v = o.vtx[(size_t)va];
@@ -4459,15 +3530,13 @@ namespace CoreSurf
    }
    // surface bundle E (piece 6, slide_features): a translating mesh's own object (SlideMesh), built once at load as a static mesh's (BuildMesh, BuildFeatures, BuildFeatLinks), not in
    // the world's list; read by its own feature tree
-   inline void BuildOwnObject(Object &o, const std::string &name, const std::vector<SurfaceTri> &tris, const std::vector<std::array<int, 3>> &vid, const bool author)
+   inline void BuildOwnObject(Object &o, const std::string &name, const std::vector<SurfaceTri> &tris, const std::vector<std::array<int, 3>> &vid)
    {
       o = Object();
       o.name = name;
       o.kind = "translating mesh";
       BuildMesh(o, tris, vid, std::vector<Hole>());
       MarkGrooveFaces(o);
-      if (author)   // (static_curves and author_curves = 1 as the part is built: the caller, SlideMesh::Build)
-         MarkSmoothFaces(o);   // (surface bundle C: its author curves)
       BuildFeatures(o);
       BuildFeatLinks(o);
    }
@@ -4482,7 +3551,7 @@ namespace CoreSurf
    // (brief_radius: exact within bs.R; c0, r: the ball's query the list came from, unread with list nullptr)
    RubberContact::TubeProbe FeatureNearestProbe(const Object &o, const RubberContact::BallSI &bs, const V3 &c, double rho, const std::vector<int> *list, const V3 &c0, double r);
    void FeatureLinkWindowsShared(const Object &o, const V3 &c0, const V3 &c1, double r, std::vector<RubberContact::LinkWindow> &out);
-   inline char FeatKind(const Object &o, const int id) { return id < 0 ? '-' : id < (int)o.feat.regions.size() ? 'R' : id < (int)(o.feat.regions.size() + o.feat.edges.size()) ? 'E' : id < o.feat.GrooveBase() ? 'C' : id < o.feat.CurveBase() ? 'G' : id < o.feat.SmoothBase() ? 'K' : 'S'; }
+   inline char FeatKind(const Object &o, const int id) { return id < 0 ? '-' : id < (int)o.feat.regions.size() ? 'R' : id < (int)(o.feat.regions.size() + o.feat.edges.size()) ? 'E' : id < o.feat.GrooveBase() ? 'C' : id < o.feat.CurveBase() ? 'G' : 'K'; }
 
    // ---- the load's build: one call with every static object (the adapter), the report lines for the log ----
    struct Input
@@ -4497,7 +3566,6 @@ namespace CoreSurf
       std::vector<GrooveFeat> grooves;   // piece 5a: the groove cuts in this mesh (meshholes.h DrawnHole::groove; name, a0, u, Rg, len, top)
       std::vector<RimIn> rims;           // surface bundle B (static_curves): the one-outline cuts' round parts in this mesh (meshholes.h DrawnHole::curves)
       std::vector<LoopIn> loops;         // brief_ring2 L1: the one-outline cuts' rim loops in this mesh (meshholes.h DrawnHole::loop)
-      std::vector<std::array<V3, 2>> cutBoxes;   // surface bundle C: every cut's box in this mesh (Features::cutBoxes)
    };
    inline std::vector<std::string> BuildAll(const std::vector<Input> &in)
    {
@@ -4522,11 +3590,6 @@ namespace CoreSurf
                o.feat.rims = x.rims;
                o.feat.loops = x.loops;   // (brief_ring2 L1)
                MarkCurveFaces(o);
-            }
-            if (g_author)   // surface bundle C (author_curves): the author curves' smooth surfaces, their faces marked before the regions (a cut's faces left out)
-            {
-               o.feat.cutBoxes = x.cutBoxes;
-               MarkSmoothFaces(o);
             }
             BuildFeatures(o);
             o.feat.buildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fa).count();
@@ -4608,28 +3671,6 @@ namespace CoreSurf
                   const GrooveFeat &g = ft.grooves[gi];
                   std::snprintf(buf, sizeof(buf), "Core features: %s: groove %s feature G%d: cylinder R %.4f mm, axis (%.4f, %.4f, %.4f) mm dir (%.6f, %.6f, %.6f), length %.3f mm, top z %.4f mm; floor faces replaced %d",
                                 o.name.c_str(), g.name.c_str(), ft.GrooveBase() + gi, g.Rg * 1e3, g.a0.x * 1e3, g.a0.y * 1e3, g.a0.z * 1e3, g.u.x, g.u.y, g.u.z, g.len * 1e3, g.top * 1e3, g.faces);
-                  rep.push_back(buf);
-               }
-               if (ft.cutFlats > 0 || !ft.cutBoxes.empty())   // surface bundle C: the flats left out of the curve test as a cut's
-               {
-                  std::snprintf(buf, sizeof(buf), "Core features: %s: curve test: cuts %d, flats left out as a cut's faces %d, smooth surfaces %d", o.name.c_str(), (int)ft.cutBoxes.size(), ft.cutFlats, (int)ft.smooth.size());
-                  rep.push_back(buf);
-               }
-               for (int g = 0; g < (int)ft.smooth.size(); g++)   // surface bundle C: each author curve's smooth surface: its faces, flats, folds, patches; the fits tried (largest vertex residual / the float band)
-               {
-                  const Features::SmoothLog &lg = ft.smoothLog[g];
-                  const double bd = lg.band > 0.0 ? lg.band : 1.0;
-                  std::snprintf(buf, sizeof(buf), "Core features: %s: smooth surface S%d (%s, folds %d over %d flats): faces replaced %d, PN patches %d, vertices %d; fits: sphere r %.4f mm residual %.3g mm (%.3g bands), "
-                                "cylinder r %.4f mm residual %.3g mm (%.3g bands), cone %.2f deg mean r %.4f mm residual %.3g mm (%.3g bands); band %.3g mm",
-                                o.name.c_str(), ft.SmoothBase() + g, lg.sign > 0 ? "convex" : "concave", lg.folds, lg.flats, lg.faces, (int)ft.smooth[g].tri.size(), (int)ft.smooth[g].P.size(), lg.fitR[0] * 1e3, lg.fitRes[0] * 1e3,
-                                lg.fitRes[0] / bd, lg.fitR[1] * 1e3, lg.fitRes[1] * 1e3, lg.fitRes[1] / bd, lg.coneDeg, lg.fitR[2] * 1e3, lg.fitRes[2] * 1e3, lg.fitRes[2] / bd, lg.band * 1e3);
-                  rep.push_back(buf);
-                  static const char *const kEx[] = { "none", "sphere", "cylinder", "cone", "torus" };   // part G1
-                  std::snprintf(buf, sizeof(buf), "Core features: %s: smooth surface S%d: torus fit Rm %.4f mm r %.4f mm residual %.3g mm (%.3g bands); within the band: %s; read as: %s%s; "
-                                "border chains: %d arcs, %d joins (largest tangent turn %.3g deg, %d over 0.1 deg), %d chords straight (kept), %d chains not built; shared border cubics %d (ends with parallel tangent planes %d)",
-                                o.name.c_str(), ft.SmoothBase() + g, lg.torusRm * 1e3, lg.torusR * 1e3, lg.torusRes * 1e3, lg.torusRes / bd, kEx[lg.fitHolds], lg.used > 0 ? kEx[lg.used] : "PN",
-                                lg.fitHolds > 0 && lg.used == 0 ? (lg.chainFail > 0 ? " (a border chord's curve has no arc chain within 2 um)" : " (an open border or another surface's: not read exactly)") : "",
-                                lg.chainArcs, lg.chainJoins, lg.chainG1 * 180.0 / M_PI, lg.chainJoinsOver, lg.chainStraight, lg.chainFail, lg.borderCubic, lg.borderParallel);
                   rep.push_back(buf);
                }
                for (int ri = 0; ri < (int)ft.rims.size(); ri++)   // surface bundle B: each rim's shape and its features (the polygon parts taken are counted at BuildFeatLinks)

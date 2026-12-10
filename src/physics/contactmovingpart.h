@@ -64,7 +64,6 @@ inline void HitPatches(const std::vector<RubberContact::TubeProbe> &plist, Group
       q.ga = withGeo ? pl.geo[j].a : GroupStep::V3();
       q.gb = withGeo ? pl.geo[j].b : GroupStep::V3();
       q.gc = withGeo ? pl.geo[j].cur : nullptr;
-      q.gs = withGeo ? pl.geo[j].smooth : nullptr;
       q.ktW = t.ktW;   // (ring contact R5: a ring node's line grip and its span's total; 0 every other patch)
       q.ktS = t.ktS;
       q.ktG = t.ktG;   // (brief_ring2 S3: the thread-local KtGrads index; GroupStep::OwnTake moves it into the hit's own store)
@@ -107,7 +106,7 @@ struct SlideMesh
       if (ContactSettings::Get().staticFeatures && ContactSettings::Get().slideFeatures && vid.size() == tris.size() && !tris.empty())   // surface bundle E
       {
          feat = std::make_shared<CoreSurf::Object>();
-         CoreSurf::BuildOwnObject(*feat, "translating mesh", tris, vid, ContactSettings::Get().staticCurves && ContactSettings::Get().authorCurves);   // (surface split: the author curves only with author_curves 1)
+         CoreSurf::BuildOwnObject(*feat, "translating mesh", tris, vid);
          if (!feat->feat.links.built)
             feat.reset();
       }

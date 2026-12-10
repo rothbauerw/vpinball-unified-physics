@@ -939,12 +939,6 @@ namespace
          g.a = o.vtx[ft.edges[f - NR].v0];
          g.b = o.vtx[ft.edges[f - NR].v1];
       }
-      else if (f >= ft.SmoothBase())   // surface bundle C: a smooth surface, kind 7 (piece and patch): its shape (RubberContact::SmoothShape, SmoothNearest)
-      {
-         g.kind = 7;
-         g.smooth = &ft.smooth[f - ft.SmoothBase()];
-         g.a = ft.smoothLo[f - ft.SmoothBase()];
-      }
       else if (f >= ft.CurveBase())   // surface bundle B: a curved feature, kind 6 (piece and patch): its shape (RubberContact::CurveShape, CurveNearest)
       {
          g.kind = 6;
@@ -977,8 +971,8 @@ namespace
       static const bool on = [] { const char *e = std::getenv("VPX_FEATURE_NEAREST_CHECK"); return e != nullptr && e[0] == '1'; }();
       return on;
    }
-   constexpr int kNcKinds = 7;
-   const char kNcKind[kNcKinds] = { '-', 'R', 'E', 'C', 'G', 'K', 'S' };   // none found; FeatKind: region, edge, corner, groove, curve, smooth surface
+   constexpr int kNcKinds = 6;
+   const char kNcKind[kNcKinds] = { '-', 'R', 'E', 'C', 'G', 'K' };   // none found; FeatKind: region, edge, corner, groove, curve
    struct NearCheckObj
    {
       long long reads[kNcKinds] = {}, faceNone[kNcKinds] = {}, overBand[kNcKinds] = {}, bothNone = 0, miss = 0;
@@ -1226,7 +1220,7 @@ namespace
                if (f >= NR && f < NR + NE)   // an edge: its two regions
                {
                   d.nbA = FeatPc(ft.edges[f - NR].ra);
-                  d.nbB = FeatPc(ft.links.gEdge[f - NR] >= 0 ? ft.GrooveBase() + ft.links.gEdge[f - NR] : !ft.edgeSmooth.empty() && ft.edgeSmooth[f - NR] >= 0 ? ft.SmoothBase() + ft.edgeSmooth[f - NR] : ft.edges[f - NR].rb);   // (piece 5a: an open edge on a groove: the groove; surface bundle C: on a smooth surface: it)
+                  d.nbB = FeatPc(ft.links.gEdge[f - NR] >= 0 ? ft.GrooveBase() + ft.links.gEdge[f - NR] : ft.edges[f - NR].rb);   // (piece 5a: an open edge on a groove: the groove)
                }
                pl.id.push_back(FeatPc(f));
                pl.pd.push_back(d);
@@ -1315,16 +1309,9 @@ namespace
             const V3 ab = b - a;
             const double ab2 = ab.Dot(ab), t = ab2 > 0.0 ? (c - a).Dot(ab) / ab2 : -1.0;
             if (t < 0.0 || t > 1.0 || R - dist > 0.0 || dist <= 1e-12 || dv.Dot(L.tA[i - NR]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[i - NR]) > 0.0)
-                || (L.gEdge[i - NR] >= 0 && dv.Dot(L.tG[i - NR]) > 0.0) || (!ft.edgeSmooth.empty() && ft.edgeSmooth[i - NR] >= 0 && CoreSurf::SmoothHolds(o, ft.edgeSmooth[i - NR], c)))
-               return;   // (its foot off its segment, pressed, or c outside its normal cone; piece 5a: or on a groove's side; surface bundle C: or a smooth surface it bounds holds c)
+                || (L.gEdge[i - NR] >= 0 && dv.Dot(L.tG[i - NR]) > 0.0))
+               return;   // (its foot off its segment, pressed, or c outside its normal cone; piece 5a: or on a groove's side)
             out.push_back({ R - dist, dv / dist });
-         }
-         else if (i >= ft.SmoothBase())   // surface bundle C: a smooth surface where its nearest point is its own, not pressed: its gap and normal
-         {
-            const RubberContact::SmoothFoot &f = CoreSurf::SmoothFootAt(o, i - ft.SmoothBase(), c);
-            if (!CoreSurf::SmoothHolds(o, i - ft.SmoothBase(), c) || R - f.f > 0.0)
-               return;
-            out.push_back({ R - f.f, f.n });
          }
          else if (i >= ft.CurveBase())   // surface bundle B: a curved feature where c's foot is on it and c in its normal cone, not pressed: its gap and normal
          {
@@ -1358,8 +1345,6 @@ namespace
             }
             if (L.gCorner[k] >= 0 && ft.grooves[L.gCorner[k]].Holds(c))
                return;   // (piece 5a: a groove holds c)
-            if (!ft.cornerSmooth.empty() && ft.cornerSmooth[k] >= 0 && CoreSurf::SmoothHolds(o, ft.cornerSmooth[k], c))
-               return;   // (surface bundle C: a smooth surface at it holds c)
             out.push_back({ R - dist, dv / dist });
          }
       };
@@ -1399,8 +1384,6 @@ namespace
                   out.push_back({ FeatPc(ef.rb), FeatPc(i), t0, t1 });
                if (L.gEdge[i - NR] >= 0)   // piece 5a: a groove's rim or end edge to the groove (its other surface)
                   out.push_back({ FeatPc(ft.GrooveBase() + L.gEdge[i - NR]), FeatPc(i), t0, t1 });
-               if (!ft.edgeSmooth.empty() && ft.edgeSmooth[i - NR] >= 0)   // surface bundle C: a smooth surface's border edge to the surface
-                  out.push_back({ FeatPc(ft.SmoothBase() + ft.edgeSmooth[i - NR]), FeatPc(i), t0, t1 });
             }
             return;
          }
@@ -1409,8 +1392,6 @@ namespace
          {
             for (int x = L.cOff[k]; x < L.cOff[k + 1]; x++)
                out.push_back({ FeatPc(L.cEdge[x]), FeatPc(i), t0, t1 });
-            if (!ft.cornerSmooth.empty() && ft.cornerSmooth[k] >= 0)   // surface bundle C: a corner of a smooth surface to the surface
-               out.push_back({ FeatPc(ft.SmoothBase() + ft.cornerSmooth[k]), FeatPc(i), t0, t1 });
          }
       };
       if (list != nullptr)
@@ -3067,8 +3048,6 @@ int ContactSurfaceHost::PathReach(const SurfaceContact &it, const RubberContact:
                const V3 &a = o.vtx[ft.edges[i - NR].v0];
                d2 = RubberContact::PathSegD2(s, d, a, o.vtx[ft.edges[i - NR].v1] - a);
             }
-            else if (i >= ft.SmoothBase())   // surface bundle C: a smooth surface in the path's box is taken as reached (a read then found clear costs a read, never a miss)
-               return 1;
             else if (i >= ft.CurveBase())   // surface bundle B: a curved feature in the path's box is taken as reached (a reach the read then finds clear costs a read, never a miss)
                return 1;
             else if (i >= ft.GrooveBase())
@@ -4138,7 +4117,6 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
    {
       CoreSurf::g_feat = ContactSettings::Get().staticFeatures;
       CoreSurf::g_curves = CoreSurf::g_feat && ContactSettings::Get().staticCurves;   // (surface bundle: static_curves needs static_features)
-      CoreSurf::g_author = CoreSurf::g_curves && ContactSettings::Get().authorCurves;   // (surface split: author_curves needs static_curves)
       if (CoreSurf::g_feat && CoreSurf::g_on <= 0)
       {
          CoreSurf::g_on = 1;
@@ -4190,23 +4168,6 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
                   G.Lg = L;
                   x.grooves.push_back(G);
                }
-            if (CoreSurf::g_author)   // surface bundle C (lead 12-08; author_curves): every cut's box in this mesh (its rim loops' plan box, from the walls' bottom to its top, 0.1 mm wider): its faces stay out of the curve test
-               for (const MeshHoles::DrawnHole &d : MeshHoles::Drawn())
-                  if (d.hostKind == x.kind && d.hostName == x.name)
-                  {
-                     constexpr double kM = 1e-4;
-                     double x0 = INFINITY, y0 = INFINITY, x1 = -INFINITY, y1 = -INFINITY;
-                     for (const std::vector<double> &loop : d.rim)
-                        for (size_t k = 0; k + 1 < loop.size(); k += 2)
-                        {
-                           x0 = std::min(x0, loop[k] * d.unit);
-                           x1 = std::max(x1, loop[k] * d.unit);
-                           y0 = std::min(y0, loop[k + 1] * d.unit);
-                           y1 = std::max(y1, loop[k + 1] * d.unit);
-                        }
-                     if (x0 <= x1 && y0 <= y1)
-                        x.cutBoxes.push_back({ CoreSurf::V3(x0 - kM, y0 - kM, (d.topZ - d.thick) * d.unit - kM), CoreSurf::V3(x1 + kM, y1 + kM, d.topZ * d.unit) });
-                  }
             if (CoreSurf::g_curves)   // surface bundle B: each one-outline hole's round parts as declared (meshholes.h DrawnHole::curves; SI already), its top, wall bottom and walls
                for (const MeshHoles::DrawnHole &d : MeshHoles::Drawn())
                   if (d.onTop && d.hostKind == x.kind && d.hostName == x.name)
@@ -4995,13 +4956,6 @@ bool ContactSurfaceHost::OnePlane(const RubberContact::BallSI &bs, const Surface
          }
          if (ft.Dead(i))
             continue;   // (surface bundle B: a curved feature takes it)
-         if (i >= ft.SmoothBase())   // surface bundle C: a smooth surface within reach of c (its nearest point): not one plane
-         {
-            const RubberContact::SmoothFoot &f = CoreSurf::SmoothFootAt(o, i - ft.SmoothBase(), c);
-            if (f.where < 0 || f.f <= r)
-               return false;
-            continue;
-         }
          if (i >= ft.CurveBase())   // surface bundle B: a curved feature within reach of c (its nearest point): not one plane
          {
             if (RubberContact::CurveFoot cf; !RubberContact::CurveFootOf(ft.curves[i - ft.CurveBase()], c, cf, true) || std::abs(cf.f) <= r)
@@ -5334,19 +5288,6 @@ void ContactSurfaceHost::FinderTotals(const bool force)
                   for (const CoreSurf::Object &ob : CoreSurf::TheWorld().objs)
                      cf += ob.coneFail.v.load();
                   o << "; cone span ends not converged " << cf;
-                  long long fails = 0, surfaces = 0;   // surface bundle C: the smooth surfaces' failed reads (Newton neither converged nor left its patch), per object
-                  std::ostringstream fper;
-                  for (const CoreSurf::Object &ob : CoreSurf::TheWorld().objs)
-                  {
-                     long long n = 0;
-                     for (const RubberContact::SmoothShape &s : ob.feat.smooth)
-                        n += s.failed.load();
-                     surfaces += (long long)ob.feat.smooth.size();
-                     if (n > 0)
-                        fper << " " << ob.name << " " << n;
-                     fails += n;
-                  }
-                  o << "; smooth surfaces " << surfaces << ", failed reads " << fails << " (objects:" << (fails > 0 ? fper.str() : std::string(" none")) << ")";
                }
                return o.str();
             }();
