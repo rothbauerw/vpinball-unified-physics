@@ -248,6 +248,9 @@ STATUS (lead 26, end of 2026-12-08; tree wt-bench-2 = 9f7e2682c + runs/2026-12-0
 11.3 Held set (AGREED with the user 2026-12-09): a step holds the features pressing at its start (the step-start read, which runs today) plus
   those touch prediction says the ball reaches inside the step (the step ends there anyway). A trial that needs a feature not held is caught by
   the existing after-step check and the step is redone; counted, target 0. No completeness radius or other new structure.
+  OPEN FAULT (found 2026-12-10, runs/2026-12-09-author-curves/sleeve.md; on b4b0fff07): a ball leaving a surface past its list's room is not
+  caught: the end read takes the room's bound (R - Room, normal 0, contactsurfacehost.cpp ~1098) as the depth and the step goes on; the
+  chord force runs too long, energy may enter. Fix next after the author-shape commit (user 2026-12-10).
 11.4 Per round, per held feature, closed form only (AGREED with the user 2026-12-09): a region R - |n.c - d|; an edge the distance to its
   line; a corner the point distance; a ring span today's span sum; a groove today's cylinder. A hand-over inside a step (a ball rolling from a
   region onto its rounded edge: not a touch, so no step end): the held set also takes the held region's edges and corners the ball can reach in
@@ -283,3 +286,145 @@ STATUS (lead 26, end of 2026-12-08; tree wt-bench-2 = 9f7e2682c + runs/2026-12-0
   end their records every step); not taken: wt-bench-2 must be restored to snap3.patch (backups/wt-bench-2_snap3_2026-12-09.patch) first.
   CLOSED (lead 27, count.md, MEASURED on stress): no ball lacks a speed bound (0 records); vTop * h (top speed x time) is 1.76x snap3's bound
   (the cycle's travel, reachS) at a cycle's first step, so tight ended 1.85x as many records. The user kept snap3's rule (2026-12-09).
+  DONE (lead 27, 2026-12-09): step 3a committed 6f06b937f; piece 4 (the triangle compact read deleted) 571eb7c1f. Item (4), open records
+  carried over, DROPPED by the user: every full read left is 1.0 % of stress contact time (held5.md 4), its ceiling.
+
+## 12. Author curves redesign (lead 27, 2026-12-09; DRAFT for review section by section; replaces R7's fit test and Q1's smooth fallback if agreed)
+12.1 The problem (MEASURED, runs/2026-12-09-author-curves/facts.md; 5 tables loaded with author_curves 1: Gorgar, stress, Monster Bash, Fish
+  Tales, Twister; 4,505 curve groups on 468 meshes):
+  - The fit is accepted on the group's VERTICES only, first of sphere, cylinder, cone, torus within ~0.3 um (coresurfaces.h ~2118). A tube drawn
+    as one band of faces has its vertices on two rings at its ends, and any two equal coaxial rings lie on a sphere: the sphere is tried first and
+    wins. stress zCol_Rubber_Corner_13: a 0.81 mm tube 82 mm long read as a 40.5 mm sphere (face normals 87 deg off, centroids 40 mm off): the launch.
+  - Of 307 groups read as spheres in play, 290 disagree with their own faces (normal over 5 deg or a face point over 0.1 mm off; median 3-31 deg,
+    0.3-8 mm). A cylinder or cone matching the faces exists for 273 of the 433 wrong sphere fits. Tori never fit.
+  - 3,696 groups fit no shape and are read as smooth PN surfaces; 2,345 of them match no primitive even by their faces.
+  - Cost: a PN read box-sorts every patch of the group (up to 1,506 faces), then Newton per nearby patch (inside, 3 edges, 3 corners, up to 16
+    iterations each); reach and one-plane shortcuts are lost near any curve. Measured 12-08 (all author curves on vs off): Gorgar 3.2x, stress
+    33x, holes table 50x contact cost, steps and rounds equal.
+  - Shapes are unbounded: the exact shape is read wherever the PN locator's nearest point is inside a patch (rubbercontact.h ~2476), never
+    checked against the group's own extent.
+  Not yet known: what the 2,345 unmatched groups are (ramp floors, toys, cabinet parts) and how many a ball can reach.
+  User 2026-12-09: not OK with any of it. The build is DELETED (30d39e6bf; R7 and Q1's smooth fallback no longer describe code); designed again below.
+12.2 Requirements (AGREED by the user 2026-12-09, A1-A7): what the ball must feel on a curved surface an author's mesh draws with flat triangles meeting at small folds.
+  A1. No faceting artefacts: rolling along or inside such a curve, the ball feels no fold between faces (no bumps, no two-contact creases,
+      no stiffness that depends on how finely the curve was drawn). Serves physical correctness.
+  A2. Never a shape the faces do not show: a shape is accepted only if every face lies on it within that face's own sagitta (derived from the
+      face's width and the shape's radius) and each face's normal matches the shape's at the face's centre within half the fold to its
+      neighbour. No tolerance picked by hand; the order shapes are tried in does not decide.
+  A3. Bounded: a shape answers only over its own faces; past them the neighbouring regions, edges and corners answer, meeting it on one line.
+  A4. Cost: reading a curve costs no more than reading the flat faces it replaces: closed form, held like any other feature (11), no search
+      or iteration per patch.
+  A5. (first draft 'stays the polygon': REJECTED by the user 2026-12-09.) Lead proposal: a curve no exact shape fits (cylinder, cone, sphere,
+      torus) is read as its faces with every small fold rounded: each fold a cylinder piece whose radius makes it meet both faces tangentially
+      (the largest that fits the narrower face), so the normal turns smoothly, the ball feels no fold (A1), and each piece is a closed-form
+      read already in the engine (a rounded edge with its own radius). Within the faces' own sagitta of the curve the author meant (A2).
+      Open, for paper: where several folds meet at one vertex (a dome), the blend that joins their roundings.
+      Figure figures/author_curve_rounded_folds.svg (lead's picture for the user, 2026-12-09). (AGREED by the user 2026-12-09, after A7)
+  A7. (user 2026-12-09: "one fine mesh cripples the table"; detail much smaller than the ball adds nothing to its behaviour.) At load every
+      mesh is reduced to the surface a ball can feel: fine detail merged into fewer faces or replaced by a shape, so the work per ball never
+      grows with how finely the mesh was drawn. The tolerance comes from the ball (paper): a ball of radius R reaches only depth w^2 / (8 R)
+      into a dip of width w, and a change in the surface below what moves the ball's path measurably is not kept. A5 rounds what is left.
+      (AGREED by the user 2026-12-09)
+12.3 Outline (AGREED by the user 2026-12-09; each step's numbers on paper before any code): at load, per mesh, in order:
+  1. Reduce (A7): merge faces while the merged surface stays within a tolerance of the original as the ball feels it (a dip narrower than
+     the ball can enter counts only to the depth the ball reaches, w^2 / 8R). The tolerance from the ball: the paper finds the surface change
+     that moves a ball's path by a measurable amount, and takes a fraction of it.
+  2. Shapes (A2, A3): groups of the reduced faces that bend one way are tested against cylinder, cone, sphere and torus by their faces (every
+     face within its sagitta, normals matching); a match replaces the faces, bounded by their outline.
+  3. Rounding (A5): every bend left gets a rounding of the largest radius that meets both faces tangentially (its ends at most mid-face).
+  Then the read is today's feature read (regions, edges, corners, shapes), each rounded bend an edge with its own radius, held as in 11.
+  Open for paper: the joining piece where several rounded bends meet at one corner; the reduction tolerance; the reduction's load time on the
+  largest meshes (stress GenieP 7,120 faces, Monster Bash groups of 1,506).
+  Tolerance (paper runs/2026-12-09-author-curves/tol.md; user 2026-12-09): over-drawn smooth surfaces reduce with no change the ball can
+  measure (10 um, 0.02 deg, rounding keeping directions exact). Fine detail smaller than the ball (a toy's hair, fingers, seams: GenieP,
+  genie/genie_front.png) is smoothed to the ball's scale: AGREED by the user ("a ball only touches its bottom 20 mm or so; smoothing is no
+  issue"); lead's value 0.1 mm of surface movement (about a 3 m/s hit's depth), confirmed in the reduction paper.
+  DECIDED with the user 2026-12-09 (GenieP pictures, runs/2026-12-09-author-curves/genie/genie_facets_front.png): tolerance 0.3 mm (0.1 mm needs
+  more faces than the original, 12,654 vs 7,116; 1 mm loses hands and face and breaks the bench's position limit). Each mesh is reduced ALONE,
+  never with the playfield or another surface (a joint closing melds them; meshes may move later). Learned: an open author mesh (GenieP: 286
+  open edges, open base) needs an inside test of its own (winding number); faces must be sized by local curvature to hold the limit.
+  Reduction method (paper P3a, runs/2026-12-09-author-curves/genie/reduce.md, genie_reduce.py; AGREED by the user 2026-12-09, "good enough"; the
+  build checks each face at a fixed ~1 mm sample spacing, the fix for the 0.39 mm overshoot, not rerun on paper): (1) the mesh's
+  inside by generalized winding number (closes an open base by itself); (2) closing from outside by a sphere of R/2 on 0.5 mm voxels; (3) fine
+  surface nets (1 mm); (4) edge-collapse decimation, a collapse refused if any point of a touched face would lie over t from the fine surface.
+  GenieP: 4,448 faces (552 below 27 mm), p99 0.285 mm, max 0.39 mm: the check sampled 28 points per face, so long faces overshoot between
+  samples; next: samples at a fixed ~1 mm spacing, then max <= t. Engine: a sparse narrow band (memory by surface area, not box: 0.5 mm over a
+  400 x 300 x 200 mm box is 1 GB per field) and a fast winding number (tree); load estimate GenieP 2-3 s, a 1,500-face group ~0.5 s (estimated).
+  Corner joins (paper P2, runs/2026-12-09-author-curves/corner/corner.md, corner_dome.png; DECIDED with the user 2026-12-09): a vertex whose
+  bends all turn one way (convex or concave) is rounded with ONE radius (opening / closing: the largest whose join ends by mid-face; it drops
+  below A5's bend radius there), exactly tangent, read as today's plane, cylinder and sphere, plus a cone along a bend whose two vertices have
+  different radii. A saddle vertex (ridges and valleys meeting; 77 % of the original GenieP's vertices) keeps a small crease (11-21 deg at
+  10-20 deg folds): ACCEPTED by the user, no new read for it. Concave rounding is felt only with a radius above R (the ball touches both faces).
+  Shapes kept (DECIDED with the user 2026-12-09, figures/author_cylinder_round_vs_shape.svg): rounding a regular n-gon gives its inscribed
+  circle, short of the corner circle by r (1 - cos(pi / n)) (r 20 mm: 12 faces 0.68 mm, 8 faces 1.52 mm). CORRECTION (lead, after the
+  user's 12.4 c): the shape's radius is set by the faces, i.e. the inscribed circle, so the figure's '0.68 mm too small' compared with the
+  wrong circle; on a regular post rounding and the shape give the same circle. Shapes still give one feature in place of n faces and n
+  roundings (one contact, no hand-overs rolling round a post) and handle uneven faceting.
+  ORDER (AGREED by the user 2026-12-09; replaces the outline's 1-2 order): fit shapes on the AUTHOR's faces before the reduction (the reduction moves vertices off the shape, so a fit
+  after it could not be exact); the reduction and rounding then take only the faces no shape took.
+  Round or angular (DECIDED by the user 2026-12-09): the face checks alone cannot tell a box from a cylinder (a regular n-gon's faces sit on
+  its circumscribed circle the same way for any n), so the author's intent is read from the bend: a curve drawn with at least 16 sides
+  (bends of 22.5 deg or less) is round; fewer sides stay angular (regions, edges, corners as today). Research (lead 27, 2026-12-09; abstracts):
+  fits judged by distance AND normal (Schnabel 2007, CGAL), faces grouped by fit error (Cohen-Steiner 2004 VSA); Wu & Kobbelt 2005 recover
+  planes, spheres, cylinders and rolling-ball blends from a mesh (our shapes + A5 rounding). Wu & Kobbelt read (lead log): taken: errors over
+  whole faces (distance and normal), the least-error shape wins, a cylinder's axis from the curvature directions with an isotropy test (a tube
+  curves one way, a sphere all ways); left: a fixed piece count, random seeds, B-spline blends.
+  Shapes converted (DECIDED by the user 2026-12-09): cylinders (posts, pegs, tubes) and cones (chamfered cones) only. Spheres and tori are not
+  converted: they take the reduction and rounding (a 16-sided curve of radius 20 mm then reads 0.38 mm inside its drawn corners, r(1-cos 11.25 deg)).
+  Next: the shapes section in detail, then the code plan, section by section with the user.
+12.4 Shapes: cylinders and cones (lead 27, 2026-12-09; DRAFT for review section by section). Reuses earlier decisions: 3f (a curve is a chain
+  of 3 or more folds of one sign, each at most 22.5 deg, neighbouring curvatures within 1.5x; the user's 16 sides gives the same 22.5 deg),
+  R7 (the flat neighbour's outline follows the shape's border curve, so the two meet on one line), 7.3-5 (a round outline is tested as its
+  circle, not its polygon; rim edges press only outside the shape's normal cone), R1-R3 (a convex border is a rim read by the line law;
+  a chamfer cone per azimuth), and the existing reads (CurveFootOf: circle, wall, cone; the groove's cylinder and its curvature slope).
+  a. Candidates: author faces joined across folds of one sign, each at most 22.5 deg, at least 3 folds, neighbouring curvatures within 1.5x (3f).
+  b. Type, from the faces' normals: a cylinder's normals all lie perpendicular to its axis, a cone's all make one angle with it, anything else
+     (a dome, a saddle) is neither. The normals' spread decides it (the isotropy test, Wu & Kobbelt): axis = the direction the normals leave
+     out; no cylinder or cone when the normals spread in all directions. A cone whose half-angle is zero within the band is a cylinder.
+  c. Size: CORRECTED by the user 2026-12-09 ("for cylinders the diameter is determined by the face, not the points"): the radius is the
+     distance from the axis to the faces' planes (the circle touching each face at its middle line, as the ball does), not a circle through
+     the corners; a cone the same per face along its slant. (a, b AGREED; c as corrected)
+  d. Accept (A2), all over the faces, nothing by hand: every face's plane touches the shape along its middle line (measured at the face's
+     own middle-line point, within the float band, FitBand; never extrapolated to the axis, which multiplies a vertex's rounding by
+     radius / face length: kicker cup cones 9-41x, cupfit.md; user 2026-12-10); every face normal equals the shape's normal there within the band's angle
+     (band / the face's smallest height: a vertex moved by the band tilts the face by at most band / that height); every vertex lies outside the shape by its face's own sagitta, within the band. One failure and the faces are not converted (12.3 reduction and rounding take them).
+     Every check (fit, ends, neighbours, joins) is measured at the vertices or faces it tests, never carried through the fitted axis to a
+     far point; where the axis must enter, its own tilt band (FitBand / h) times that distance is added (kicker cups, lead 2026-12-10).
+  e. Bounds (A3): the shape is read only over its own faces: its length along the axis and the arc its faces span (a tube cut lengthwise is
+     an arc of a cylinder). Past them the neighbours answer; a flat neighbour's outline follows the border curve (R7); a convex border is a rim.
+  f. Read: the existing closed-form curve reads, held like any feature (11); a check mode compares each shape with its faces at load (largest
+     face distance and normal angle per shape), the gate for every table. (d-f AGREED by the user 2026-12-09)
+12.5 Code plan (lead 27, 2026-12-09; DRAFT for review). One ini key, [Contact] mesh_curves (default 1 while tested; 0 = today's features
+  unchanged). Each piece measured against the one before; engine terms gated by the per-contact check (CLAUDE.md 4).
+  P1 Shapes: cylinders and cones on the author's faces at load (12.4), read by the existing curve reads; a load check per shape (largest face
+     distance and normal angle). Gate: the check clean on Gorgar, stress, Monster Bash, Fish Tales, Twister; stress Corner_13 a 0.81 mm
+     cylinder; the 750-hit bench and stress sets no worse than the head; load time logged.
+  P2 Reduction: each remaining mesh alone (12.3): inside by a fast winding number, closing by R/2 on a sparse narrow band, fine faces, then
+     collapses refused past 0.3 mm (checked at ~1 mm spacing). Gate: every reduced mesh within 0.3 mm of its closed surface (load check), face
+     counts and load time per table, GenieP under the original count, stress sets.
+  P3 Rounding: bends of 22.5 deg or less rounded (A5), one radius per all-convex or all-concave vertex with cones between (corner joins),
+     saddles creased. Gate: the per-contact check on rounded contacts, the bench and stress sets, cost against the head (work counts).
+  P4 One path (A6): translating meshes and the bumper's base and cap through the same build; their stress sets.
+  The cost run comes once all pieces are in (user 2026-12-09). A commit per piece on the user's word.
+  DECIDED by the user 2026-12-09: P1 only (shape fitting). P2 reduction and P3 rounding PARKED ("any modification to meshes feels too
+  risky"; to-do 1.69). Scope check (code, lead): every static mesh (playfield mesh, wall, primitive; an upper playfield is one of these) is
+  built by the same feature build, and a part's hole is cut in whatever host its key names (meshholes.h: playfield, wall or primitive; ramps
+  refused, to-do 13.3), so shape fitting runs on an upper playfield as on the main one.
+  P1a BUILT (runs/2026-12-09-author-curves/p1a.md, p1a2.md; uncommitted, p1a2.patch on 30d39e6bf): 263 shapes on five tables, each within the
+  float band of its faces; stress Corner_13 a cylinder of 0.8096 mm (its face circle); play byte-identical; load +6-22 ms. Fold curvature
+  measured across the edge (the centres' spacing along the edge depends on the triangulation: it split cylinders at diagonal seams).
+  KNOWN LIMIT (user 2026-12-09, speak.md): the flat band is set at the world size; a mesh whose own coordinates are larger (a scaled primitive)
+  has rounding noise above it, read as tiny bends that split one cone into pieces (Gorgar Primary_speakers: 8 and 25 pieces, out of the
+  ball's reach). Pieces of one shape meet smoothly; a piece that fails its check stays faces (a step up to its sagitta). Not changed: a band
+  from each mesh's own size would also change flat-region merging on every table. Revisit if a reachable mesh shows it.
+  P1b settled with the user 2026-12-10 (the P1b coder's item 0, runs/2026-12-09-author-curves/p1b.md): (1) each shape is read along its own
+  axis, which the fit finds (the saved record must keep it; the cut reads assumed vertical); (2) the side comes from the ball's position, never
+  the face winding (Q3): centre farther from the axis than the surface is outside (convex), nearer is inside (concave); a thin open tube is
+  read from whichever side the ball is on; no special case for a tube narrower than the ball; (3) outside a cone: one point contact by the
+  shared law with the cone's curvatures; inside a chamfer: the ring read (R3) as today; (4) an arc under 360 deg ends at the middle line of
+  its first and last face, where check d makes that face tangent to it; the faces' outer halves stay flat (a tangent seam, never an edge
+  contact) and meet their neighbours at the drawn edges as today (figures/author_halftube_ends.svg). (5) ends: an end square to the axis
+  is a circle, read as a cut's rim (R1) with the cap's outline tested as that circle; a shape with an end not square to the axis (its end
+  vertices not all at one axial position within the band plus the fitted axis's own tilt band times the radius: band (1 + r / h), h the
+  faces' smallest height, as for the normal check, lead 2026-12-10) stays faces, counted in the load log (user 2026-12-10).
+  A6. One path: fixed meshes, translating meshes and the jet bumper's base and cap take the same build and read. (AGREED by the user 2026-12-09)

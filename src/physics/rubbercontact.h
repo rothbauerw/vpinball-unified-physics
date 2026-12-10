@@ -1315,6 +1315,12 @@ namespace RubberContact
    //   a - rho, normal -e_rho, the groove's form r = -rho, t = z, k2' = 0
    // 4 a rim loop (brief_ring2 L1): the closed loop *loop (RimLoop, below): lines and circle arcs, each segment's sides its own (LoopSeg); read as a ring (LoopSpansOf), its point
    //   foot the loop's nearest point (sharp, the segment's sides), the top region's outline decided by it (CurveDecides). c, a, a0, da, sr .. nz unused
+   // 5 an author's cylinder (P1b, mesh_curves; StaticSurfaceDesign 12.5 'P1b settled'): radius a about its own axis u through c (frame e1, e2), held over z0 <= (x - c) . u <= z1
+   //   and its arc; read from the side c is on: outside convex (distance rho - a, normal e_rho, r = rho, k1s = 1/a), inside concave (a wall's: a - rho, -e_rho, r = -rho, -1/a);
+   //   its ends are circle edges (kind 0 in its frame)
+   // 6 an author's cone (P1c, mesh_curves; settled 3): kind 2's cone in its own frame (axis u through c, e1, e2; z along u from c), radius ai at z0 to a > ai at z1; read from the
+   //   side c is on (CurveRingAt): on its concave side (inside, m = (-gz, gr) / gl) the ring read (R3) as kind 2; outside one point contact (CurveFootOf: the foot on its generator
+   //   in c's half-plane, the normal -m, r the normal line's distance to the axis rq / cos + f, t the generator, k1s = cos / rq around, 0 along it); its ends circle edges
    struct RimLoop;
    struct CurveShape
    {
@@ -1332,6 +1338,7 @@ namespace RubberContact
       int regionOut = 1;
       double bLo = 0.0, bHi = 0.0;
       std::shared_ptr<const RimLoop> loop;   // kind 4 (brief_ring2 L1): its loop (built at load, shared by copies; never changed after)
+      int tag = 0;   // a label only (VPX_GROUP_JAC_FILE's contact words; no law reads it): kind 0, 1 an author shape's end ring, 2 a ring two author shapes share (P1e join); 0 a cut's
    };
    // a curved feature's foot at c: q its nearest point, f = |c - q| (a wall: a - rho), n (surface -> c), the node's r, t and k2' (BarNode), the surface's principal curvatures for
    // the Hertz radius (k1s across, k2s along, + convex toward the ball; a sharp edge's across left to the caller's blend over the side normals nf[0 .. nSide)), cone: c inside its
@@ -1344,12 +1351,35 @@ namespace RubberContact
       int nSide = 0;
       V3 nf[2];
    };
+   // a cone's (kind 2 a cut's chamfer, world z; kind 6 an author's, its own frame) axis, c's coordinate along it, and its point at radius r along er, axial z
+   inline V3 ConeAx(const CurveShape &s) { return s.kind == 2 ? V3(0.0, 0.0, 1.0) : s.u; }
+   inline double ConeZ(const CurveShape &s, const V3 &c) { return s.kind == 2 ? c.z : (c - s.c).Dot(s.u); }
+   inline V3 ConeAt(const CurveShape &s, const V3 &er, const double r, const double z) { return s.kind == 2 ? V3(s.c.x, s.c.y, 0.0) + er * r + V3(0.0, 0.0, z) : s.c + er * r + s.u * z; }
+   // a cone's signed distance from c to its generator line in c's half-plane along m = (-gz, gr) / gl (> 0: the concave side, inside)
+   inline double ConeSide(const CurveShape &s, const V3 &c)
+   {
+      const V3 dc = c - s.c;
+      const double dx = dc.Dot(s.e1), dy = dc.Dot(s.e2), rho = std::sqrt(dx * dx + dy * dy), gr = s.a - s.ai, gz = s.z1 - s.z0, gl = std::sqrt(gr * gr + gz * gz);
+      return gl > 0.0 ? ((rho - s.ai) * -gz + (ConeZ(s, c) - s.z0) * gr) / gl : 0.0;
+   }
+   // a curved feature read as a ring at c (circle edges, rim loops, chamfer cones; an author's cone on its concave side, settled 3); else the point read (CurveFootOf)
    inline double CurveAngOff(const double phi, const double a0)   // phi - a0 in [0, 2 pi)
    {
       constexpr double k2Pi = 6.283185307179586;
       double d = std::fmod(phi - a0, k2Pi);
       return d < 0.0 ? d + k2Pi : d;
    }
+   // P1d (arcs): c's azimuth in a shape's frame lies in its arc a0 .. a0 + da (a whole shape: always; within 1e-9 m of the axis e1's azimuth, as CurveFootOf's kRingAxis)
+   inline bool CurveInArc(const CurveShape &s, const V3 &c)
+   {
+      if (s.da >= 6.283185307179586 - 1e-12)
+         return true;
+      const V3 dc = c - s.c;
+      const double dx = dc.Dot(s.e1), dy = dc.Dot(s.e2);
+      return CurveAngOff(dx * dx + dy * dy > 1e-18 ? std::atan2(dy, dx) : 0.0, s.a0) <= s.da;
+   }
+   // (P1d: an author's arc of a cone is a ring only where c's azimuth lies in its arc; off it the read is not this shape's: CurveFootOf's arc test)
+   inline bool CurveRingAt(const CurveShape &s, const V3 &c) { return s.kind == 0 || s.kind == 4 || s.kind == 2 || (s.kind == 6 && ConeSide(s, c) > 0.0 && CurveInArc(s, c)); }
    // ---- rim loop (brief_ring2 L1, L2; StaticSurfaceDesign 8 R1, R2): a cut's rim as ONE closed loop of segments in the horizontal plane z, counter-clockwise around the hole (the
    // hole on its left): straight sides (lines) and circle arcs (rounded corners, slot ends, the slot ramp's parabola as a chain of arcs). At each point: tg the direction of travel,
    // out = (tg.y, -tg.x, 0) the unit plan normal into the top, z up; each segment's sides (up to 2) as (out, z) components (as CurveShape's sr, sz, nr, nz on (e_rho, u))
@@ -1526,6 +1556,42 @@ namespace RubberContact
          o.cone = o.f > 1e-12;
          return true;
       }
+      if (s.kind == 5)   // author shapes P1b: an author's cylinder about its own axis u (frame e1, e2), c at its axis's start, held over z0 <= (c - s.c) . u <= z1; its side from c (settled 2)
+      {
+         const double tz = dc.Dot(s.u);
+         if (tz < s.z0 || tz > s.z1)
+            return false;
+         const double sg = rho >= s.a ? 1.0 : -1.0;   // (outside: convex, distance rho - a, normal e_rho, BarNode r = rho; inside: concave, as a wall)
+         o.q = s.c + ez * tz + er * s.a;
+         o.f = sg * (rho - s.a);
+         o.n = er * sg;
+         o.t = ez;
+         o.r = sg * rho;
+         o.k1s = sg / s.a;
+         o.cone = o.f > 1e-12;
+         return true;
+      }
+      if (s.kind == 6)   // author shapes P1c: an author's cone in its frame, held where c's foot on its generator (c's half-plane) lies on it; its side from c (settled 2, 3)
+      {
+         const double gr = s.a - s.ai, gz = s.z1 - s.z0, gl = std::sqrt(gr * gr + gz * gz), tz = dc.Dot(s.u);
+         if (!(gl > 0.0))
+            return false;
+         const double spf = ((rho - s.ai) * gr + (tz - s.z0) * gz) / (gl * gl);
+         if (spf < 0.0 || spf > 1.0)
+            return false;
+         const double rq = s.ai + spf * gr, zq = s.z0 + spf * gz, mr = -gz / gl, mz = gr / gl, dp = ConeSide(s, c);
+         const double sg = dp > 0.0 ? -1.0 : 1.0;   // (outside: convex, normal -m; inside: concave, m)
+         if (!(rq > 0.0))
+            return false;
+         o.q = s.c + ez * zq + er * rq;
+         o.f = std::abs(dp);
+         o.n = (er * mr + ez * mz) * -sg;
+         o.t = (er * gr + ez * gz) / gl;
+         o.r = sg * (rq / -mr + sg * o.f);   // (the normal line's distance to the axis: rq / cos + f outside, -(rq / cos - f) inside; a cylinder's rho)
+         o.k1s = sg * -mr / rq;              // (around: cos(half-angle) / rq; along the generator 0)
+         o.cone = o.f > 1e-12;
+         return true;
+      }
       if (c.z < s.z0 || c.z > s.z1)   // kind 1, a wall
          return false;
       o.q = V3(s.c.x, s.c.y, c.z) + er * s.a;
@@ -1633,10 +1699,10 @@ namespace RubberContact
       const V3 er = s.e1 * ct + s.e2 * st, ep = s.e2 * ct - s.e1 * st;
       for (int e = 0; e < 9; e++)
          L.hCC[e] = e % 4 == 0 ? 2.0 : 0.0;
-      if (s.kind == 2)   // a cone: d = c - P0(th) (P0 its generator's start), g its unit generator, p = d . g; h = d . d - p^2, J = rq = ai + p gr / gl
+      if (s.kind == 2 || s.kind == 6)   // a cone: d = c - P0(th) (P0 its generator's start), g its unit generator, p = d . g; h = d . d - p^2, J = rq = ai + p gr / gl (P1c: kind 6 in its frame)
       {
          const double gr = s.a - s.ai, gz = s.z1 - s.z0, gl = std::sqrt(gr * gr + gz * gz), k = gr / gl;
-         const V3 ez(0.0, 0.0, 1.0), d = c - (V3(s.c.x, s.c.y, s.z0) + er * s.ai), g = (er * gr + ez * gz) / gl;
+         const V3 ez = ConeAx(s), d = c - (s.kind == 2 ? V3(s.c.x, s.c.y, s.z0) + er * s.ai : s.c + er * s.ai + ez * s.z0), g = (er * gr + ez * gz) / gl;
          const V3 dT = ep * -s.ai, dTT = er * s.ai, gT = ep * k, gTT = er * -k;
          const double p = d.Dot(g), pT = dT.Dot(g) + d.Dot(gT), pTT = dTT.Dot(g) + 2.0 * dT.Dot(gT) + d.Dot(gTT);
          L.h = d.Dot(d) - p * p;
@@ -1742,7 +1808,7 @@ namespace RubberContact
       fail = false;
       if (s.kind == 4)
          return LoopSpansOf(s, c, R, sp, nds);
-      if (s.kind == 2)
+      if (s.kind == 2 || s.kind == 6)
          return ConeSpansOf(s, c, R, sp, nds, fail);
       if (s.kind != 0)
          return 0;
@@ -2073,7 +2139,7 @@ namespace RubberContact
       constexpr double kPi = 3.141592653589793;
       fail = false;
       const V3 dc = c - s.c;
-      const double dx = dc.Dot(s.e1), dy = dc.Dot(s.e2), zc = c.z, rho = std::sqrt(dx * dx + dy * dy);
+      const double dx = dc.Dot(s.e1), dy = dc.Dot(s.e2), zc = ConeZ(s, c), rho = std::sqrt(dx * dx + dy * dy);   // (P1c: kind 6 in its own frame)
       const double gr = s.a - s.ai, gz = s.z1 - s.z0, gl = std::sqrt(gr * gr + gz * gz);
       if (!(gl > 0.0) || !(gr > 0.0))
          return 0;
@@ -2115,32 +2181,78 @@ namespace RubberContact
       // brief_ringgrad: the ends (RingEnd): phi_c's; a free end by its implicit form: the root of f = R^2 (h = R^2) or the foot's limit (sp = 0: J = ai); 0 .. where the whole
       // cone touches (the ends phi_c -+ pi)
       const RingEnd eAz = rho > 1e-12 ? RingEndAzimuth(s.e1, s.e2, dc) : RingEnd();
-      RingEnd eLo = eAz, eHi = eAz;
       static const double gt[3] = { -0.7745966692414834, 0.0, 0.7745966692414834 }, gw[3] = { 5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0 };
-      RingSpan &S = sp[0];
+      // P1d (arcs): an author's cone under 360 deg (kind 6, da < 2 pi) cuts the span to its arc as a circle edge's arc (RingSpansOf kind 0): the piece about phi_c, and the span's
+      // part past the arc's gap (wrapped by 2 pi) a second span split at its middle; an arc's end fixed (zero slope), the span's own end free; the whole cone touching: the arc
+      // whole about phi_c. Spans in offsets from a0 (l, h), angles phi_c + (offset - oc)
+      constexpr double k2Pi = 6.283185307179586;
+      const bool whole = s.kind != 6 || s.da >= k2Pi - 1e-12, freeEnds = rho > 1e-12 && half < kPi && x0 > -1.0;
+      const double oc = whole ? 0.0 : CurveAngOff(phiC, s.a0);
+      double L[2] = { -half, 0.0 }, H[2] = { half, 0.0 };   // (offsets from phi_c)
+      int ns = 1;
+      if (!whole)
+      {
+         if (oc > s.da)
+            return 0;   // (c's azimuth off the arc: not this shape's, CurveRingAt)
+         if (half >= kPi)
+         {
+            L[0] = -oc;
+            H[0] = s.da - oc;
+         }
+         else
+         {
+            L[0] = std::max(0.0, oc - half) - oc;
+            H[0] = std::min(s.da, oc + half) - oc;
+            double l1 = 0.0, h1 = 0.0;
+            if (oc - half < 0.0)
+            {
+               l1 = oc - half + k2Pi;
+               h1 = s.da;
+            }
+            else if (oc + half > k2Pi)
+            {
+               l1 = 0.0;
+               h1 = std::min(s.da, oc + half - k2Pi);
+            }
+            if (h1 > l1)
+            {
+               L[1] = l1 - oc;
+               H[1] = h1 - oc;
+               ns = 2;
+            }
+         }
+      }
+      for (int j = 0; j < ns; j++)
+      {
+      RingSpan &S = sp[j];
+      const double l = oc + L[j], h = oc + H[j];   // (offsets from a0; a whole cone: -half .. half)
+      const bool held = L[j] <= 0.0 && H[j] >= 0.0;
+      RingEnd eLo, eHi;   // (an arc's end fixed: zero)
+      if (freeEnds && (whole || l > 0.0))
+         eLo = RingEndFree(s, -1, phiC + L[j], c, x0 == xL);
+      if (freeEnds && (whole || h < s.da))
+         eHi = RingEndFree(s, -1, phiC + H[j], c, x0 == xL);
+      if (whole && !freeEnds)
+         eLo = eHi = eAz;
+      const RingEnd eMid = held ? eAz : RingEndMean(eLo, eHi);
       S.n0 = (int)nds.size();
       S.nn = RingSpan::kN;
-      S.lo = phiC - half;
-      S.mid = phiC;
-      S.hi = phiC + half;
-      S.closed = half >= kPi;
-      if (rho > 1e-12 && half < kPi && x0 > -1.0)
-      {
-         eLo = RingEndFree(s, -1, S.lo, c, x0 == xL);
-         eHi = RingEndFree(s, -1, S.hi, c, x0 == xL);
-      }
+      S.lo = phiC + L[j];
+      S.mid = held ? phiC : phiC + 0.5 * (L[j] + H[j]);
+      S.hi = phiC + H[j];
+      S.closed = whole && half >= kPi;
       for (int k = 0; k < RingSpan::kN; k++)
       {
          nds.emplace_back();
          RingNode &nd = nds.back();
-         const double a = k < 3 ? S.lo : phiC, b = k < 3 ? phiC : S.hi, hw = 0.5 * (b - a), ph = 0.5 * (a + b) + hw * gt[k % 3];
+         const double a = k < 3 ? S.lo : S.mid, b = k < 3 ? S.mid : S.hi, hw = 0.5 * (b - a), ph = 0.5 * (a + b) + hw * gt[k % 3];
          nd.hw = hw;
          nd.gq = k % 3;
-         RingNodeEnds(nd, k < 3 ? eLo : eAz, k < 3 ? eAz : eHi);
+         RingNodeEnds(nd, k < 3 ? eLo : eMid, k < 3 ? eMid : eHi);
          const double spk = std::min(1.0, std::max(0.0, spOf(std::cos(ph - phiC)))), rq = s.ai + spk * gr, zq = s.z0 + spk * gz;
          const V3 er = s.e1 * std::cos(ph) + s.e2 * std::sin(ph);
-         nd.q = V3(s.c.x, s.c.y, 0.0) + er * rq + V3(0.0, 0.0, zq);
-         nd.gen = (er * gr + V3(0.0, 0.0, gz)) / gl;
+         nd.q = ConeAt(s, er, rq, zq);
+         nd.gen = (er * gr + ConeAx(s) * gz) / gl;
          const V3 dv = c - nd.q;
          const double f2 = dv.Dot(dv);
          nd.f = std::sqrt(f2);
@@ -2150,7 +2262,8 @@ namespace RubberContact
          nd.th = ph;
          nd.seg = -1;
       }
-      return 1;
+      }
+      return ns;
    }
    struct RegionShape;
    struct PieceGeo

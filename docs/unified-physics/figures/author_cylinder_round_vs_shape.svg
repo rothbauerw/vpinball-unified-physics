@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" width="900" height="470" font-family="Segoe UI, Arial, sans-serif">
+  <rect width="900" height="470" fill="white"/>
+  <!-- Cross-section of a post / tube of radius 20 mm that an author drew with 12 flat faces. Scale 5 px per mm. -->
+  <!-- Panel 1: as drawn -->
+  <text x="150" y="40" text-anchor="middle" font-size="17" font-weight="bold">As drawn: 12 flat faces</text>
+  <text x="150" y="60" text-anchor="middle" font-size="13">a bump at every bend</text>
+  <circle cx="150" cy="230" r="100" fill="none" stroke="#3b6fd8" stroke-width="2" stroke-dasharray="6 5"/>
+  <polygon points="250,230 236.6,180 200,143.4 150,130 100,143.4 63.4,180 50,230 63.4,280 100,316.6 150,330 200,316.6 236.6,280" fill="#eee" stroke="#333" stroke-width="3"/>
+  <circle cx="150" cy="230" r="3" fill="#333"/>
+  <!-- Panel 2: rounded bends -->
+  <text x="450" y="40" text-anchor="middle" font-size="17" font-weight="bold">Every bend rounded</text>
+  <text x="450" y="60" text-anchor="middle" font-size="13">smooth, but a circle 0.68 mm too small</text>
+  <circle cx="450" cy="230" r="100" fill="none" stroke="#3b6fd8" stroke-width="2" stroke-dasharray="6 5"/>
+  <polygon points="550,230 536.6,180 500,143.4 450,130 400,143.4 363.4,180 350,230 363.4,280 400,316.6 450,330 500,316.6 536.6,280" fill="none" stroke="#bbb" stroke-width="1.5" stroke-dasharray="3 4"/>
+  <circle cx="450" cy="230" r="96.6" fill="#eef7ee" stroke="#1a9a4a" stroke-width="4"/>
+  <circle cx="450" cy="230" r="3" fill="#333"/>
+  <text x="450" y="365" text-anchor="middle" font-size="13" fill="#1a9a4a">radius 19.32 mm instead of 20</text>
+  <!-- Panel 3: true shape -->
+  <text x="750" y="40" text-anchor="middle" font-size="17" font-weight="bold">True shape: a cylinder</text>
+  <text x="750" y="60" text-anchor="middle" font-size="13">smooth and the right size</text>
+  <polygon points="850,230 836.6,180 800,143.4 750,130 700,143.4 663.4,180 650,230 663.4,280 700,316.6 750,330 800,316.6 836.6,280" fill="none" stroke="#bbb" stroke-width="1.5" stroke-dasharray="3 4"/>
+  <circle cx="750" cy="230" r="100" fill="#fdf1e3" stroke="#d27a14" stroke-width="4"/>
+  <circle cx="750" cy="230" r="3" fill="#333"/>
+  <text x="750" y="365" text-anchor="middle" font-size="13" fill="#d27a14">radius 20 mm, through the corners</text>
+  <!-- Legend and numbers -->
+  <line x1="60" y1="400" x2="100" y2="400" stroke="#3b6fd8" stroke-width="2" stroke-dasharray="6 5"/>
+  <text x="110" y="405" font-size="13">the post the author meant (radius 20 mm)</text>
+  <text x="60" y="428" font-size="13">How far rounding falls short (radius 20 mm): 8 faces 1.52 mm, 12 faces 0.68 mm, 24 faces 0.17 mm, 48 faces 0.04 mm.</text>
+  <text x="60" y="448" font-size="13">The bench's position limit is about 0.5 mm, so coarsely drawn posts and tubes need the true shape.</text>
+  <text x="450" y="466" text-anchor="middle" font-size="11" fill="#777">StaticSurfaceDesign 12.3 step 2 (lead 27, 2026-12-09): cross-section of a 20 mm post drawn with 12 faces; 5 px per mm</text>
+</svg>

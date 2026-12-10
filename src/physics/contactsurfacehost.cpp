@@ -4117,6 +4117,7 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
    {
       CoreSurf::g_feat = ContactSettings::Get().staticFeatures;
       CoreSurf::g_curves = CoreSurf::g_feat && ContactSettings::Get().staticCurves;   // (surface bundle: static_curves needs static_features)
+      CoreSurf::g_meshCurves = ContactSettings::Get().meshCurves;   // (author shapes P1a: built and logged only, read by nothing)
       if (CoreSurf::g_feat && CoreSurf::g_on <= 0)
       {
          CoreSurf::g_on = 1;
@@ -4271,6 +4272,8 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
       if (FeatureCompareOn() || CoreSurf::g_feat)   // static features piece 2 (compare mode; piece 4: static_features = 1): each mesh host's object (BuildAll keeps every mesh input and every tube that is not a cord band, in order) and its links
       {
          int k = 0, unoriented = 0, tjDropped = 0, tjMixed = 0, runSplits = 0, merges = 0;
+         long rgN = 0, rgV = 0, rgE = 0, rgC = 0, rgR = 0, rgShortE = 0, rgShortC = 0, cnN = 0, cnV = 0, cnE = 0, cnC = 0, cnR = 0;   // (P1c: cnX the cones' ends of them)
+         long arN = 0, arV = 0, arE = 0, arC = 0, arR = 0, arShortE = 0, arShortC = 0, smN = 0, smV = 0, smE = 0, smC = 0, jnN[3] = {}, jnV = 0, jnE = 0, jnC = 0, jnShortE = 0, opN = 0, opShortE = 0, aoN = 0, aoShortE = 0;   // (P1k: open ends and joined rings apart from 'fewer') (P1e: shared rings by type) (P1d: arc ends apart (an open polyline: n - 1 edges); the middle lines)   // author shapes P1b: end rings, their ring vertices, what they took, rings short of their polygon
          for (size_t i = 0; i < in.size(); i++)
          {
             if (in[i].tris == nullptr && (in[i].pts == nullptr || in[i].band))
@@ -4286,6 +4289,77 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
                   PLOGI << "Feature build: object " << in[i].name << ": cut " << m.hole << " rim loop: " << m.lines << " lines, " << m.arcs << " arcs, " << m.chained << " ramp chain arcs (" << m.chainFail
                         << " ramp pieces as 64 chords: no arc chain within 2 um), band " << m.band * 1e3 << " mm, bottom loop " << (m.botCurve >= 0 ? 1 : 0) << ": polygon edges taken " << m.edges
                         << ", corners taken " << m.corners << ", top regions whose outline the loop decides " << m.regions;
+               {
+                  // author shapes P1b: each read shape end's ring, counted here after BuildFeatLinks marked it (a closed ring of n welded vertices: n polygon edges, n corners)
+                  static const bool ringLog = []() { const char *const e = getenv("VPX_MESH_SHAPE_LOG"); return e != nullptr && atoi(e) == 1; }();
+                  const CoreSurf::Features &fr = CoreSurf::TheWorld().objs[k].feat;
+                  for (const CoreSurf::Features::MeshSeam &m : fr.meshSeams)   // P1d: the arcs' middle lines
+                  {
+                     smN++;
+                     smV += (long)m.v.size();
+                     smE += m.edges;
+                     smC += m.corners;
+                  }
+                  for (const CoreSurf::Features::MeshRing &m : fr.meshRings)
+                  {
+                     const int n = (int)m.v.size();
+                     if (m.arc)   // P1d: an arc's end ring, counted apart: n vertices, n - 1 polygon edges, n corners
+                     {
+                        arN++;
+                        arV += n;
+                        arE += m.edges;
+                        arC += m.corners;
+                        arR += m.regions;
+                        // P1k (brief_pivot.md 2): 'fewer' only for an end with a neighbour face to take (cap / plane); an open end on its own
+                        const bool openA = fr.curves[m.circle].regionOut == 0;
+                        aoN += openA ? 1 : 0;
+                        aoShortE += openA && m.edges < n - 1 ? 1 : 0;
+                        arShortE += !openA && m.edges < n - 1 ? 1 : 0;
+                        arShortC += !openA && m.corners < n ? 1 : 0;
+                        if (ringLog)
+                        {
+                           const RubberContact::CurveShape &c = fr.curves[m.circle];
+                           PLOGI << "Feature build: object " << in[i].name << ": shape arc end (" << (m.cone ? "cone" : "cylinder") << ") r " << c.a * 1e3 << " mm, arc " << c.da * 180.0 / M_PI << " deg from " << c.a0 * 180.0 / M_PI << " deg, "
+                                 << (c.regionOut < 0 ? "cap inside" : c.regionOut > 0 ? "plane outside" : "open") << ", " << n << " ring vertices: polygon edges taken " << m.edges << ", corners taken " << m.corners << ", region outlines decided " << m.regions;
+                        }
+                        continue;
+                     }
+                     rgN++;
+                     rgV += n;
+                     rgE += m.edges;
+                     rgC += m.corners;
+                     rgR += m.regions;
+                     // P1k (brief_pivot.md 2): 'fewer' only for a ring with a neighbour face to take (cap / plane); open ends and joined rings (counted in their end rings by
+                     // design) on their own
+                     const bool openR = m.join == 0 && fr.curves[m.circle].regionOut == 0;
+                     opN += openR ? 1 : 0;
+                     opShortE += openR && m.edges < n ? 1 : 0;
+                     jnShortE += m.join > 0 && m.edges < n ? 1 : 0;
+                     rgShortE += m.join == 0 && !openR && m.edges < n ? 1 : 0;
+                     rgShortC += m.join == 0 && !openR && m.corners < n ? 1 : 0;
+                     if (m.join > 0)   // P1e: a ring two read shapes share, by type
+                     {
+                        jnN[m.join - 1]++;
+                        jnV += n;
+                        jnE += m.edges;
+                        jnC += m.corners;
+                     }
+                     if (m.cone)
+                     {
+                        cnN++;
+                        cnV += n;
+                        cnE += m.edges;
+                        cnC += m.corners;
+                        cnR += m.regions;
+                     }
+                     if (ringLog)
+                     {
+                        const RubberContact::CurveShape &c = fr.curves[m.circle];
+                        PLOGI << "Feature build: object " << in[i].name << ": shape end ring (" << (m.cone ? "cone" : "cylinder") << ") r " << c.a * 1e3 << " mm, " << (m.join == 1 ? "joined to a cylinder (cylinder-cylinder)" : m.join == 2 ? "joined (cone-cylinder)" : m.join == 3 ? "joined to a cone (cone-cone)" : c.regionOut < 0 ? "cap inside" : c.regionOut > 0 ? "plane outside" : "open")
+                              << ", " << n << " ring vertices: polygon edges taken " << m.edges << ", corners taken " << m.corners << ", region outlines decided " << m.regions;
+                     }
+                  }
+               }
                for (const CoreSurf::GrooveFeat &g : CoreSurf::TheWorld().objs[k].feat.grooves)   // piece 5a
                   PLOGI << "Feature build: object " << in[i].name << ": groove " << g.name << ": floor faces replaced " << g.faces << ", rim / end edges bounding it " << g.rimEdges << ", corners " << g.rimCorners;
                {
@@ -4328,6 +4402,17 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
          }
          PLOGI << "Feature compare: edge feature sides without an in-plane direction (piece 2b's pressing test passes them): " << unoriented << "; piece 3: T-junction edges dropped " << tjDropped
                << ", runs only partly across in the region (kept) " << tjMixed << ", collinear merges " << merges << ", chains cut at the chord test " << runSplits;
+         if (CoreSurf::g_meshCurves)
+            PLOGI << "Mesh shapes read in play (P1b): end rings " << rgN << " (ring vertices " << rgV << "): polygon edges taken " << rgE << ", corners taken " << rgC << ", region outlines decided " << rgR
+                  << "; rings with a cap / plane taking fewer edges than their polygon " << rgShortE << ", fewer corners " << rgShortC << "; open ends " << opN << " (taking fewer edges " << opShortE
+                  << "), joined rings taking fewer edges " << jnShortE << "; of them cone ends " << cnN << " (ring vertices " << cnV << "): edges " << cnE << ", corners " << cnC << ", regions " << cnR;
+         if (CoreSurf::g_meshCurves)
+            PLOGI << "Mesh shapes read in play (P1e): rings two read shapes share " << jnN[0] + jnN[1] + jnN[2] << " (cylinder-cylinder " << jnN[0] << ", cone-cylinder " << jnN[1] << ", cone-cone " << jnN[2]
+                  << "; ring vertices " << jnV << "): polygon edges taken " << jnE << ", corners taken " << jnC << " (counted in the end rings above; convex or concave is the ball's side, each read)";
+         if (CoreSurf::g_meshCurves)
+            PLOGI << "Mesh shapes read in play (P1d): arc end rings " << arN << " (ring vertices " << arV << "): polygon edges taken " << arE << ", corners taken " << arC << ", region outlines decided " << arR
+                  << "; arc ends with a cap / plane taking fewer edges than their polygon (n - 1) " << arShortE << ", fewer corners " << arShortC << "; open arc ends " << aoN << " (taking fewer edges " << aoShortE << "); middle lines " << smN << " (vertices " << smV << "): edges taken " << smE << ", corners taken " << smC
+                  << " (a middle line's end corners: taken by its end ring first)";
       }
    }
    if (atLoad && g.built)

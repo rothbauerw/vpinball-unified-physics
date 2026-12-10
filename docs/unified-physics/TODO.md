@@ -15,7 +15,7 @@ G4. Contact system runs once per 1 ms cycle, not per stock sub-interval.
 Core (1.55): EngineDesign 8 approved; pieces 1 (law) and 2 (surfaces) committed ceb4bd2a0; hit/step patches there off until decided.
 Core next: ring out of hold. Later: rest friction at 1 ms (F4). Reads (ReadsDesign): all built; open: timing (no gain seen in play).
 Turn table test 4 (1.43, GapTurnDesign): gap_turn + ball_guess_kept committed ea1b1a7a4 (contact 888 -> 459 us/cycle). Faults (user 12-08: none allowed): pair form 9452ba05a, magnet reach 8dc701891; open 1.68 (Newton at the friction kink). runs/2026-12-08-lead/log.md.
-Static surfaces (1.64, StaticSurfaceDesign 9, plan and open list there): wt-bench-2 = 9f7e2682c + s2b.patch (VPXBench_s2b). Steps 1-2 done but the stand-up still freezes balls (since the radius-exact read). Next: trace it. runs/2026-12-08-surface-lead/log.md end.
+Static surfaces (1.64, StaticSurfaceDesign 9-11): 3a done (6f06b937f, 571eb7c1f). Author curves (12): shapes only; P1a, P1b, 1.70, then 4.5. Cost run at end. Stand-up halvings 15 -> 24 not chased (user 12-09: stand-up model incomplete). runs/2026-12-08-surface-lead/log.md end.
 Jet bumpers (section 4): ring overhaul (4.2) waits on the user. runs/2026-12-07-skirt-lead/log.md.
 Step halvings (1.42, 1.50): averaged push (push_average, bca6c9925) cleared stress v2 76690 and 249784 (tested on 2df841ee4, not on 6988fb3e1). Cost not run. Rest: 1.50 below. runs/2026-11-23-lead19/log.md.
 Drop targets: branch drop-axis (wt-drop-axis, not merged). PAUSED (user 11-22): hits 15-30x over 30 us. To be rewritten on the shared path to ModelStandards; drop-axis code not reused (user 11-22). DropTargetDesign 6 STATUS.
@@ -45,6 +45,10 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 54. Playfield and turntable damp the bounce by their own alpha law (contacthost.cpp LoadPlayfieldSettings, TurntableSettings); every other hard surface uses the viscoelastic law: use the shared one (user 2026-11-21). Needs a playfield restitution (see 9.7).
 53. One 'on the stop' rule for the engine (design 1.52 Q7): 35 checks and 5+ nearness constants decide it today (runs/2026-11-21-onstop-read/onstop.md). Paper first.
 64. Static surfaces (StaticSurfaceDesign 7): pieces 4-5 (curves) left; see Now.
+70. Path recheck takes a curved feature (cut rim) as reached on its box alone (contactsurfacehost.cpp PathReach): a needless re-solve. Exact-safe test from the end distances. After shapes in play.
+72. P6 contact identity (StaticSurfaceDesign 11.2, step 3b): a ball crossing the join of two author shapes (cup cones) splits its friction in two and loses load (0.22 of 0.72 N, runs/2026-12-09-author-curves/cupgroup.md). Check 3b keeps one contact there. No link patch (user 12-10).
+71. Rubber band round a post (cordfixed.h PostShape::Probe ~1052) gives no depth Hessian or normal turning (nh 0): band rows miss up to 2.7 % of their slope (runs/2026-12-09-author-curves/jacdiag.md). Fix: exact torus slopes via NormalSlope; gate: per-contact check on a band.
+69. Author mesh reduction and fold rounding (StaticSurfaceDesign 12.3, 12.5 P2-P3; agreed designs): PARKED by the user 12-09 (modifying meshes too risky).
 66. Contact radius accuracy (runs/2026-12-07-static-paper 5-7): EffectiveRadius lacks Hertz's elliptic correction (7-14 % soft on oval contacts); KappaEff (bumper, cap, rod, autoplunger) is not Hertz (+36-150 %); a touch keeps its start radius across an edge (rule along the ball-centre path).
 58. Rolling resistance on every hard surface (user 12-05): only the playfield has the 0.003 floor (contacthost.h:44).
 55. Cost of a ball: 21 us/cycle on the bench (stock 2.5), ~90 in play; the step breakdown (step-inventory) predates the massless skirt and touch_predict: re-measure on the head. Bounce: one impulse at touch. Evaluations per object per cycle up to 598 (Hgo2_19, time3).
@@ -90,6 +94,7 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 
 ## 8. Testing
 1. Accuracy bench: add speed error (arrival timing). 24 bounce step faults, all under 1 mm, parked by the user (judge_RA3).
+15. Accuracy bench at zero faults (user 12-09): by the accepted 11-10 rule 153 of 748 hits (head 156; 11-10: 71), 99 on rubbers. The 1 us vs 0.5 us reference gap grew 370x since 11-10 (median 9e-7 -> 3.5e-4): find why.
 5. MCP server (later).
 14. Play faults the tests missed (user 12-08, older than today's commits): 'found inside playfield' warnings, a kicker (hole not cut) not working, turntable stalls, energy steps. Build a regression set that plays every part kind on the user's tables; later.
 11. Accuracy bench for moving parts: real hits on flipper bats, jet bumpers, gates, spinners, wire switches and sling plates, judged by impulse against the 1 us reference as the static bench is (today's 750 hits are static surfaces only).

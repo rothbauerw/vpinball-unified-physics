@@ -7840,8 +7840,9 @@ namespace GroupStep
       // coordinate with an unknown "  jac p<p> c<c> q<i> (round <r>): qq a/f1/f10/f100" (its own diagonal), and per ball "    row q vs b<i>:" and "    col q in b<i>:" with
       // six a/f1/f10/f100 (the ball's move x y z, spin x y z). a: the solve's own Jacobian, f1/f10/f100: the differences at 1, 10, 100 times the step. No cap: the window bounds it.
       // Also per round, after the JACQ line (static features piece 4c: the static contacts judged as the parts'): each contact of the round's Eval "  con b<i> with <surface (shape
-      // s) | part p (shape s) | ball j> pieces <its end probe's pieces by PieceGeo kind, sorted: R region, E edge / segment, C corner / joint / point, F face, P plane; - none> np <peaks>
-      // N <N> <slide|stick> d1 <um>", then per ball i and ball j "  jacb b<i> b<j> r<a>:" with six a/f1/f10/f100 (ball i's row a against ball j's move x y z, spin x y z)
+      // s) | part p (shape s) | ball j> pieces <its end probe's pieces by PieceGeo kind, sorted: R region, E edge / segment, C corner / joint / point, F face, P plane, G groove; a
+      // curved feature o circle edge, w hole wall, k cut cone, l rim loop, Y author cylinder, K author cone; - none> np <peaks> N <N> <slide|stick> d1 <um> kind <the pieces' kinds in
+      // words, comma-separated (no pieces: the shape's, e.g. band (post wrap))> [obj <its owner's name>]", then per ball i and ball j "  jacb b<i> b<j> r<a>:" with six a/f1/f10/f100 (ball i's row a against ball j's move x y z, spin x y z)
       static FILE *JacFile()
       {
          static FILE *const f = []() -> FILE * { const char *const e = getenv("VPX_GROUP_JAC_FILE"); return e != nullptr && e[0] != 0 ? fopen(e, "w") : nullptr; }();
@@ -12220,18 +12221,59 @@ namespace GroupStep
                      snprintf(with, sizeof with, "part %d (shape %d)", sp, it.s);
                   else
                      snprintf(with, sizeof with, "surface (shape %d)", it.s);
+                  // each piece's kind in words (curved features: o cut rim / author end ring, w hole wall, k cut cone, l rim loop, Y author cylinder, K author cone)
+                  const auto pieceWord = [](const RubberContact::PieceGeo &g) -> const char * {
+                     if (g.kind == 6 && g.cur != nullptr)
+                     {
+                        const RubberContact::CurveShape &s = *g.cur;
+                        const bool arc = s.da < 2.0 * kPi - 1e-9;
+                        switch (s.kind)
+                        {
+                        case 0: return s.tag == 2 ? "shared ring (join)" : s.tag == 1 ? (s.nSide < 2 ? "shape ring (open)" : s.regionOut < 0 ? "shape ring (cap)" : "shape ring (plane)") : "cut rim";
+                        case 1: return "hole wall";
+                        case 2: return "cut cone";
+                        case 4: return "rim loop";
+                        case 5: return arc ? "author cylinder arc" : "author cylinder";
+                        case 6: return arc ? "author cone arc" : "author cone";
+                        default: return "curve ?";
+                        }
+                     }
+                     switch (g.kind)
+                     {
+                     case 0: return "region plane";
+                     case 1: return "edge / segment";
+                     case 2: return "corner / joint";
+                     case 3: return "mesh face";
+                     case 4: return "polygon face";
+                     case 5: return "groove";
+                     default: return "piece ?";
+                     }
+                  };
+                  std::string words;
                   int nk = 0;
                   for (int q = 0; q < h1.npc && nk < 16; q++)
                   {
-                     const int gk = h1.pd[q].g.kind;
-                     kinds[nk++] = gk == 6 && h1.pd[q].g.cur != nullptr ? "ow"[h1.pd[q].g.cur->kind] : gk >= 0 && gk <= 5 ? "PECFRG"[gk] : '?';   // (surface bundle B: o circle edge, w hole wall)
+                     const int gk = h1.pd[q].g.kind, ck = gk == 6 && h1.pd[q].g.cur != nullptr ? h1.pd[q].g.cur->kind : -1;
+                     kinds[nk++] = gk == 6 ? (ck >= 0 && ck <= 6 ? "owk?lYK"[ck] : '?') : gk >= 0 && gk <= 5 ? "PECFRG"[gk] : '?';
+                     const std::string w = pieceWord(h1.pd[q].g);
+                     if (("," + words + ",").find("," + w + ",") == std::string::npos)
+                        words += (words.empty() ? "" : ",") + w;
                   }
                   std::sort(kinds, kinds + nk);
                   if (nk == 0)
                      kinds[nk++] = '-';
                   kinds[nk] = 0;
-                  snprintf(ln, sizeof ln, "  con b%d with %s pieces %s np %d N %.5g %s d1 %.5g um\n", it.a, with, kinds, h1.np, N, slipping ? "slide" : "stick", d1 * 1e6);
+                  if (words.empty())   // (no pieces: the shape's own kind)
+                  {
+                     const std::string tn = pr ? std::string("ball") : shape[it.s] != nullptr ? typeid(*shape[it.s]).name() : std::string("?");
+                     words = tn.find("PostShape") != std::string::npos ? "band (post wrap)" : tn.find("PlateTube") != std::string::npos ? "band (plate tube)"
+                           : tn.find("SkirtShape") != std::string::npos ? "jet skirt" : tn.find("RevolveShape") != std::string::npos ? "jet revolve" : tn.find("PlaneShape") != std::string::npos ? "plane"
+                           : tn.find("DiscGroup") != std::string::npos ? "disc part" : tn.find("HingeGroup") != std::string::npos ? "hinge part" : tn.find("SurfaceShape") != std::string::npos ? "surface (no piece)" : tn;
+                  }
+                  const std::string nm = !pr && shape[it.s] != nullptr ? shape[it.s]->Name() : std::string();
+                  snprintf(ln, sizeof ln, "  con b%d with %s pieces %s np %d N %.5g %s d1 %.5g um", it.a, with, kinds, h1.np, N, slipping ? "slide" : "stick", d1 * 1e6);
                   jacFileCon += ln;
+                  jacFileCon += " kind " + words + (nm.empty() ? std::string() : " obj " + nm) + "\n";
                }
                if (jacWinDump)   // VPX_GROUP_JAC_WINDOW: this contact's state at this Eval (read only)
                {

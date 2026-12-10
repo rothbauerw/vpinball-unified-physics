@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 420" width="900" height="420" font-family="Segoe UI, Arial, sans-serif">
+  <rect width="900" height="420" fill="white"/>
+  <!-- Cross-section of a half tube (a curved ramp floor) drawn with 6 flat faces (exaggerated; real ones need 16+ around), with flat lips each side. -->
+  <text x="450" y="30" text-anchor="middle" font-size="17" font-weight="bold">A half tube: where the cylinder ends</text>
+  <!-- flat lips (neighbours) -->
+  <line x1="130" y1="100" x2="250" y2="100" stroke="#333" stroke-width="5"/>
+  <line x1="650" y1="100" x2="770" y2="100" stroke="#333" stroke-width="5"/>
+  <!-- faces as drawn -->
+  <polyline points="250,100 276.8,200 350,273.2 450,300 550,273.2 623.2,200 650,100" fill="none" stroke="#aaa" stroke-width="2" stroke-dasharray="4 4"/>
+  <!-- outer half-faces kept flat -->
+  <line x1="250" y1="100" x2="263.4" y2="150" stroke="#333" stroke-width="5"/>
+  <line x1="636.6" y1="150" x2="650" y2="100" stroke="#333" stroke-width="5"/>
+  <!-- the cylinder, from the first face's middle to the last face's middle -->
+  <path d="M 263.4 150 A 193.2 193.2 0 0 0 636.6 150" fill="none" stroke="#1a9a4a" stroke-width="5"/>
+  <circle cx="263.4" cy="150" r="6" fill="#d27a14"/>
+  <circle cx="636.6" cy="150" r="6" fill="#d27a14"/>
+  <circle cx="250" cy="100" r="5" fill="#d33"/>
+  <circle cx="650" cy="100" r="5" fill="#d33"/>
+  <!-- ball -->
+  <circle cx="450" cy="233.2" r="60" fill="#ccc" stroke="#555" stroke-width="2"/>
+  <text x="450" y="238" text-anchor="middle" font-size="13">ball</text>
+  <!-- labels -->
+  <text x="40" y="170" font-size="13" fill="#d27a14">cylinder ends here, at the</text>
+  <text x="40" y="186" font-size="13" fill="#d27a14">middle of the first face:</text>
+  <text x="40" y="202" font-size="13" fill="#d27a14">the flat face lies along the</text>
+  <text x="40" y="218" font-size="13" fill="#d27a14">cylinder there, so no bump</text>
+  <line x1="215" y1="180" x2="257" y2="153" stroke="#d27a14" stroke-width="1.5"/>
+  <text x="40" y="70" font-size="13">outer half of the face stays flat;</text>
+  <text x="40" y="86" font-size="13" fill="#d33">red: the ordinary edge to the lip, as today</text>
+  <text x="680" y="170" font-size="13" fill="#1a9a4a">green: the cylinder</text>
+  <text x="680" y="186" font-size="13" fill="#1a9a4a">the ball reads</text>
+  <text x="680" y="210" font-size="13" fill="#888">dashed: the faces</text>
+  <text x="680" y="226" font-size="13" fill="#888">as drawn</text>
+  <text x="450" y="370" text-anchor="middle" font-size="13">The green curve touches every drawn face at its middle. At both ends it stops where it touches the end face,</text>
+  <text x="450" y="388" text-anchor="middle" font-size="13">and that face's outer half carries on flat to the lip. Ball path: lip, edge, flat half-face, smooth onto the curve.</text>
+  <text x="450" y="412" text-anchor="middle" font-size="11" fill="#777">StaticSurfaceDesign 12.4 e (lead 27, 2026-12-10): cross-section of a half tube drawn with 6 faces (exaggerated)</text>
+</svg>

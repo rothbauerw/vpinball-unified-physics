@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" width="900" height="470" font-family="Segoe UI, Arial, sans-serif">
+  <rect width="900" height="470" fill="white"/>
+  <!-- Cross-section of a curved surface the author drew with flat faces (3 faces of 30 deg, exaggerated so the bends show). -->
+  <!-- Left panel: today -->
+  <text x="225" y="40" text-anchor="middle" font-size="18" font-weight="bold">Today: flat faces</text>
+  <text x="225" y="62" text-anchor="middle" font-size="14">the ball feels a bump at every bend</text>
+  <path d="M 366.4 238.6 A 200 200 0 0 0 83.6 238.6" fill="none" stroke="#3b6fd8" stroke-width="2" stroke-dasharray="6 5"/>
+  <polyline points="366.4,238.6 276.8,186.8 173.2,186.8 83.6,238.6" fill="none" stroke="#333" stroke-width="4"/>
+  <circle cx="276.8" cy="186.8" r="6" fill="#d33"/>
+  <circle cx="173.2" cy="186.8" r="6" fill="#d33"/>
+  <circle cx="283.0" cy="163.6" r="24" fill="#bbb" stroke="#555" stroke-width="2"/>
+  <text x="300" y="130" font-size="13" fill="#d33">bend: a bump</text>
+  <line x1="298" y1="134" x2="281" y2="181" stroke="#d33" stroke-width="1.5"/>
+  <!-- Right panel: proposal -->
+  <text x="675" y="40" text-anchor="middle" font-size="18" font-weight="bold">Proposal: every bend rounded</text>
+  <text x="675" y="62" text-anchor="middle" font-size="14">the ball rolls on one smooth surface</text>
+  <path d="M 816.4 238.6 A 200 200 0 0 0 533.6 238.6" fill="none" stroke="#3b6fd8" stroke-width="2" stroke-dasharray="6 5"/>
+  <polyline points="816.4,238.6 726.8,186.8 623.2,186.8 533.6,238.6" fill="none" stroke="#aaa" stroke-width="2" stroke-dasharray="3 4"/>
+  <path d="M 816.4 238.6 L 771.6 212.7 A 193.2 193.2 0 0 0 578.4 212.7 L 533.6 238.6" fill="none" stroke="#1a9a4a" stroke-width="5"/>
+  <circle cx="771.6" cy="212.7" r="4" fill="#1a9a4a"/>
+  <circle cx="675" cy="186.8" r="4" fill="#1a9a4a"/>
+  <circle cx="578.4" cy="212.7" r="4" fill="#1a9a4a"/>
+  <circle cx="731.2" cy="170.2" r="24" fill="#bbb" stroke="#555" stroke-width="2"/>
+  <text x="790" y="160" font-size="13" fill="#1a9a4a">rounding starts and</text>
+  <text x="790" y="176" font-size="13" fill="#1a9a4a">ends mid-face</text>
+  <line x1="788" y1="180" x2="774" y2="207" stroke="#1a9a4a" stroke-width="1.5"/>
+  <!-- Legend -->
+  <line x1="60" y1="330" x2="100" y2="330" stroke="#333" stroke-width="4"/>
+  <text x="110" y="335" font-size="14">the author's flat faces</text>
+  <circle cx="80" cy="360" r="6" fill="#d33"/>
+  <text x="110" y="365" font-size="14">a bend between two faces</text>
+  <line x1="60" y1="390" x2="100" y2="390" stroke="#3b6fd8" stroke-width="2" stroke-dasharray="6 5"/>
+  <text x="110" y="395" font-size="14">the curve the author meant</text>
+  <line x1="460" y1="330" x2="500" y2="330" stroke="#1a9a4a" stroke-width="5"/>
+  <text x="510" y="335" font-size="14">the surface the ball reads: each bend rounded</text>
+  <text x="510" y="353" font-size="14">just enough to blend one face into the next</text>
+  <text x="460" y="390" font-size="13" fill="#555">Bends drawn large here (3 faces); on a real mesh the</text>
+  <text x="460" y="407" font-size="13" fill="#555">rounded surface lies almost on the dashed curve.</text>
+  <text x="450" y="452" text-anchor="middle" font-size="12" fill="#777">StaticSurfaceDesign 12.2 A5 (lead 27, 2026-12-09): cross-section through a curved surface drawn with flat faces</text>
+</svg>

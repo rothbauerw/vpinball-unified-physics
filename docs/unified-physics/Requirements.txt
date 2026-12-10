@@ -345,3 +345,11 @@ L. STATIC SURFACES (to-do 1.64; all items AGREED with the user 2026-12-07; desig
 5. Exact shapes the engine makes: playfield cuts (groove, kicker holes, slots) keep their exact curved surfaces.
 6. Same physics: flat faces, convex edges and corners give today's law (paper check); the groove gets its true one-point contact.
 7. Nothing per step that can be read: a ball's feature list is kept until it moves past its margin.
+Author curves (AGREED with the user 2026-12-09; StaticSurfaceDesign 12.2):
+8. No bumps: a ball rolling on a curve drawn with flat faces feels no bend between them, and no stiffness that depends on how finely it was drawn.
+9. True shapes only: a shape replaces faces only if every face lies on it within its own sagitta, its normal matching; no hand-picked tolerance.
+10. Bounded: a shape answers only over its own faces; its neighbours meet it on one line.
+11. Cheap: a curve costs no more to read than the faces it replaces (closed form, held like any feature).
+12. Rounded bends: what no shape fits keeps its faces, each remaining bend rounded so one face blends into the next.
+13. One path: fixed meshes, translating meshes and the jet bumper's base and cap take the same build and read.
+14. Ball-scale meshes: at load each mesh is reduced to the surface a ball can feel; work per ball never grows with mesh detail; the cut-off comes from the ball.
