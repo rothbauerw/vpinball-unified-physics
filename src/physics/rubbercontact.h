@@ -267,12 +267,22 @@ namespace RubberContact
       double tw = 0.0;
    };
 
+   // friction_edge (KinkDesign.md 4d): a friction memory slot's grip / slip record of its last accepted step, written at the group step's Accept (only while friction_edge
+   // is 1) and travelling with the stretch; the next step's attempts start in its mode (GroupStep Eval, EdgeG). Default (set false): none, the next step takes its mode
+   // from the law at its own start state. World frame
+   struct SlipMem
+   {
+      bool set = false;    // valid: written by an accepted step
+      bool slip = false;   // the mode that step ended in (the next step's starting mode)
+   };
+
    struct RubberState
    {
       V3 xi;                 // shear spring state (tangent plane), m; zero when not in contact
       RollAngle ra;          // rolling and twist springs (group step, roll_model 1); zero when not in contact
       bool lasting = false;  // lasting_rule: the contact was lasting at the last step (GroupStep::Item::lasting); false when not in contact
-      void Reset() { xi = V3(); ra = RollAngle(); lasting = false; }
+      SlipMem sm;            // friction_edge: the last accepted step's grip / slip record (GroupStep::Item::sm); none when not in contact
+      void Reset() { xi = V3(); ra = RollAngle(); lasting = false; sm = SlipMem(); }
    };
 
    struct ContactResult
@@ -2193,6 +2203,7 @@ namespace RubberContact
       RollAngle ra;
       double kt = 0.0, kr = 0.0, kw = 0.0;   // plan 2.4's memory rule: its group's end stiffness the stretch and angles were stored at (shear, rolling, twist), 0 none
       int sg = -1;                           // that group's index at that step (the pieces of one stored group share it)
+      SlipMem sm;                            // friction_edge: that group's grip / slip record at that step (none: default)
    };
    // patch_friction (plan 3.6): the ridge arrival's input, the item's step-start probe (the group step's Hit, valid while its positions are): its patches' pieces (off, id) and its
    // level form's passes and peaks (PeakTerm); a copy the caller fills (thread-local, capacity reused)

@@ -871,6 +871,7 @@ public:
          Keep &kp = keep[(size_t)it.a * nShapes + (it.s - postFirst)];
          kp.touching = it.touching;
          kp.xi = it.xi;
+         kp.sm = it.sm;
          kp.ra = it.ra;
          kp.lasting = it.lasting;
       }
@@ -1123,7 +1124,7 @@ public:
          if (it.b >= 0 || it.s < postFirst || it.s >= postFirst + nShapes)
             continue;
          const Keep &kp = keep[(size_t)it.a * nShapes + (it.s - postFirst)];
-         g.SetShapeItem(k, kp.xi, kp.ra);
+         g.SetShapeItem(k, kp.xi, kp.ra, nullptr, false, nullptr, nullptr, kp.touching ? &kp.sm : nullptr);
          g.item[k].lasting = g.item[k].touching && kp.touching && kp.lasting;   // (lasting_rule: kept with the stretch)
       }
    }
@@ -1514,7 +1515,7 @@ public:
    }
    std::vector<RubberContact::PathRevolve> postCover;   // the path test: the posts' chords, by circle (PostShape::PathReach)
    int postFirst = 0, nShapes = 0;
-   struct Keep { bool touching = false; V3 xi; RubberContact::RollAngle ra; bool lasting = false; };
+   struct Keep { bool touching = false; V3 xi; RubberContact::RollAngle ra; bool lasting = false; RubberContact::SlipMem sm; /* sm: friction_edge's record, kept with the stretch */ };
    std::vector<Keep> keep;
    std::vector<PostShape> postShape;
    std::vector<V3> lastC;

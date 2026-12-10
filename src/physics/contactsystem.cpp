@@ -126,6 +126,7 @@ namespace ContactSystem
    static long s_touchNetTold = 0;   // touch_predict: the nets told this table start (GroupStep::touchStats.net; reset with it at SetTable)
    static long s_stopNetTold = 0;    // touch_predict piece 3: the stop nets told this table start (GroupStep::touchStats.stop[kNet])
    static long s_stopBackTold = 0;   // touch_predict design 3.8: the steps with more than 4 stop go-backs told this table start (GroupStep::touchStats.stopBackMany)
+   static long s_heldSlipTold = 0;   // friction_edge: the negative slip losses told this table start (GroupStep::touchStats.gsMade)
    static long s_touchBackTold = 0;  // touch_predict design 2.3 AMENDED: the steps with more than 4 touch go-backs told this table start (GroupStep::touchStats.touchBackMany)
 
    void SetTable(const std::filesystem::path &tableFile)
@@ -154,6 +155,7 @@ namespace ContactSystem
       s_stopNetTold = 0;
       s_stopBackTold = 0;
       s_touchBackTold = 0;
+      s_heldSlipTold = 0;
       g_cullListed = g_cullNamed = false;   // (the part cull: its lists, told misses and counters per table start)
       g_tableTreeDirty = true;   // (the contact table: its tree per table start)
       g_cullParts.clear();
@@ -3107,6 +3109,7 @@ struct ContactSystemImpl
                      {
                         SurfaceState &st = it.Surf(s);
                         st.xi = V3();
+                        st.sm = RubberContact::SlipMem();
                         st.ra = RubberContact::RollAngle();
                         st.pm.clear();
                         st.pmMulti = false;
@@ -3142,6 +3145,7 @@ struct ContactSystemImpl
                   if (ps.a == cy.bodies[(size_t)i].pb || ps.b == cy.bodies[(size_t)i].pb)
                   {
                      ps.st.xi = V3();
+                     ps.st.sm = RubberContact::SlipMem();
                      ps.st.ra = RubberContact::RollAngle();
                   }
          o << " (" << s_pushOuts << " push-outs so far)";
@@ -3494,6 +3498,7 @@ struct ContactSystemImpl
                {
                   it.gs.touching = it.touching = false;
                   it.gs.xi = V3();
+                  it.gs.sm = RubberContact::SlipMem();
                   it.gs.ra = RubberContact::RollAngle();
                   it.gs.pm.clear();
                   it.gs.pmMulti = false;
@@ -3670,7 +3675,7 @@ struct ContactSystemImpl
             kh.epoch = g_keptEpoch;
             held = kh.r;
          }
-         g.SetShapeItem(k, kept.xi, kept.ra, pmKeep ? &kept.pm : nullptr, kept.pmMulti, keptWhy < 0 ? &keptNow : nullptr, held);
+         g.SetShapeItem(k, kept.xi, kept.ra, pmKeep ? &kept.pm : nullptr, kept.pmMulti, keptWhy < 0 ? &keptNow : nullptr, held, kept.touching ? &kept.sm : nullptr);
          it.lasting = it.touching && kept.touching && kept.lasting;   // (lasting_rule: kept with the stretch)
          it.pmEs = kept.pmEs;   // (patch_friction: read only while pmMulti)
          it.pmEr = kept.pmEr;
@@ -3749,6 +3754,7 @@ struct ContactSystemImpl
             if (hitOn[k] && it.touching)
             {
                it.xi = ps->st.xi;
+               it.sm = ps->st.sm;
                it.ra = ps->st.ra;
                it.lasting = ps->st.lasting;   // (lasting_rule: kept with the stretch)
             }
@@ -4363,6 +4369,11 @@ struct ContactSystemImpl
          ContactSystem::s_touchNetTold = GroupStep::TouchStats::Sum(GroupStep::touchStats.net);
          ContactSystem::NoticeRetired("touch_predict: a step ended past a predicted touch with no go-back root short of the end; the net (today's limit) took it (counts: VPX_GROUP_STATS, rows: VPX_TOUCH_TRACE)");
       }
+      if (GroupStep::touchStats.gsMade > ContactSystem::s_heldSlipTold)   // friction_edge (KinkDesign 4e; rule 8: one WARN and one notice per table start)
+      {
+         ContactSystem::s_heldSlipTold = GroupStep::touchStats.gsMade;
+         ContactSystem::NoticeRetired("friction_edge: a contact on slip had a negative slip loss: energy was made (counts and uJ: VPX_GROUP_STATS 'edge')");
+      }
       if (GroupStep::touchStats.touchBackMany > ContactSystem::s_touchBackTold)   // touch_predict design 2.3 AMENDED: more than 4 touch go-backs in one step (rule 8: one WARN and one notice per table start)
       {
          ContactSystem::s_touchBackTold = GroupStep::touchStats.touchBackMany;
@@ -4399,6 +4410,13 @@ struct ContactSystemImpl
             {
                fprintf(f, "cycles %ld us/cycle %.2f max %.0f steps %ld rounds %ld halvings %ld energysteps %ld failed %ld balls %d\n", n, us / n, usMax, steps, rounds, halv, eSteps, fails, g.nb);
                fprintf(f, "pieces lookups %ld entries %ld stepsset %ld\n", GroupStep::pieceStats.lookups, GroupStep::pieceStats.entries, GroupStep::pieceStats.set);   // (shared_step_only counters)
+               {   // (friction_edge, KinkDesign 4: accepted steps' edge stops (moves cut at a bend) and the most in one step, switches grip -> slip and slip -> grip, back-crossings held on grip,
+                  // grip groups trimmed at mu N and their excess impulse (N s), negative slip losses (energy made: count, uJ, most in one step), the largest force change at a switch / mu N,
+                  // groups past the item's slots)
+                  const GroupStep::TouchStats &ts = GroupStep::touchStats;
+                  fprintf(f, "edge stops %ld max_per_step %ld switches_g2s %ld switches_s2g %ld held %ld trims %ld excess_Ns %.6g made %ld gain_uJ %.3f max_uJ %.3f jump_max %.4g over %ld guess_switches %ld\n", ts.edgeStops,
+                          ts.edgeMaxStep, ts.edgeG2S, ts.edgeS2G, ts.edgeHeld, ts.edgeTrims, ts.edgeExcessNs, ts.gsMade, ts.gsGainJ * 1e6, ts.gsGainMaxJ * 1e6, ts.edgeJump, ts.edgeOver, ts.edgeGuess);
+               }
                {   // (touch_predict counters: the totals, then by kind (fixed surface, moving part's surface, ball pair), then the parts' start accelerations formed)
                   const GroupStep::TouchStats &ts = GroupStep::touchStats;
                   using TS = GroupStep::TouchStats;
@@ -4418,6 +4436,20 @@ struct ContactSystemImpl
                   fprintf(f, "hit cost evals %ld rounds %ld evals_per_point %.3f rounds_per_point %.3f law_ends %ld squash_balls %ld squash_normal_evals %ld normal_evals_per_point %.3f squash_fail %ld\n", ts.hitEvals, ts.hitRounds,
                           ts.hitPoints > 0 ? (double)ts.hitEvals / ts.hitPoints : 0.0, ts.hitPoints > 0 ? (double)ts.hitRounds / ts.hitPoints : 0.0, ts.hitLawEnds, ts.hitSqBalls, ts.hitSqEvals,
                           ts.hitPoints > 0 ? (double)ts.hitSqEvals / ts.hitPoints : 0.0, ts.hitSqFail);   // (HitCostDesign: per event point)
+                  fprintf(f, "solve evals %ld evals_per_step %.4f retakes %ld retake_kept %ld stickzone_tried %ld stickzone_kept %ld | evals round %ld end %ld energy %ld fd %ld", ts.solveEvals,
+                          steps > 0 ? (double)ts.solveEvals / steps : 0.0, ts.lsRetakes, ts.lsRetakeOk, ts.szTried, ts.szOk,
+                          ts.evRound, ts.evEnd, ts.evEnergy, ts.evFd);   // (the solve's cost counters)
+                  {   // (the attempts by why they ran: attempts/thrown Evals/accepted/accepted Evals; on the same line)
+                     static const char *const kCause[GroupStep::TouchStats::kCauses] = { "first", "halved", "freed", "link", "springin", "touch", "spring", "stop", "net", "pinned", "search", "below", "land", "landre", "far", "near", "join", "other" };
+                     long th = 0, ac = 0;
+                     for (int c = 0; c < GroupStep::TouchStats::kCauses; c++)
+                     {
+                        fprintf(f, " | at %s %ld %ld %ld %ld", kCause[c], ts.atN[c], ts.atThrown[c], ts.atAccN[c], ts.atAccEv[c]);
+                        th += ts.atThrown[c];
+                        ac += ts.atAccEv[c];
+                     }
+                     fprintf(f, " | at failed %ld %ld thrown %ld accepted %ld outside %ld\n", ts.atFailN, ts.atFailEv, th, ac, ts.solveEvals - th - ac);
+                  }
                   fprintf(f, "local hit taken %ld left %ld (group %ld shape %ld law %ld near %ld many %ld handed %ld fail %ld) steps %ld rounds %ld rounds_per_step %.3f steps_per_hit %.2f ends sep %ld hold %ld cycle %ld reports %ld fail_late %ld rise_redo %ld us_per_hit %.3f us_max %.1f step_rise_max_uJ %.4g book_abs_max_uJ %.4g book_gain_max_uJ %.4g book_over_1uJ %ld left_plane %ld | event-point events %ld us_per_event %.3f us_max %.1f\n",
                           ts.lhTaken, ts.lhLeft, ts.lhLeftGroup, ts.lhLeftShape, ts.lhLeftLaw, ts.lhLeftNear, ts.lhLeftMany, ts.lhLeftHanded, ts.lhLeftFail, ts.lhSteps, ts.lhRounds,
                           ts.lhSteps > 0 ? (double)ts.lhRounds / ts.lhSteps : 0.0, ts.lhTaken > 0 ? (double)ts.lhSteps / ts.lhTaken : 0.0, ts.lhSep, ts.lhHand, ts.lhCut, ts.lhReports, ts.lhFailLate, ts.lhRiseRedo,
@@ -4596,6 +4628,7 @@ struct ContactSystemImpl
             }
             BallPairState &ps = g_ballPairs[(size_t)rec];
             ps.st.xi = gi.xi;   // every island, band or ring
+            ps.st.sm = gi.sm;
             ps.st.ra = gi.ra;
             ps.st.lasting = gi.touching && gi.lasting;
             ps.inContact = gi.touching;
@@ -4636,6 +4669,7 @@ struct ContactSystemImpl
             kept.reff = gi.touching ? gi.reff : 0.0;
          kept.touching = gi.touching;
          kept.xi = gi.xi;
+         kept.sm = gi.sm;
          kept.ra = gi.ra;
          kept.lasting = gi.touching && gi.lasting;
          kept.pm = gi.pm;   // patch_friction: the piece memory, and where the ball was (a move outside a step clears it at the next cycle's start)
@@ -6251,6 +6285,11 @@ namespace
       }
       return h;
    }
+   uint64_t FnvSlipMem(uint64_t h, const RubberContact::SlipMem &m)   // (friction_edge's record)
+   {
+      h = FnvV(h, m.set);
+      return FnvV(h, m.slip);
+   }
    uint64_t FnvSurfMemory(uint64_t h, const SurfaceState &s)
    {
       h = FnvV(h, s.pm.size());
@@ -6264,7 +6303,9 @@ namespace
          h = FnvV(h, m.kr);
          h = FnvV(h, m.kw);
          h = FnvV(h, m.sg);
+         h = FnvSlipMem(h, m.sm);
       }
+      h = FnvSlipMem(h, s.sm);
       h = FnvV(h, s.pmMulti);
       h = FnvV(h, s.pmEs);
       h = FnvV(h, s.pmEr);
@@ -6359,6 +6400,7 @@ namespace
       for (const BallPairState &p : g_ballPairs)
       {
          f.pairs = FnvV(f.pairs, p.st.xi);
+         f.pairs = FnvSlipMem(f.pairs, p.st.sm);
          if (p.st.ra.th.Dot(p.st.ra.th) + p.st.ra.tw * p.st.ra.tw > 0.0)
          {
             f.pairs = FnvV(f.pairs, p.st.ra.th);
@@ -6388,6 +6430,7 @@ namespace
                f.parts = FnvV(f.parts, kp.ra.th);
                f.parts = FnvV(f.parts, kp.ra.tw);
                f.parts = FnvV(f.parts, kp.lasting);
+               f.parts = FnvSlipMem(f.parts, kp.sm);
             }
             for (const RubberContact::V3 &c : k.lastC)
                f.parts = FnvV(f.parts, c);
@@ -6444,14 +6487,17 @@ namespace
       double kt1 = 0.0, kr1 = 0.0, kw1 = 0.0, kReff = 0.0;
       bool pmLev = false;
       RubberContact::V3 pmC;
+      RubberContact::SlipMem sm;   // (friction_edge's record)
    };
    void MemTake(SurfMem &m, const SurfaceState &s)
    {
+      m.sm = s.sm;
       m.pm = s.pm; m.pmMulti = s.pmMulti; m.pmEs = s.pmEs; m.pmEr = s.pmEr; m.kStored = s.kStored; m.kt1 = s.kt1; m.kr1 = s.kr1; m.kw1 = s.kw1; m.kReff = s.kReff;
       m.pmLev = s.pmLev; m.pmC = s.pmC;
    }
    void MemPut(SurfaceState &s, const SurfMem &m)
    {
+      s.sm = m.sm;
       s.pm = m.pm; s.pmMulti = m.pmMulti; s.pmEs = m.pmEs; s.pmEr = m.pmEr; s.kStored = m.kStored; s.kt1 = m.kt1; s.kr1 = m.kr1; s.kw1 = m.kw1; s.kReff = m.kReff;
       s.pmLev = m.pmLev; s.pmC = m.pmC;
    }

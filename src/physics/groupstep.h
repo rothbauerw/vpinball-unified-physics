@@ -330,6 +330,14 @@ namespace GroupStep
       // design 3.8 (stops: solve, detect, go back): steps that ended taken on a stop are stop[kTaken], ordinary ends with armed stops stop[kShort]; stopDip: go-backs a stop's
       // Hermite cubic dipping below 0 inside the step caused (the end not past); stopBack[n]: steps that went back n + 1 times (the last: 4 or more); stopBackMany: more than 4
       long stopDip = 0, stopBack[4] = {}, stopBackMany = 0;
+      // friction_edge (KinkDesign 4; diagnostics, never read by the step), accepted steps' attempts: edgeStops the moves cut at a group's bend, edgeMaxStep the most in one step;
+      // edgeG2S, edgeS2G the mode switches grip -> slip, slip -> grip (a held back-crossing from slip included); edgeHeld the back-crossings held on grip; edgeTrims the grip groups
+      // over mu N at the accepted Eval (end stretch lowered to the cap), edgeExcessNs their excess impulse sum (|Ft| - mu N) h (N s); edgeJump the largest force change at a switch
+      // by the linear models, |Ft_after - Ft_before| / mu N; edgeOver groups past the per-item slots (kEG: today's per-Eval test); gsMade: slip losses below 0 (energy made;
+      // should not happen: WARN, contactsystem.cpp), gsGainJ the energy they made (J), gsGainMaxJ the most of it in one accepted step (J)
+      // edgeGuess: the grip -> slip switches made inside round 1's Eval at the first guess (edge_guess_switch; also in edgeG2S)
+      long edgeStops = 0, edgeMaxStep = 0, edgeG2S = 0, edgeS2G = 0, edgeHeld = 0, edgeTrims = 0, edgeOver = 0, gsMade = 0, edgeGuess = 0;
+      double edgeExcessNs = 0.0, edgeJump = 0.0, gsGainJ = 0.0, gsGainMaxJ = 0.0;
       // hit_event (design 3.11): events started by a touch (hitEvents) or by a hit carried at a step start (hitCarried), their points, touches landed in a point (hitLanded),
       // closed in a point with no landing (hitJoined), the most members, points of one event, balls and parts of an event's group; the frozen frame's check (VPX_HIT_FROZEN_CHECK):
       // freezes checked, worst |live - frozen| depth (m) and worst FD relative error of the frozen slopes
@@ -338,6 +346,38 @@ namespace GroupStep
       // HitCostDesign counters: law evaluations (Eval) and Newton rounds inside event points; hit_law_end ends (E1); squash_first (E2): balls given a normal start,
       // normal-only law evaluations (one contact's normal row at one depth), balls whose scalar solve did not converge (the carried guess kept)
       long hitEvals = 0, hitRounds = 0, hitLawEnds = 0, hitSqBalls = 0, hitSqEvals = 0, hitSqFail = 0;
+      // the solve's cost counters (VPX_GROUP_STATS 'solve'): every Eval; the line search's retakes (a move taken back and tried shorter) and those whose retaken move was then kept;
+      // stick_zone_trial candidates tried as a move and kept.
+      long solveEvals = 0, lsRetakes = 0, lsRetakeOk = 0, szTried = 0, szOk = 0;
+      // the Evals by caller (they add up to solveEvals): a round's Eval with its Jacobian; the end Eval at
+      // the solve's exit; the energy step's; the difference Jacobian's (jac_mode only)
+      long evRound = 0, evEnd = 0, evEnergy = 0, evFd = 0;
+      // the Evals of each solve attempt (SolveOnce) by why it was started (atCause, set by Step and Solve): attempts, Evals of attempts not accepted (thrown), the accepted
+      // attempt's; failed attempts (any cause) and their Evals. An attempt is thrown when a later attempt runs in the same Step, or the Step ends without Accept on it
+      enum { kCFirst, kCHalved, kCFreed, kCLink, kCSpringIn, kCTouch, kCSpring, kCStop, kCNet, kCPinned, kCSearch, kCBelow, kCLand, kCLandRe, kCFar, kCNear, kCJoin, kCOther, kCauses };
+      long atN[kCauses] = {}, atThrown[kCauses] = {}, atAccN[kCauses] = {}, atAccEv[kCauses] = {}, atPend[kCauses] = {};
+      long atFailN = 0, atFailEv = 0, atLastEv = 0;
+      int atCause = kCOther, atLastCause = -1;
+      void AtFlush(const bool accept)   // (the step's pending attempts thrown; its last one accepted or thrown)
+      {
+         for (int c = 0; c < kCauses; c++)
+         {
+            atThrown[c] += atPend[c];
+            atPend[c] = 0;
+         }
+         if (atLastCause >= 0)
+         {
+            if (accept)
+            {
+               atAccN[atLastCause]++;
+               atAccEv[atLastCause] += atLastEv;
+            }
+            else
+               atThrown[atLastCause] += atLastEv;
+         }
+         atLastCause = -1;
+         atLastEv = 0;
+      }
       // local_hit (HitDesign): hits taken; hits left on the event points (why: the group (balls, parts, fields, settings), a member not ONE flat static face (or with a zero,
       // piece memory), a contact's law not the paper's (a layer, a bend), a surface in reach not flat, too many contacts, handed over earlier in the cycle, a local step that failed before anything was written); local steps,
       // solve rounds; how each ended (the law's separation, the hand-over after local_hit_hold contact times, the cycle's end); mid-hit touch reports; failures after a write;
@@ -879,6 +919,24 @@ namespace GroupStep
       // residual as every move; candidates ascending, then 1, 1/2 ... A contact whose interval contains s = 1 (the full move already ends inside its zone) gives no
       // candidate; only one whose interval ends before s = 1 does. true (default) = on; false = the line search tries 1, 1/2 ... only.
       bool stickZoneTrial = true;
+      // frictionEdge ([Contact] friction_edge; KinkDesign.md section 4): the edge stop inside the step. Each friction group (one group: the item; several: each patch group,
+      // EdgeG slot k * kEG + g) is grip or slip for a Newton attempt: it starts in its record's mode (RubberContact::SlipMem::slip, the mode the last accepted step ended in:
+      // Item::sm, PieceMem::sm), with no record from the law at the step's start (slip if mu F(d0) = 0 and the start slip u0 is not 0, else slip if |k0 xs + C u0| > mu F(d0),
+      // xs the stored stretch on the start plane, C = k0 h / 2 + ct(k0)); every Eval takes the attempt's mode. After each round's Newton move is solved, each group's own
+      // linear model along the move (written by the round's Eval: EdgeG) gives the fraction s of the move where it reaches its bend: grip, |a + s C du| = mu (N0 + s dN) crossed
+      // outward (a its grip force; already over at s = 0: s = 0); slip, (ut + s du) . u^ = 0. The move is cut at the smallest s (exactly at the bend) and that group switches
+      // (switches 1); a switched group that would cross again within the cut move is held on grip for the rest of the attempt, no more tests. The round after a switch is not
+      // compared by the line search (the residual's law changed, as after a part's grip move: gripMoved). Grip: the trial force; over mu N (held, or rounding) its end stretch
+      // is lowered to kS |xi1| = mu N (a loss), counted with (|Ft| - mu N) h. Slip: Ft = mu N ut / |ut| (N solved, ut the step's mean slip; |ut| = 0: Ft = 0), no damper force;
+      // the stretch never raised, lowered to the cap where kS |xi0| > mu N; losses mu N |ut| h + 0.5 kS (|xi0|^2 - |xi1|^2) >= 0 (a negative one counted: TouchStats::gsMade,
+      // gsGainJ, WARN); its slopes exact: (mu N / |ut|) (Pt - u^ u^T), mu u^ dN. stickZoneTrial does nothing while this is on. Rolling and twist limits and a part's own grip
+      // are not in it (piece 2). true (default) = on; false = the mode decided at every Eval from its own trial force (slip: the trial scaled to mu N), no record written.
+      bool frictionEdge = true;
+      // edgeGuessSwitch ([Contact] edge_guess_switch; frictionEdge only): a grip group with no switch used in the attempt (sw 0), not held, whose grip force is over mu N at the
+      // attempt's first guess (EdgeStops' s = 0 test: |a|^2 > (mu N0)^2) is switched to slip inside round 1's own Eval (guessSwitchNow: the Eval with slopes at the first guess,
+      // which judges no move: no line-search comparison, retake or backHere reads its residual). Its force, stretch, losses, record and slope rows are the slip branch's, formed
+      // outright; sw 1, counted in edgeG2S and edgeGuess. Every other Eval switches nothing. true (default) = on; false = EdgeStops switches it at s = 0 after round 1's move.
+      bool edgeGuessSwitch = true;
       // patchPath ([Contact] patch_path; runs/2026-11-08-lead/patch_state_design.md): every patch-sized coefficient of the step, the shear spring Kt = ktPerA a, its damper
       // ct = shearTan sqrt(Kt mt), the twist and rolling springs Ktw, Kr ~ a^3 and their dampers ~ sqrt(Ktw), sqrt(Kr), is its mean over the depth the step travels,
       // k_bar = (P(d1) - P(d0)) / (d1 - d0), P(d) = integral of k from 0 (0 for no touch; closed forms in u = Uc(d), dd = (1 + 1.5 kH sqrt(u) / kb) du; short moves by quadrature:
@@ -901,7 +959,6 @@ namespace GroupStep
       double tolV = 1e-11;                     // solved when a round changes no ball's speed (or its rim speed R w) by more than this, m/s
       double tolNoise = 1e-9;                  // or when the changes stay below this for stallRounds rounds without halving: the forces' own noise (m/s)
       double tolEndRes = 0.0;                  // > 0: a step counts as solved only with its residual within this (m/s), and a noise stop keeps the point it read
-      double tolRes = 1e-10, tolCheckMove = 1e-6;   // the residual in speed units that counts as solved; the move after which a round looks at the residual first, with no factorization (m/s)
       // newtonEnergyTol ([Contact] newton_energy_tol; runs/2026-12-03-newtontol/brief.md): the rounds stop when the energy the last Newton correction could still
       // change is under newtonELim (EngineDesign 6.1 R1, Requirements A 8: a rise within 1 uJ per step; a tenth of it), not at a speed change of tolV. The step's end values are the
       // evaluation the correction came from (the move is not taken), so the error left is that correction itself, not its square: sum over the bodies of
@@ -1403,6 +1460,7 @@ namespace GroupStep
       // at each step's start; kept between cycles with the stretch (SurfaceState, RubberState); cleared when the contact opens. Its entries (Hit::en) follow it
       mutable bool lasting = false;
       V3 xi;                          // the shear spring's stretch (in the contact plane)
+      RubberContact::SlipMem sm;      // friction_edge: the one-group stretch's grip / slip record of the last accepted step (KinkDesign 4d; the pieces' own in pm); none: default
       RubberContact::RollAngle ra;    // the rolling and twist springs' angles (roll_model 1)
       std::vector<RubberContact::PieceMem> pm;   // patch_friction (plan 2.1): the memory kept on the pieces pressed at the last accepted step's end (each its patch group's)
       bool pmMulti = false;                      // that step had 2 or more friction groups: the next step reads its memory from pm, not xi / ra
@@ -2893,6 +2951,7 @@ namespace GroupStep
          WipeEachUse(&tFvS);
          WipeEachUse(&crossS);
          WipeEachUse(&szRec);
+         WipeEachUse(&edg);
          WipeEachUse(&szCand);
          Size(8);
       }
@@ -3228,6 +3287,9 @@ namespace GroupStep
                b[k] = std::decay_t<decltype(b[0])>();
          };
          grow(item); grow(law); grow(hNow); grow(h1c); grow(hmc); grow(d0s); grow(h0s); grow(ie); grow(farNow); grow(prevSlipS); grow(prevOnS); grow(szRec); grow(esI0);
+         edg.Grow(n * kEG);   // (friction_edge: the items' group slots)
+         for (size_t q = (size_t)ni * kEG; q < n * kEG; q++)
+            edg[q] = EdgeG();
          grow(hW); grow(wSt); grow(wOk); grow(wEv); grow(rdWhy); grow(rdKind); grow(hL); grow(lSt); grow(lVer); grow(lawK); grow(lawSt);   // (reads piece 1)
          grow(cpP);   // (step 3a piece 3: the new items' records the group's own, none)
          for (size_t k = (size_t)ni; k < n && k < cpOwn.size(); k++)
@@ -3291,6 +3353,7 @@ namespace GroupStep
             prevSlipS.Grow(n);
             prevOnS.Grow(n);
             szRec.Grow(n);
+            edg.Grow(n * kEG);
             esI0.Grow(n);
             for (Buf<long> *b : { &wSt, &lSt, &lVer, &lawSt })   // (reads piece 1)
                b->Grow(n);
@@ -3742,6 +3805,7 @@ namespace GroupStep
          it.touching = false;
          it.lasting = false;
          it.xi = V3();
+         it.sm = RubberContact::SlipMem();
          it.ra = RubberContact::RollAngle();
          it.pm.clear();
          it.pmMulti = false;
@@ -3981,6 +4045,7 @@ namespace GroupStep
                it.xi = V3();
                it.ra = RubberContact::RollAngle();
             }
+            it.sm = RubberContact::SlipMem();   // (friction_edge: no record from the local state)
             it.pm.clear();
             it.pmMulti = false;
             it.pmLev = false;
@@ -4670,6 +4735,7 @@ namespace GroupStep
                it.xi = V3();
                it.ra = RubberContact::RollAngle();
             }
+            it.sm = RubberContact::SlipMem();   // (friction_edge: no record from the local state)
             it.pm.clear();
             it.pmMulti = false;
             it.pmLev = false;
@@ -5602,13 +5668,15 @@ namespace GroupStep
       // After Configure: a part's own contact goes on as it was kept (stretch, memory); touching where its depth is above 0
       void SetShapeItem(const int k, const V3 &xi, const RubberContact::RollAngle &ra = RubberContact::RollAngle(), const std::vector<RubberContact::PieceMem> *pm = nullptr,
                         const bool pmMulti = false, const Hit *const kept = nullptr,   // reads piece 4: the item's valid kept read from the last cycle (null: none)
-                        CompactRec *const held = nullptr)   // step 3a piece 3: a fixed surface's kept held record (SurfaceState::held), bound to item k; null: the group's own
+                        CompactRec *const held = nullptr,   // step 3a piece 3: a fixed surface's kept held record (SurfaceState::held), bound to item k; null: the group's own
+                        const RubberContact::SlipMem *const sm = nullptr)   // friction_edge: the stretch's kept grip / slip record (null: none)
       {
          Item &it = item[k];
          Hit hp;
          if (held != nullptr)
             cpP[k] = held;
          it.xi = xi;
+         it.sm = sm != nullptr ? *sm : RubberContact::SlipMem();
          it.ra = ra;
          if (pm != nullptr)   // patch_friction: the piece memory kept between cycles (none: cleared)
             it.pm = *pm;
@@ -5637,6 +5705,7 @@ namespace GroupStep
          else
          {
             it.xi = V3();
+            it.sm = RubberContact::SlipMem();
             it.ra = RubberContact::RollAngle();
             it.pm.clear();
             it.pmMulti = false;
@@ -7276,8 +7345,12 @@ namespace GroupStep
          joinRounds = 0;
          lwCuts = 0;
          failContactBuf.clear();
+         struct AtGuard { ~AtGuard() { touchStats.AtFlush(false); } } atGuard;   // (counters: a Step left without Accept throws its attempts)
+         touchStats.AtFlush(false);
+         int nextCause = TouchStats::kCFirst;   // (counters: why the next attempt of this step runs)
          for (;;)
          {
+            touchStats.atCause = nextCause;
             if (Solve(h))
             {
                EpLap(epStepEnd);   // (VPX_EVAL_PROF: the end checks: merges, link order, touch / stop / spring go-backs)
@@ -7291,10 +7364,16 @@ namespace GroupStep
                            ListStops(p);
                      }
                   if (freed)
+                  {
+                     nextCause = TouchStats::kCFreed;
                      continue;
+                  }
                }
                if (LinkOrderCut(h))   // the link windows: the links' time order feeds an end patch less than the union: the step is too long
+               {
+                  nextCause = TouchStats::kCLink;
                   continue;
+               }
                const int backsAll = tcBacks + spBacks + sgBacks;   // (the step's go-backs so far: the traces' column 8)
                double hSg = 0.0;   // (design 3.8f: a left-out spring's go-back, 0 none)
                bool sgDip = false;
@@ -7305,6 +7384,7 @@ namespace GroupStep
                   if (engage > 0)   // within d at the start with the solved step's acceleration (or past with no root): the same step again with it in
                   {
                      touchStats.springReSolve += engage;
+                     nextCause = TouchStats::kCSpringIn;
                      continue;
                   }
                }
@@ -7325,6 +7405,7 @@ namespace GroupStep
                   touchStats.hermite[tcKind]++;
                   touchStats.dip[tcKind] += tcDip ? 1 : 0;
                   h = hTc;
+                  nextCause = TouchStats::kCTouch;
                   continue;
                }
                if (hSg > 0.0 && !(hSp > 0.0 && hSp <= hSg))   // (a spring's go-back the earliest)
@@ -7332,6 +7413,7 @@ namespace GroupStep
                   sgBacks++;
                   touchStats.springDip += sgDip ? 1 : 0;
                   h = hSg;
+                  nextCause = TouchStats::kCSpring;
                   continue;
                }
                if (hSp > 0.0)
@@ -7339,6 +7421,7 @@ namespace GroupStep
                   spBacks++;
                   touchStats.stopDip += spDip ? 1 : 0;
                   h = hSp;
+                  nextCause = TouchStats::kCStop;
                   continue;
                }
                if (hTcNet >= 0.0)   // past a predicted touch with no root short of the end and no other go-back: the net, today's limit for that item (counted; WARN and notice)
@@ -7348,6 +7431,7 @@ namespace GroupStep
                   if (hTcNet < h)
                   {
                      h = hTcNet;
+                     nextCause = TouchStats::kCNet;
                      continue;
                   }
                }
@@ -7396,6 +7480,7 @@ namespace GroupStep
                         {
                            double hm = lo + (hi - lo) * (-dlo) / (dhi - dlo);
                            hm = std::min(std::max(hm, lo + 1e-3 * (hi - lo)), hi - 1e-3 * (hi - lo));
+                           touchStats.atCause = TouchStats::kCLand;
                            if (!Solve(hm))
                               break;
                            const double dm = farNow[kl] ? -1.0 : ie[kl].d1;
@@ -7417,6 +7502,7 @@ namespace GroupStep
                         if (hb < h)
                            evLanded.push_back(kl);
                         h = hb;
+                        nextCause = TouchStats::kCLandRe;
                         continue;   // (the point solved again at its landed length; the checks after the solve as any step)
                      }
                   }
@@ -7469,7 +7555,10 @@ namespace GroupStep
                      stopLines++;
                   }
                   if (pinnedOne)
+                  {
+                     nextCause = TouchStats::kCPinned;
                      continue;
+                  }
                }
                if (spPath)   // touch_predict piece 3: today's search is the net (counted; one WARN and notice per table start, contactsystem.cpp)
                   touchStats.stop[TouchStats::kNet]++;
@@ -7484,6 +7573,7 @@ namespace GroupStep
                      hm = 0.5 * (lo + hi);
                   searchTrace = SearchTraceOn();
                   searchBuf.clear();
+                  touchStats.atCause = TouchStats::kCSearch;
                   const bool solvedHm = Solve(hm);
                   searchTrace = false;
                   if (!solvedHm)
@@ -7521,7 +7611,7 @@ namespace GroupStep
                      side = 1;
                   }
                }
-               const bool endOk = hBelow > 0.0 && (solvedBelow || Solve(hBelow));
+               const bool endOk = hBelow > 0.0 && (solvedBelow || (touchStats.atCause = TouchStats::kCBelow, Solve(hBelow)));
                warmOn = false;
                if (StopTraceOn() && stopLines <= 12)
                {
@@ -7595,6 +7685,13 @@ namespace GroupStep
                         c.ut = (float)std::sqrt(ie[k].ut2);
                         c.fRatio = ie[k].lim > 0.0 ? (float)(ie[k].ftTr / ie[k].lim) : -1.0f;
                         c.d1 = (float)ie[k].d1;
+                        if (set.frictionEdge && edg[(size_t)k * kEG].att == edgeAtt)   // (friction_edge: group 0's attempt mode)
+                        {
+                           const EdgeG &eg = edg[(size_t)k * kEG];
+                           c.mode = eg.slip ? 2 : 1;
+                           c.sw = eg.sw;
+                           c.held = eg.held;
+                        }
                      }
                }
                hd.nRound = std::min(lastRounds, kRounds);
@@ -7607,6 +7704,7 @@ namespace GroupStep
             if (stopInside)   // (reads piece 5: a joined row found inside: no halving, no Accept)
                return 0.0;
             h *= 0.5;
+            nextCause = TouchStats::kCHalved;
             books.halvings++;
             if (stepLasting)
                books.lastingHalvings++;
@@ -7630,7 +7728,7 @@ namespace GroupStep
          char why = '?'; double h = 0.0; int rounds = 0; double moveC = 0.0, moveW = 0.0; int slipFlips = 0, touchFlips = 0, maxSliding = 0; double lastW[6] = {}; int nRound = 0; float roundMv[kRounds] = {}, roundRn[kRounds] = {};
          int topRow[3] = { -1, -1, -1 }; float topVal[3] = {};
          static constexpr int kCon = 6;
-         struct Con { int k = 0; bool slide = false; float ut = 0.0f, fRatio = 0.0f, d1 = 0.0f; };
+         struct Con { int k = 0; bool slide = false, held = false; int mode = 0, sw = 0; float ut = 0.0f, fRatio = 0.0f, d1 = 0.0f; };   // (mode 0 none / 1 grip / 2 slip, sw, held: friction_edge's group 0, EdgeG)
          int nCon = 0; Con con[kCon];
       };
       static constexpr int kHalveDiag = 8;
@@ -7676,7 +7774,7 @@ namespace GroupStep
                {
                   const HalveDiag::Con &cn = hd.con[c];
                   const Item &it = item[cn.k];
-                  snprintf(s, sizeof s, " c%d b%d %s%d %s ut %.3g mm/s f/muN %.4g d1 %.2g um", cn.k, it.a, it.b >= 0 ? "ball" : "s", it.b >= 0 ? it.b : it.s, cn.slide ? "SLIDE" : "stick", cn.ut * 1e3, cn.fRatio, cn.d1 * 1e6);
+                  snprintf(s, sizeof s, " c%d b%d %s%d %s ut %.3g mm/s f/muN %.4g d1 %.2g um mode %s sw %d held %d", cn.k, it.a, it.b >= 0 ? "ball" : "s", it.b >= 0 ? it.b : it.s, cn.slide ? "SLIDE" : "stick", cn.ut * 1e3, cn.fRatio, cn.d1 * 1e6, cn.mode == 2 ? "slip" : cn.mode == 1 ? "grip" : "-", cn.sw, cn.held ? 1 : 0);
                   msg += s;
                }
             }
@@ -8017,6 +8115,7 @@ namespace GroupStep
       // an energy step's momentum change (EnergyStepCore): its own entry, the impulses of the Accepts inside it dropped (some are restored)
       double EnergyStep(const double hTry)
       {
+         touchStats.AtFlush(false);   // (counters: the step's attempts thrown)
          if (stopInside)   // (reads piece 5: a joined row found inside: no energy step)
             return 0.0;
          evNew.clear();   // (hit_event: no touch is taken from a step that fell to the energy step)
@@ -8055,6 +8154,11 @@ namespace GroupStep
          double memLossS = 0.0, memLossR = 0.0;   // patch_friction: the memory rule's loss booked in e.slip, e.roll (shear; rolling and twist), J
          bool pmLev = false;              // level_stiffness, one group on the level form: pmEs, pmEr are its springs' end energy at the level form's end stiffness (Item::pmLev)
          double ut2 = 0.0, ftTr = 0.0, lim = 0.0;   // diagnostics, never read by the step: the mid-step slip speed squared (m2/s2), the trial friction force and mu N (N)
+         // friction_edge (never read by the step): this Eval's slip losses below 0 (energy made: should not happen), J; grip groups over mu N trimmed, their excess (|Ft| - mu N) h (N s);
+         // groups past the item's slots (kEG)
+         double gsLoss = 0.0, edTrimEx = 0.0;
+         int edTrim = 0, edOver = 0;
+         RubberContact::SlipMem sm;   // friction_edge: the item's one stretch's grip / slip record at this Eval's end (several groups: group 0's; Accept keeps it as Item::sm)
       };
       Buf<Item> law;             // the law each contact uses in this step (held, or taken at the step's start)
       // Probes kept instead of repeated (a tube probe is most of a step's cost): the positions now (ChooseStep; valid while nowStamp == stamp), and the end and
@@ -8175,6 +8279,7 @@ namespace GroupStep
          double d0 = 0.0, d1 = 0.0, dm = 0.0, fe = 0.0, fd = 0.0, N = 0.0, aE = 0.0, dadfE = 0.0, kc = 0.0, kn = 0.0, gm[3 + 7] = {};
          Law::Path P;   // the group's depth path d0 -> d1 (contactlaw.h; GroupLoad, or the merged contact's for one group)   // (gm: on the ball's centre, then a carried surface's columns: P3b piece 2)
          bool touching = false;
+         RubberContact::SlipMem sm, smEnd;   // friction_edge: the group's record read (the item's, or GroupMemory's first piece found; none: default) and written (this Eval's end)
          int trCmn = -1, trFound = -1;   // (VPX_PATCH_TRACE: hm patches sharing a piece with the group (0: its reference plane); GroupMemory's start patches found in it.pm (-1 not called, -2 not touching))
          // results
          V3 Ft, xi0, xi1, ut, FsTr, rA, rB, wr, wtR, mhR;
@@ -8302,6 +8407,28 @@ namespace GroupStep
          int nIx[kGradMax];
       };
       Buf<StickRec> szRec;
+      // friction_edge (KinkDesign 4): per item and friction group (slot k * kEG + g; a group past kEG takes the Eval's own test, counted), the attempt's mode and the round's
+      // linear model along a move, written by the round's Eval (with the Jacobian) at its point, both modes: the grip force a = kS xi0 + C ut, the mean slip ut, C, mu, N
+      static constexpr int kEG = 8;
+      struct EdgeG
+      {
+         long att = -1;              // the attempt the mode below is for (edgeAtt); another: not set yet in this attempt
+         bool slip = false, held = false;
+         int sw = 0;                 // switches used in this attempt (0 / 1)
+         bool on = false;            // the linear model below is this round's
+         V3 a, ut, rA, rB, nm, du;   // (du, dN: the slip's and N's change over the round's move, EdgeStops)
+         double C = 0.0, mu = 0.0, N0 = 0.0, sHit = 0.0, dN = 0.0;
+         int A = -1, B = -1, nq = 0, nn = 0;
+         V3 cV[kGradMax];
+         int qU[kGradMax];
+         double nG[kGradMax];
+         int nIx[kGradMax];
+      };
+      Buf<EdgeG> edg;
+      long edgeAtt = 0;              // the attempt count (BeginAttempt)
+      long edAttStops = 0, edAttG2S = 0, edAttS2G = 0, edAttHeld = 0, edAttGuess = 0;   // this attempt's edge stops, switches (edAttGuess: in round 1's Eval) and holds (Accept adds the accepted attempt's to TouchStats)
+      bool guessSwitchNow = false;   // (edge_guess_switch: set around round 1's Eval call only)
+      double edAttJump = 0.0;        // this attempt's largest |Ft_after - Ft_before| / mu N at a switch
       std::vector<double> szCand;
       Buf<char> farNow;          // not touching and out of reach in this attempt
       // [Contact] hinge_piece_sum: per contact, the pieces of its surface the ball can reach in this cycle (its cycle's list, Shape::CycleNear); every probe
@@ -10208,6 +10335,7 @@ namespace GroupStep
          G.touching = false;
          G.xi = V3();
          G.ra = RubberContact::RollAngle();
+         G.sm = RubberContact::SlipMem();
          G.trFound = -2;
          if (!it.touching)
             return;
@@ -10250,6 +10378,8 @@ namespace GroupStep
             if (seen)
                continue;
             gmRead.push_back({ g, m->sg, m->kt, m->kr, m->kw });
+            if (found == 0)   // (friction_edge: the group's record is the first piece's found)
+               G.sm = m->sm;
             found++;
             one = m;
             const double kt = m->kt, kr = m->kr, kw = m->kw;   // plan 2.4: the parallel rule's weights are the stiffness each was stored at
@@ -10293,6 +10423,7 @@ namespace GroupStep
                EP().evalsJ++;
          }
          evalCount++;
+         touchStats.solveEvals++;
          evalSerial++;   // (reads piece 1: the reads of this Eval, and its move, for Accept)
          evN = nUnk;
          evH = h;
@@ -10557,7 +10688,12 @@ namespace GroupStep
             ItemEnd &e = ie[k];
             e.ut2 = e.ftTr = e.lim = 0.0;   // (diagnostics: this Eval's own)
             if (J)
+            {
                szRec[k].on = false;   // (stick_zone_trial: written below for a sliding patch)
+               if (set.frictionEdge)   // (friction_edge: each group's linear model, written below)
+                  for (int g = 0; g < kEG; g++)
+                     edg[(size_t)k * kEG + g].on = false;
+            }
             if (farNow[k])
             {
                e = ItemEnd();
@@ -10755,6 +10891,7 @@ namespace GroupStep
                G.touching = it.touching;
                G.xi = it.xi;
                G.ra = it.ra;
+               G.sm = it.touching ? it.sm : RubberContact::SlipMem();
                if (ngF == 1 && it.pmMulti)   // the last step had 2 or more groups: the memory from the pieces (a join: the parallel rule)
                   GroupMemory(it, L, h0, 0, G, k);
                // the turning term: the one group's normal is the middle probe's nm; its slope over the unknowns (a ball pair: n = (cA - cB) / L, (I - n n^T) / L on A's centre,
@@ -10930,6 +11067,7 @@ namespace GroupStep
             {
             EpLap(epTang);
             FG &GF = fgS[gF];
+            GF.smEnd = RubberContact::SlipMem();   // (friction_edge: written below where the group has a shear spring)
             const V3 &nm = GF.n;
             const double dm = GF.dm, d0 = GF.d0, d1 = GF.d1, fe = GF.fe, fd = GF.fd, N = GF.N, aE = GF.aE, dadfE = GF.dadfE;
             if (multiF)
@@ -11061,7 +11199,89 @@ namespace GroupStep
                e.ftTr = fl;
                e.lim = lim;
                xi1 = xtr;
-               if (fl > lim)
+               // friction_edge (KinkDesign 4): the group's mode is the attempt's (EdgeG), set at its first Eval of the attempt from its record (the mode the last accepted step
+               // ended in) or, with none, from the law at the step's start; changed only by the edge stop (EdgeStops). 0: this Eval's own test on its trial force
+               bool slipMode = fl > lim;
+               if (set.frictionEdge && gF >= kEG)   // (past the item's slots: this Eval's own test, counted; ItemEnd::edOver)
+                  e.edOver++;
+               else if (set.frictionEdge)
+               {
+                  EdgeG &eg = edg[(size_t)k * kEG + gF];
+                  if (eg.att != edgeAtt)
+                  {
+                     eg.att = edgeAtt;
+                     eg.sw = 0;
+                     eg.held = false;
+                     const RubberContact::SlipMem &m = GF.sm;
+                     if (m.set)
+                        eg.slip = m.slip;
+                     else   // no record: the law at the step's start state (start velocities, start normal and contact point, the stored stretch)
+                     {
+                        const V3 n0 = h0.n;
+                        const bool h0c = h0.nc == nq;   // (the start probe's columns, where it has the mid's)
+                        const double d0p = std::max(d0, 0.0);
+                        const V3 rA0 = n0 * (-(A.R - 0.5 * d0p));
+                        V3 u0 = A.v + A.w.Cross(rA0);
+                        if (pr)
+                           u0 = u0 - (ball[it.b].v + ball[it.b].w.Cross(n0 * (ball[it.b].R - 0.5 * d0p)));
+                        for (int j = 0; j < nq; j++)
+                        {
+                           const Column &cS = h0c ? h0.c[j] : hm.c[j];
+                           V3 Vs = cS.V();
+                           if (multiF && nq == 1)   // (the group's own point on a rotating column)
+                           {
+                              const V3 W = cS.W();
+                              if (W.x != 0.0 || W.y != 0.0 || W.z != 0.0)
+                                 Vs = Vs + W.Cross(rA0 - (h0c ? h0.n : hm.n) * (-(A.R - 0.5 * std::max(h0c ? h0.delta : hm.delta, 0.0))));
+                           }
+                           u0 = u0 - Vs * ci[qc0 + hm.c[j].coord].rate;
+                        }
+                        u0 = u0 - n0 * u0.Dot(n0);
+                        V3 xs = GF.touching ? GF.xi : V3();   // the stored stretch on the start plane (length kept), the memory rule to k0
+                        {
+                           const double l0 = xs.Length();
+                           const V3 xp = xs - n0 * xs.Dot(n0);
+                           const double lp = xp.Length();
+                           xs = lp > 1e-300 ? xp * (l0 / lp) : V3();
+                        }
+                        if (GF.ks > 0.0 && k0 > GF.ks)
+                           xs = xs * (GF.ks / k0);
+                        const double Cg = 0.5 * k0 * h + L.ShearC(k0);
+                        const double lim0 = L.ShearLimC() * L.FP(GF.P.p0);   // mu F(d0): 0 for a contact not pressed at the start
+                        eg.slip = (lim0 <= 0.0 && u0.Length() > 0.0) || (xs * k0 + u0 * Cg).Length() > lim0;
+                     }
+                  }
+                  slipMode = eg.slip;
+                  // edge_guess_switch: round 1's Eval at the first guess only; a free grip group over mu N here (EdgeStops' s = 0 test on the same a, mu, N) is switched now:
+                  // the slip branch below forms its force, stretch, losses, record and (slipping) its slope rows; no grip copy kept
+                  if (guessSwitchNow && !slipMode && eg.sw == 0 && !eg.held && Ft.Dot(Ft) - L.ShearLimC() * L.ShearLimC() * N * N > 0.0)
+                  {
+                     eg.slip = true;
+                     eg.sw = 1;
+                     slipMode = true;
+                     edAttG2S++;
+                     edAttGuess++;
+                     const double ul = ut.Length();   // (the force change at the switch / mu N, as EdgeApply's at s = 0: diagnostics)
+                     if (lim > 0.0)
+                        edAttJump = std::max(edAttJump, ((ul > 0.0 ? ut * (lim / ul) : V3()) - Ft).Length() / lim);
+                  }
+               }
+               if (slipMode && set.frictionEdge)
+               {
+                  // friction_edge's slip (KinkDesign 4e): mu N straight against the step's mean slip ut (Coulomb's kinetic friction), no damper share; the stretch never
+                  // raised, only lowered to the cap (kS |xi1| <= mu N). Losses: mu N |ut| h (the slip's work) + the spring's release 0.5 kS (|xi0|^2 - |xi1|^2), both >= 0
+                  const double ul = ut.Length();
+                  Ft = ul > 0.0 ? ut * (lim / ul) : V3();
+                  const double kx = kS * xi0.Length();
+                  xi1 = kx > lim ? xi0 * (lim / kx) : xi0;
+                  slipping = true;
+                  e.slipping = true;
+                  const double lossS = lim * ul * h + 0.5 * kS * (xi0.Dot(xi0) - xi1.Dot(xi1));
+                  e.slip += lossS;
+                  if (lossS < 0.0)   // (energy made: should not happen)
+                     e.gsLoss += lossS;
+               }
+               else if (slipMode)
                {
                   Ft = fl > 0.0 ? Ft * (lim / fl) : V3();
                   // Ft = kS (xi0 + xi1) / 2 + ct (xi1 - xi0) / h, so the slip xtr - xi1 = (trial - Ft) / (kS / 2 + ct / h) lies along Ft: its loss Ft . slip >= 0
@@ -11071,10 +11291,27 @@ namespace GroupStep
                   e.slipping = true;
                   e.slip += Ft.Dot(xtr - xi1);
                }
+               else if (set.frictionEdge && fl > lim)   // friction_edge's grip over mu N (a held back-crossing, or rounding; KinkDesign 4c, K2): the end stretch lowered to kS |xi1| = mu N
+               {                                        // (a loss in the book, as the slip's lowering), counted with its excess impulse (|Ft| - mu N) h at Accept
+                  const double kx = kS * xi1.Length();
+                  if (kx > lim)
+                  {
+                     const V3 xl = xi1 * (lim / kx);
+                     e.slip += 0.5 * kS * (xi1.Dot(xi1) - xl.Dot(xl));
+                     xi1 = xl;
+                  }
+                  e.edTrim++;
+                  e.edTrimEx += (fl - lim) * h;
+               }
+               if (set.frictionEdge)   // friction_edge: the group's record at this Eval's end (Accept keeps the accepted Eval's: Item::sm, PieceMem::sm)
+               {
+                  GF.smEnd.set = true;
+                  GF.smEnd.slip = slipMode;
+               }
             }
             {
                const V3 dxi = xi1 - xi0;   // the damper's loss over its own stretch (ct ut^2 h while it sticks)
-               e.shearDamp = slipping ? ct * dxi.Dot(dxi) / h : ct * ut.Dot(ut) * h;
+               e.shearDamp = slipping ? (set.frictionEdge ? 0.0 : ct * dxi.Dot(dxi) / h) : ct * ut.Dot(ut) * h;   // (friction_edge's slip: no damper force, no damper loss)
             }
             if (pp && kS > 0.0)   // patch_path: the stretch from kS to the end's patch k1 by the patch rule (a loss), stored on k1: the next step starts on it
             {
@@ -11084,6 +11321,8 @@ namespace GroupStep
                e.slip += heldS - 0.5 * k1 * xi1.Dot(xi1);
             }
             e.xi1 = xi1;
+            if (gF == 0)   // (friction_edge: the item's one record; several groups: group 0's)
+               e.sm = GF.smEnd;
             F[it.a] = F[it.a] - Ft;
             M[it.a] = M[it.a] + rA.Cross(Ft * -1.0);
             if (pr)
@@ -11584,7 +11823,7 @@ namespace GroupStep
                      continue;
                   const HitPatch &P = h1.pat[j];
                   for (int q = 0; q < P.pn; q++)
-                     pmEnd[k].push_back({ h1.pc[P.p0 + q], fgS[g].xi1, fgS[g].ra1, fgS[g].k1, fgS[g].blin ? fgS[g].kr1L : L.KrP(fgS[g].P.p1), fgS[g].blin ? fgS[g].kw1L : L.KtwP(fgS[g].P.p1), g });
+                     pmEnd[k].push_back({ h1.pc[P.p0 + q], fgS[g].xi1, fgS[g].ra1, fgS[g].k1, fgS[g].blin ? fgS[g].kr1L : L.KrP(fgS[g].P.p1), fgS[g].blin ? fgS[g].kw1L : L.KtwP(fgS[g].P.p1), g, fgS[g].smEnd });
                }
                if (multiF)   // the item's one stretch and angles (the energy book, a following one-group step's start): the groups' by the parallel rule at their end stiffness
                {
@@ -12096,6 +12335,20 @@ namespace GroupStep
                            Cm.a[i][j] = C * Pt.a[i][j];
                      fd1 = g + gc;
                   }
+                  else if (set.frictionEdge)   // friction_edge's slip, Ft = mu N ut / |ut|: d Ft / d ut = (mu N / |ut|) (Pt - u^ u^T); the load's slope mu u^ dN; no spring or damper term
+                  {
+                     const double ul = ut.Length();
+                     const V3 uh = ul > 0.0 ? ut * (1.0 / ul) : V3();
+                     const double r = ul > 0.0 ? limS / ul : 0.0;
+                     const M3 Q = M3::Outer(uh, uh);
+                     for (int i = 0; i < 3; i++)
+                        for (int j = 0; j < 3; j++)
+                           Cm.a[i][j] = r * (Pt.a[i][j] - Q.a[i][j]);
+                     if (terms)
+                        fN = uh * L.ShearLimC();
+                     else
+                        fd1 = uh * (L.ShearLimC() * kn / h);
+                  }
                   else if (flTr > 0.0)
                   {
                      const V3 fh = FsTr * (1.0 / flTr);
@@ -12130,6 +12383,9 @@ namespace GroupStep
                         a1 = base;
                         a2 = ut;
                      }
+                     else if (set.frictionEdge)   // (friction_edge's slip: kS and ct are not in the force: a1 = a2 = 0)
+                     {
+                     }
                      else if (flTr > 0.0)   // past the limit: the trial's change projected off its direction, times lim / |trial|
                      {
                         const V3 fh = FsTr * (1.0 / flTr);
@@ -12147,7 +12403,7 @@ namespace GroupStep
                         for (int j = 0; j < 3; j++)
                            Dn.a[i][j] -= D1.a[i][j] + D2.a[i][j];
                   }
-                  if (set.stickZoneTrial && !multiF && slipping && limS > 0.0 && flTr > 0.0)   // (patch_friction: one item's record: one group only)   // stick_zone_trial: the trial force's linear model along a move (kS, ct, stretch, geometry held)
+                  if (set.stickZoneTrial && !set.frictionEdge && !multiF && slipping && limS > 0.0 && flTr > 0.0)   // (patch_friction: one item's record: one group only)   // stick_zone_trial: the trial force's linear model along a move (kS, ct, stretch, geometry held)
                   {
                      StickRec &sr = szRec[k];
                      sr.on = true;
@@ -12182,6 +12438,44 @@ namespace GroupStep
                            {
                               sr.nG[sr.nn] = kn / h * gE[p];
                               sr.nIx[sr.nn++] = ix[p];
+                           }
+                  }
+                  if (set.frictionEdge && gF < kEG)   // friction_edge: the group's linear model along a move at this point (EdgeStops), both modes: its grip force, slip, C, N
+                  {
+                     EdgeG &er = edg[(size_t)k * kEG + gF];
+                     er.on = true;
+                     er.a = FsTr;
+                     er.ut = ut;
+                     er.C = C;
+                     er.mu = L.ShearLimC();
+                     er.N0 = N;
+                     er.A = it.a;
+                     er.B = pr ? it.b : -1;
+                     er.rA = rA;
+                     er.rB = rB;
+                     er.nm = nm;
+                     er.nq = nq;
+                     for (int j = 0; j < nq; j++)
+                     {
+                        er.cV[j] = ownV ? GF.Vg : hm.c[j].V();
+                        er.qU[j] = ix[3 + j];
+                     }
+                     er.nn = 0;   // N's slope over the unknowns (h dN/du = kv, or kn gE: the end depth's gradient), over h
+                     if (terms)
+                     {
+                        for (int u = 0; u < 4; u++)
+                           if (ix[u] >= 0 && kv[u] != 0.0)
+                           {
+                              er.nG[er.nn] = kv[u] / h;
+                              er.nIx[er.nn++] = ix[u];
+                           }
+                     }
+                     else if (kn != 0.0)
+                        for (int q = 0; q < na + nq; q++)
+                           if (ix[q] >= 0)
+                           {
+                              er.nG[er.nn] = kn / h * gE[q];
+                              er.nIx[er.nn++] = ix[q];
                            }
                   }
                   if (terms)   // (only a ball on a part: nbod 1) the limit's change with N: mu f^ (h dN/du)
@@ -12483,8 +12777,15 @@ namespace GroupStep
                      if (kS > 0.0)
                      {
                         const V3 dut = MulV(Pt, du) - nm * ut.Dot(dn) - dn * GF.un;
-                        dFt = dut * (0.5 * kS * h + ct) + turnSlope(x0, dn) * (kS * GF.xiF);
-                        if (slipping && flTr > 0.0)
+                        if (slipping && set.frictionEdge)   // (friction_edge's slip, Ft = mu N ut / |ut|: the slip's turn only, (mu N / |ut|) (I - u^ u^T) dut; no spring)
+                        {
+                           const double ul = ut.Length();
+                           const V3 uh = ul > 0.0 ? ut * (1.0 / ul) : V3();
+                           dFt = ul > 0.0 ? (dut - uh * uh.Dot(dut)) * (limS / ul) : V3();
+                        }
+                        else
+                           dFt = dut * (0.5 * kS * h + ct) + turnSlope(x0, dn) * (kS * GF.xiF);
+                        if (slipping && !set.frictionEdge && flTr > 0.0)
                         {
                            const V3 f = FsTr * (1.0 / flTr);
                            dFt = (dFt - f * f.Dot(dFt)) * (limS / flTr);
@@ -12938,6 +13239,7 @@ namespace GroupStep
             const bool spin = c < 6 * nb && c % 6 >= 3;
             const double e = scale * (spin ? 1e-6 * (std::fabs(x[c]) + 1.0) : 1e-7 * (std::fabs(x[c]) + 1e-6));
             xp[c] = x[c] + e;
+            touchStats.evFd += 2;
             const bool okP = Eval(h, xp, rp, nullptr, false);
             xp[c] = x[c] - e;
             const bool okM = Eval(h, xp, rm, nullptr, false);
@@ -12998,7 +13300,7 @@ namespace GroupStep
             const bool begun = BeginAttempt(h);
             for (int p = 0; p < np && begun; p++)
                part[p]->HoldArcs();
-            bool formed = begun && Eval(h, x, Res, nullptr, trialCached);
+            bool formed = begun && (touchStats.evEnergy++, Eval(h, x, Res, nullptr, trialCached));
             if (formed)   // one explicit round: the force at the guess, the bodies' own masses in place of Newton's matrix
             {
                for (int i = 0; i < nb; i++)
@@ -13011,7 +13313,7 @@ namespace GroupStep
                   part[p]->ExplicitMove(Res, partOff[p], h, x);
                for (int i = 0; i < nb && formed; i++)
                   formed = x[6 * i] * x[6 * i] + x[6 * i + 1] * x[6 * i + 1] + x[6 * i + 2] * x[6 * i + 2] <= set.maxMoveM * set.maxMoveM;
-               formed = formed && InRange(x) && StopExcess() <= 0.0 && Eval(h, x, Res, nullptr, trialCached);
+               formed = formed && InRange(x) && StopExcess() <= 0.0 && (touchStats.evEnergy++, Eval(h, x, Res, nullptr, trialCached));
             }
             if (formed)
             {
@@ -13148,6 +13450,9 @@ namespace GroupStep
          EpScope eps(epBegin);   // (VPX_EVAL_PROF)
          PhaseScope ps(phBegin);
          const int nU = nUnk = NumUnk();
+         edgeAtt++;   // (friction_edge: every group's mode is set again at its first Eval of this attempt)
+         edAttStops = edAttG2S = edAttS2G = edAttHeld = edAttGuess = 0;
+         edAttJump = 0.0;
          BuildNear(h);
          // energy skip test: one trip through the items (runs/2026-11-15-finder-P6b2/paper_stage3.md section 1). A ball is own when all its ball-pair and moving-part items are
          // skipped by the cycle's speed. A ball's static items not touching and not skipped by it are deferred; after the trip, an own ball's are tested on its own bound (OwnFar)
@@ -13471,6 +13776,7 @@ namespace GroupStep
                if (!FarStillFar(x))
                {
                   const auto t0 = t();
+                  touchStats.atCause = TouchStats::kCFar;
                   farOff = true;
                   const bool ok = SolveOnce(h);
                   farOff = false;
@@ -13480,6 +13786,7 @@ namespace GroupStep
                      return false;
                   if (joinedNow)
                   {
+                     touchStats.atCause = TouchStats::kCJoin;
                      again = true;   // found in the all-in attempt: the attempt again, its new contacts classified at its start
                      break;
                   }
@@ -13487,6 +13794,7 @@ namespace GroupStep
                }
                if (!NearStillNear(x, h))   // a ball centre outside its query volume: its re-query (CycleStillInside), the attempt again
                {
+                  touchStats.atCause = TouchStats::kCNear;
                   again = true;
                   break;
                }
@@ -13522,7 +13830,26 @@ namespace GroupStep
       bool searchTrace = false;
       std::string searchBuf;
       static bool SearchTraceOn() { static const bool on = []() { const char *const e = getenv("VPX_GROUP_SEARCH_TRACE"); return e != nullptr && atoi(e) != 0; }(); return on; }
-      bool SolveOnce(double h)
+      bool SolveOnce(double h)   // (the attempt counters by cause around SolveOnceT)
+      {
+         TouchStats &ts = touchStats;
+         const int c = ts.atCause;
+         const long e0 = ts.solveEvals;
+         const bool ok = SolveOnceT(h);
+         const long e = ts.solveEvals - e0;
+         ts.atN[c]++;
+         if (!ok)
+         {
+            ts.atFailN++;
+            ts.atFailEv += e;
+         }
+         if (ts.atLastCause >= 0)
+            ts.atPend[ts.atLastCause] += ts.atLastEv;
+         ts.atLastCause = c;
+         ts.atLastEv = e;
+         return ok;
+      }
+      bool SolveOnceT(double h)
       {
          if (ClampFile() == nullptr)
             return SolveOnceCore(h);
@@ -13571,9 +13898,9 @@ namespace GroupStep
          int nCand = 0, iCand = 0;
          bool fullTried = true;
          int back = 0;
+         bool retook = false, candTrial = false;   // (counters only: the move now tried is a line-search retake; a stick-zone candidate)
          bool gripMoved = false, endValuesHere = false;
          bool readFresh = false;   // (reads piece 2: the solve ends on a point its last Eval did not read: the end Eval reads it, no trial cache)
-         double lastCh = INFINITY;
          int stallCount = 0, sinceBest = 0;
          double stallMin = 0.0, bestMove = INFINITY;
          trAtt++;   // (VPX_PATCH_TRACE's attempt, round and difference-Jacobian marks)
@@ -13593,23 +13920,6 @@ namespace GroupStep
                trFd = 0;
             }
             partEvalFailed = false;
-            if (jacNow == 0 && round > 1 && lastCh < set.tolCheckMove && !gripMoved && Eval(h, x, Res, nullptr, trialCached))
-            {
-               double rc = 0.0;
-               for (int i = 0; i < nb; i++)
-               {
-                  const double ic = 1.0 / ball[i].m, iw = ball[i].R / ball[i].I();
-                  for (int a = 0; a < 3; a++)
-                     rc += Res[6 * i + a] * Res[6 * i + a] * ic * ic + Res[6 * i + 3 + a] * Res[6 * i + 3 + a] * iw * iw;
-               }
-               rc += CoordRes2(Res, h);
-               if (rc <= set.tolRes * set.tolRes)
-               {
-                  converged = true;
-                  endValuesHere = true;
-                  break;
-               }
-            }
             jacWinDump = jacNow != 0 && jacWinLines < 2000 && JacWindow(phaseMs);
             if (jacWinDump)   // VPX_GROUP_JAC_WINDOW: the balls at the start and this round's move (read only)
             {
@@ -13626,7 +13936,29 @@ namespace GroupStep
             clampCon.clear();
             jacFileDump = jacFileNow;   // (VPX_GROUP_JAC_FILE: the contacts' kinds of this round's Eval)
             jacFileCon.clear();
-            const bool evOk = Eval(h, x, Res, J, trialCached);
+            touchStats.evRound++;
+            const long guessBefore = edAttGuess;
+            guessSwitchNow = set.frictionEdge && set.edgeGuessSwitch && round == 1;   // (edge_guess_switch: round 1's Eval, at the first guess, only)
+            bool evOk = Eval(h, x, Res, J, trialCached);
+            guessSwitchNow = false;
+            if (evOk && jacNow != 0 && edAttGuess > guessBefore)   // (VPX_GROUP_JAC_MODE only: the differences were of the grip law; again on the switched law, then this Eval again)
+            {
+               const bool dmpF = jacFileDump, dmpW = jacWinDump, dmpC = clampDump;   // (the dumps stay the first Eval's: the same point, the switched law)
+               jacFileDump = jacWinDump = clampDump = false;
+               trFd = 1;
+               NumericJacobian(h);
+               if (jacFileNow)
+               {
+                  NumericJacobian(h, 10.0, JacFd10());
+                  NumericJacobian(h, 100.0, JacFd100());
+               }
+               trFd = 0;
+               partEvalFailed = false;
+               evOk = Eval(h, x, Res, J, trialCached);
+               jacFileDump = dmpF;
+               jacWinDump = dmpW;
+               clampDump = dmpC;
+            }
             jacFileDump = false;
             jacWinDump = false;
             clampDump = false;
@@ -13696,8 +14028,10 @@ namespace GroupStep
             if (round > 1 && !gripMoved && rn > rnPrev * (1.0 - 1e-4) && rn > set.tolV && back < 30)
             {
                bool ok = false;
+               candTrial = false;
                while (!ok && (iCand < nCand || !fullTried || scalePrev > 1e-9))
                {
+                  candTrial = iCand < nCand;
                   if (iCand < nCand)   // stick_zone_trial: the next stick-zone candidate, then the full move, then halves of it
                      scalePrev = scaleFull * szCand[iCand++];
                   else if (!fullTried)
@@ -13714,6 +14048,9 @@ namespace GroupStep
                back++;
                if (ok)
                {
+                  touchStats.lsRetakes++;   // (counters only)
+                  touchStats.szTried += candTrial ? 1 : 0;
+                  retook = true;
                   if (round <= kRounds)
                   {
                      RoundDiag rb;
@@ -13729,6 +14066,12 @@ namespace GroupStep
                InRange(x);
                backHere = true;
             }
+            if (!backHere)   // (counters only: the move tried is kept)
+            {
+               touchStats.lsRetakeOk += retook ? 1 : 0;
+               touchStats.szOk += candTrial ? 1 : 0;
+            }
+            retook = candTrial = false;
             back = 0;
             rnPrev = rn;
             RoundDiag rd;
@@ -13804,12 +14147,11 @@ namespace GroupStep
                rd.moveW = std::max(rd.moveW, sw * ball[i].R);
             }
             moved = !((set.newtonEnergyTol ? NewtonEnergyLeft(stp, scale, h) <= set.newtonELim && !(set.tolEndRes > 0.0 && rn > set.tolEndRes) : ch <= set.tolV) && settled);
-            lastCh = ch;
             // stick_zone_trial: the move's convergence and progress measures (ch) stay the full move's; the first trial is the first stick-zone candidate in range
             scaleFull = scale;
             nCand = iCand = 0;
             fullTried = true;
-            if (set.stickZoneTrial && moved)
+            if (set.stickZoneTrial && !set.frictionEdge && moved)   // (friction_edge: no mode changes inside a step, so no stick-zone trials)
             {
                nCand = StickCandidates(stp, scale, h);
                while (iCand < nCand)
@@ -13821,6 +14163,8 @@ namespace GroupStep
                   {
                      scale = sc;
                      fullTried = false;
+                     candTrial = true;   // (counters only)
+                     touchStats.szTried++;
                      break;
                   }
                }
@@ -13829,6 +14173,33 @@ namespace GroupStep
                   for (int a = 0; a < nU; a++)
                      trial[a] = x[a] + stp[a] * scale;
                   InRange(trial);
+               }
+            }
+            bool edgeSw = false;   // friction_edge (KinkDesign 4b): the move cut at the first group's bend, that group switched there
+            if (set.frictionEdge && moved)
+            {
+               const double sE = EdgeStops(stp, scale, h);
+               bool cut = false;
+               if (sE < 1.0)
+               {
+                  const double sc = scale * sE;
+                  for (int a = 0; a < nU; a++)
+                     trial[a] = x[a] + stp[a] * sc;
+                  cut = InRange(trial);
+                  if (cut)
+                     scale = sc;
+                  else   // (the cut point out of range: the move as it was, its range check last so its probes are the cached ones)
+                  {
+                     for (int a = 0; a < nU; a++)
+                        trial[a] = x[a] + stp[a] * scale;
+                     InRange(trial);
+                  }
+               }
+               EdgeApply(cut ? sE : 1.0, cut);
+               if (cut)
+               {
+                  edAttStops++;
+                  edgeSw = true;
                }
             }
             for (int a = 0; a < nU; a++)
@@ -13844,7 +14215,7 @@ namespace GroupStep
             if (!set.gripInStep)
                for (int p = 0; p < np; p++)
                   gch = std::max(gch, part[p]->UpdateGrip(x, h));
-            gripMoved = gch > set.tolV;
+            gripMoved = gch > set.tolV || edgeSw;   // (friction_edge: a mode switched at the cut: the next round's residual is of the new law, not compared)
             rd.scale = scale;
             rd.grip = gch;
             rd.mv = std::max(ch, gch);
@@ -14015,6 +14386,7 @@ namespace GroupStep
          if (endValuesHere)
             return true;
          // the end values at the solution; an exit whose x is not the last move's (readFresh, reads piece 2) reads every contact at x, none from the trial cache
+         touchStats.evEnd++;
          return Eval(h, x, Res, nullptr, trialCached && !readFresh);
       }
 
@@ -14121,9 +14493,126 @@ namespace GroupStep
          return (int)szCand.size();
       }
 
+      // friction_edge (KinkDesign 4b, 4c): for Newton's move d x scale, each friction group's fraction s of the move where it reaches its bend, by its linear model at the
+      // round's point (EdgeG, written by the round's Eval): grip, the first s in [0, 1] where |a + s b| = mu (N0 + s dN) is crossed outward (b = C du; already over at
+      // s = 0: 0); slip, (ut + s du) . u^ = 0, s = -|ut| / (du . u^) where du . u^ < 0 (du: the mean slip's change over the move by ut's own form, as StickCandidates).
+      // Each group's own s in sHit (2: none in [0, 1]); returns the smallest over the groups free to switch (not held, not a grip group that already switched once).
+      double EdgeStops(const double *d, double scale, double h)
+      {
+         double sMin = 2.0;
+         for (int k = 0; k < ni; k++)
+            for (int g = 0; g < kEG; g++)
+            {
+               EdgeG &er = edg[(size_t)k * kEG + g];
+               er.sHit = 2.0;
+               if (!er.on || er.att != edgeAtt || er.held)
+                  continue;
+               const int ia = 6 * er.A;
+               V3 du = V3(d[ia], d[ia + 1], d[ia + 2]) * (1.0 / h) + (V3(d[ia + 3], d[ia + 4], d[ia + 5]) * 0.5).Cross(er.rA);
+               if (er.B >= 0)
+               {
+                  const int ib = 6 * er.B;
+                  du = du - (V3(d[ib], d[ib + 1], d[ib + 2]) * (1.0 / h) + (V3(d[ib + 3], d[ib + 4], d[ib + 5]) * 0.5).Cross(er.rB));
+               }
+               for (int j = 0; j < er.nq; j++)
+                  if (er.qU[j] >= 0)
+                     du = du - er.cV[j] * (d[er.qU[j]] / h);
+               du = (du - er.nm * du.Dot(er.nm)) * scale;
+               double dN = 0.0;
+               for (int i = 0; i < er.nn; i++)
+                  dN += er.nG[i] * d[er.nIx[i]];
+               dN *= scale;
+               er.du = du;
+               er.dN = dN;
+               double s = 2.0;
+               if (!er.slip)
+               {
+                  const V3 b = du * er.C;
+                  const double m2 = er.mu * er.mu;
+                  const double qa = b.Dot(b) - m2 * dN * dN, qb = 2.0 * er.a.Dot(b) - 2.0 * m2 * er.N0 * dN, qc = er.a.Dot(er.a) - m2 * er.N0 * er.N0;   // q(s) = |a + s b|^2 - (mu N(s))^2
+                  if (qc > 0.0)   // over the limit at this point: the bend is here
+                     s = 0.0;
+                  else if (std::fabs(qa) <= 1e-12 * (std::fabs(qb) + std::fabs(qc)) || qa == 0.0)
+                  {
+                     if (qb > 0.0)
+                        s = -qc / qb;
+                  }
+                  else
+                  {
+                     const double disc = qb * qb - 4.0 * qa * qc;
+                     if (disc >= 0.0)
+                     {
+                        const double sq = std::sqrt(disc);
+                        const double r0 = std::min((-qb - sq) / (2.0 * qa), (-qb + sq) / (2.0 * qa)), r1 = std::max((-qb - sq) / (2.0 * qa), (-qb + sq) / (2.0 * qa));
+                        if (qa > 0.0)   // outside beyond [r0, r1], which holds s = 0: out at r1
+                           s = std::max(r1, 0.0);
+                        else if (r0 >= 0.0)   // outside inside (r0, r1), s = 0 not in it: out at r0 when ahead
+                           s = r0;
+                     }
+                  }
+               }
+               else
+               {
+                  const double ul = er.ut.Length();
+                  if (ul > 0.0)
+                  {
+                     const double dd = du.Dot(er.ut) / ul;
+                     if (dd < 0.0)
+                        s = -ul / dd;
+                  }
+               }
+               er.sHit = s <= 1.0 ? s : 2.0;
+               if (!(er.sw > 0 && !er.slip))
+                  sMin = std::min(sMin, er.sHit);
+            }
+         return sMin;
+      }
+      // friction_edge: the move cut at sCut (< 1: doSwitch) or taken whole (sCut 1): the groups free to switch whose bend is at sCut switch mode there (a slip group that
+      // switched once goes to grip held); a grip group that switched once and crosses within sCut is held on grip. Counted per attempt (Accept adds the accepted one's); the
+      // force change at a switch by the linear models, |Ft_after - Ft_before| / mu N(sCut) (grip a + s b, slip mu N(s) u(s) / |u(s)|)
+      void EdgeApply(const double sCut, const bool doSwitch)
+      {
+         for (int k = 0; k < ni; k++)
+            for (int g = 0; g < kEG; g++)
+            {
+               EdgeG &er = edg[(size_t)k * kEG + g];
+               if (er.sHit > sCut || er.sHit > 1.0)
+                  continue;
+               if (er.sw > 0 && !er.slip)   // a back-crossing: held on grip for the rest of the attempt
+               {
+                  er.held = true;
+                  edAttHeld++;
+                  continue;
+               }
+               if (!doSwitch)
+                  continue;
+               const double Ns = std::max(er.N0 + sCut * er.dN, 0.0), lim = er.mu * Ns;
+               const V3 Fg = er.a + er.du * (er.C * sCut);
+               const V3 us = er.ut + er.du * sCut;
+               const double ul = us.Length(), u0l = er.ut.Length();
+               const V3 Fs = ul > 1e-12 ? us * (lim / ul) : u0l > 0.0 ? er.ut * (lim / u0l) : V3();
+               if (lim > 0.0)
+                  edAttJump = std::max(edAttJump, (Fs - Fg).Length() / lim);
+               if (er.slip)
+               {
+                  edAttS2G++;
+                  if (er.sw > 0)
+                  {
+                     er.held = true;
+                     edAttHeld++;
+                  }
+               }
+               else
+                  edAttG2S++;
+               er.slip = !er.slip;
+               er.sw = 1;
+            }
+      }
+
       void Accept(double h, bool onStop)
       {
          EpScope eps(epAccept);   // (VPX_EVAL_PROF)
+         touchStats.AtFlush(true);   // (counters: the last attempt is the one accepted; none after EnergyStep's flush)
          nearOn = false;   // (from here the balls are at the step's end: the probes take every piece)
          const bool hist = np > 0 && HistoryTraceOn();   // (diagnostics, read only)
          const HistE histS0 = hist ? HistEnergy() : HistE();
@@ -14159,12 +14648,31 @@ namespace GroupStep
             aLast[i] = evF[i] * b.InvM();            // the next step's first guess: the force and torque of the move taken (Eval's at it), not (v1 - v0) / h, which is
             alphaLast[i] = b.held ? V3() : evM[i] * (1.0 / b.I());   // the solve's tolerance over h for a step near zero long (a stop search on a stop: 5.7e12 m/s^2, a guess 88 km off)
          }
+         double gsGainStep = 0.0;   // (friction_edge: the energy this step's slip losses below 0 made, J)
+         if (set.frictionEdge)   // (friction_edge: the accepted attempt's edge stops, switches and holds, diagnostics)
+         {
+            touchStats.edgeStops += edAttStops;
+            touchStats.edgeMaxStep = std::max(touchStats.edgeMaxStep, edAttStops);
+            touchStats.edgeG2S += edAttG2S;
+            touchStats.edgeGuess += edAttGuess;
+            touchStats.edgeS2G += edAttS2G;
+            touchStats.edgeHeld += edAttHeld;
+            touchStats.edgeJump = std::max(touchStats.edgeJump, edAttJump);
+         }
          for (int k = 0; k < ni; k++)
          {
             Item &it = item[k];
             const ItemEnd &e = ie[k];
             if (farNow[k])
                continue;
+            touchStats.edgeTrims += e.edTrim;   // (friction_edge: grip groups over mu N trimmed, their excess impulse; groups past the slots)
+            touchStats.edgeExcessNs += e.edTrimEx;
+            touchStats.edgeOver += e.edOver;
+            if (e.gsLoss < 0.0)   // friction_edge (rule 8): a slip loss below 0, energy made (should not happen): counted, WARN (contactsystem.cpp)
+            {
+               touchStats.gsMade++;
+               gsGainStep -= e.gsLoss;
+            }
             if (e.d1 > 0.0)
             {
                if (!it.touching)
@@ -14175,6 +14683,7 @@ namespace GroupStep
                }
                it.touching = true;
                it.xi = e.xi1;
+               it.sm = e.sm;
                it.ra = e.ra1;
                if (k < (int)pmEndOn.size() && pmEndOn[k] > 0)   // patch_friction: the memory on the end pieces (plan 2.1); a piece not pressed now loses it
                {
@@ -14229,6 +14738,7 @@ namespace GroupStep
                it.touching = false;
                it.lasting = false;   // (lasting_rule: opened)
                it.xi = V3();
+               it.sm = RubberContact::SlipMem();
                it.ra = RubberContact::RollAngle();
                it.pm.clear();
                it.pmMulti = false;
@@ -14244,6 +14754,11 @@ namespace GroupStep
             const double rMin = it.b >= 0 ? std::min(ball[it.a].R, ball[it.b].R) : ball[it.a].R;
             if (e.d1 >= rMin)
                books.through = true;
+         }
+         if (gsGainStep != 0.0)   // (friction_edge: the made energy's sum and its most in one step)
+         {
+            touchStats.gsGainJ += gsGainStep;
+            touchStats.gsGainMaxJ = std::max(touchStats.gsGainMaxJ, gsGainStep);
          }
          stamp++;
          {   // reads piece 1 (ReadsDesign 3): the accepted Eval's own reads become the written results for this stamp, where a probe now gives the same answer

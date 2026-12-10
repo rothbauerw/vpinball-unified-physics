@@ -133,6 +133,10 @@ namespace
             s.rollingPatch = on;
          else if (key == "stick_zone_trial")
             s.stickZoneTrial = on;
+         else if (key == "friction_edge")
+            s.frictionEdge = on;
+         else if (key == "edge_guess_switch")
+            s.edgeGuessSwitch = on;
          else if (key == "term_force_rows")
             s.termForceRows = on;
          else if (key == "term_energy")
@@ -273,7 +277,7 @@ namespace
       cur = s;
       Publish();
       PLOGI << "Contact settings loaded from " << path.string() << ": " << (s.enable ? "on" : "off") << ", dynamic ratio " << s.muDynamicRatio << ", pin_memory " << (s.pinMemory ? 1 : 0)
-            << ", rolling resistance " << s.rollingResistance << ", twist " << (s.twist ? "on" : "off") << " patch " << s.twistPatchMm << " mm, roll_model " << s.rollModel << ", step_model " << s.stepModel << ", step_swing_cap " << (s.stepSwingCap ? 1 : 0) << ", gap_turn " << (s.gapTurn ? 1 : 0) << ", ball_guess_kept " << (s.ballGuessKept ? 1 : 0) << ", term_arrival " << (s.termArrival ? 1 : 0) << ", eps_rest_um " << s.epsRestUm << ", hinge_piece_sum " << (s.hingePieceSum ? 1 : 0) << ", damp_dir_slope " << (s.dampDirSlope ? 1 : 0) << ", lever_roll_slope " << (s.leverRollSlope ? 1 : 0) << ", twist_slope " << (s.twistSlope ? 1 : 0) << ", end_grad_slope " << (s.endGradSlope ? 1 : 0) << ", push_average " << (s.pushAverage ? 1 : 0) <<", term_force_rows " << (s.termForceRows ? 1 : 0) << ", term_energy " << (s.termEnergy ? 1 : 0) <<", gonzalez_mass " << (s.gonzalezMass ? 1 : 0) << ", physics_defaults " << (s.physicsDefaults ? 1 : 0) << ", damping_integral " << (s.dampingIntegral ? 1 : 0) << ", rolling_patch " << (s.rollingPatch ? 1 : 0) << ", stick_zone_trial " << (s.stickZoneTrial ? 1 : 0) << ", patch_path " << (s.patchPath ? 1 : 0) << ", grip_in_step " << (s.gripInStep ? 1 : 0) << ", part_guess_accel " << (s.partGuessAccel ? 1 : 0) << ", touch_predict " << (s.touchPredict ? 1 : 0) << ", touchable_faces " << (s.touchableFaces ? 1 : 0) << ", lasting_rule " << (s.lastingRule ? 1 : 0) << ", hit_event " << (s.hitEvent ? 1 : 0) << ", compact_contact " << (s.compactContact ? 1 : 0) << ", newton_energy_tol " << (s.newtonEnergyTol ? 1 : 0) << ", newton_energy_lim_uj " << s.newtonEnergyLimUj << ", hit_points " << s.hitPoints << ", hit_law_end " << (s.hitLawEnd ? 1 : 0) << ", squash_first " << (s.squashFirst ? 1 : 0) << ", law_fixes " << (s.lawFixes ? 1 : 0) << ", local_hit " << (s.localHit ? 1 : 0) << ", local_hit_steps " << s.localHitSteps << ", local_hit_pair_steps " << s.localHitPairSteps << ", local_hit_hold " << s.localHitHold << ", static_features " << (s.staticFeatures ? 1 : 0) << ", static_curves " << (s.staticCurves ? 1 : 0) << ", slide_features " << (s.slideFeatures ? 1 : 0);
+            << ", rolling resistance " << s.rollingResistance << ", twist " << (s.twist ? "on" : "off") << " patch " << s.twistPatchMm << " mm, roll_model " << s.rollModel << ", step_model " << s.stepModel << ", step_swing_cap " << (s.stepSwingCap ? 1 : 0) << ", gap_turn " << (s.gapTurn ? 1 : 0) << ", ball_guess_kept " << (s.ballGuessKept ? 1 : 0) << ", term_arrival " << (s.termArrival ? 1 : 0) << ", eps_rest_um " << s.epsRestUm << ", hinge_piece_sum " << (s.hingePieceSum ? 1 : 0) << ", damp_dir_slope " << (s.dampDirSlope ? 1 : 0) << ", lever_roll_slope " << (s.leverRollSlope ? 1 : 0) << ", twist_slope " << (s.twistSlope ? 1 : 0) << ", end_grad_slope " << (s.endGradSlope ? 1 : 0) << ", push_average " << (s.pushAverage ? 1 : 0) <<", term_force_rows " << (s.termForceRows ? 1 : 0) << ", term_energy " << (s.termEnergy ? 1 : 0) <<", gonzalez_mass " << (s.gonzalezMass ? 1 : 0) << ", physics_defaults " << (s.physicsDefaults ? 1 : 0) << ", damping_integral " << (s.dampingIntegral ? 1 : 0) << ", rolling_patch " << (s.rollingPatch ? 1 : 0) << ", stick_zone_trial " << (s.stickZoneTrial ? 1 : 0) << ", friction_edge " << (s.frictionEdge ? 1 : 0) << ", edge_guess_switch " << (s.edgeGuessSwitch ? 1 : 0) << ", patch_path " << (s.patchPath ? 1 : 0) << ", grip_in_step " << (s.gripInStep ? 1 : 0) << ", part_guess_accel " << (s.partGuessAccel ? 1 : 0) << ", touch_predict " << (s.touchPredict ? 1 : 0) << ", touchable_faces " << (s.touchableFaces ? 1 : 0) << ", lasting_rule " << (s.lastingRule ? 1 : 0) << ", hit_event " << (s.hitEvent ? 1 : 0) << ", compact_contact " << (s.compactContact ? 1 : 0) << ", newton_energy_tol " << (s.newtonEnergyTol ? 1 : 0) << ", newton_energy_lim_uj " << s.newtonEnergyLimUj << ", hit_points " << s.hitPoints << ", hit_law_end " << (s.hitLawEnd ? 1 : 0) << ", squash_first " << (s.squashFirst ? 1 : 0) << ", law_fixes " << (s.lawFixes ? 1 : 0) << ", local_hit " << (s.localHit ? 1 : 0) << ", local_hit_steps " << s.localHitSteps << ", local_hit_pair_steps " << s.localHitPairSteps << ", local_hit_hold " << s.localHitHold << ", static_features " << (s.staticFeatures ? 1 : 0) << ", static_curves " << (s.staticCurves ? 1 : 0) << ", slide_features " << (s.slideFeatures ? 1 : 0);
    }
 }
 
@@ -334,6 +338,8 @@ void ContactSettings::ToStep(GroupStep::Settings& s) const
    s.dampingIntegral = dampingIntegral;
    s.rollingPatch = rollingPatch;
    s.stickZoneTrial = stickZoneTrial;
+   s.frictionEdge = frictionEdge;
+   s.edgeGuessSwitch = edgeGuessSwitch;
    s.patchPath = patchPath;
    s.gripInStep = gripInStep;
    s.partGuessAccel = partGuessAccel;

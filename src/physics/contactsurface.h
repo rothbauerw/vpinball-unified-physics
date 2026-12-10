@@ -61,6 +61,7 @@ struct SurfaceState
    RubberContact::V3 xi;
    RubberContact::RollAngle ra;   // the rolling and twist springs' angles then (roll_model 1)
    bool lasting = false;          // lasting_rule: the contact was lasting at the last step (GroupStep::Item::lasting); read only while touching
+   RubberContact::SlipMem sm;     // friction_edge: the last accepted step's grip / slip record (GroupStep::Item::sm); read only while touching
    double reff = 0.0;
    double kb = 0.0;         // the bend in series this touch started with (a part's surface)
    double ktb = 0.0;        // and its bend across the normal, in series with the shear spring (a wire switch's bent wire)
