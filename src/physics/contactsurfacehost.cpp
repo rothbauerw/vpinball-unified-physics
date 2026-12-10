@@ -4927,7 +4927,7 @@ static double FinderRoom(const FinderBallQ &q, const int k)
    return 0.8660254037844388 * (double)k * std::ldexp(1.0, e - 53);   // (sqrt(3) / 2 rounded up)
 }
 
-// compact_contact (runs/2026-12-03-compact): the query holds every face within R + ext of its centre c0 (FinderRun), so a ball centre within ext of c0 has every face within R
+// local_hit (OnePlane; first written for compact_contact, runs/2026-12-03-compact): the query holds every face within R + ext of its centre c0 (FinderRun), so a ball centre within ext of c0 has every face within R
 // listed. Its room at c: ext - |c - c0| less the rounding room of one more addition (FinderInsideQ's); -1 = no query (not a static mesh, the finder off)
 double ContactSurfaceHost::QueryRoom(const SurfaceContact &it, const RubberContact::V3 &c) const
 {
@@ -4960,9 +4960,9 @@ double ContactSurfaceHost::HeldRoom(const RubberContact::BallSI &bs, const Surfa
 }
 
 // local_hit build 2 (runs/2026-12-04-localhit/build2/brief.md): the faces the ball can press while its centre moves up to reach from c are ONE plane, of normal n. The ball's
-// face query (it.Faces, the list the step-start entries are built from, StepPieces) holds every face within R + room of c (QueryRoom, as compact_contact's CompactBegin), so
+// face query (it.Faces, the list the step-start entries are built from, StepPieces) holds every face within R + room of c (QueryRoom), so
 // with reach inside the room every face within R + reach is listed. Unlike the step-start entries (a pressed face's neighbours past an uncut edge are none), every listed face
-// is seen. The plane: the listed face nearest c, its normal n's (within 1e-9, as CompactBegin). One plane: each listed face within R + reach of c has its three vertices on
+// is seen. The plane: the listed face nearest c, its normal n's (within 1e-9). One plane: each listed face within R + reach of c has its three vertices on
 // that plane within the float32 storage band (FlatHeight: the load's own fold-0 test, LinkFaces), so a playfield's triangles pass and a faceted post or crease fails
 bool ContactSurfaceHost::OnePlane(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, const double reach, const RubberContact::V3 &n) const
 {

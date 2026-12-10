@@ -2449,7 +2449,6 @@ struct ContactSystemImpl
       bool CycleNear(const V3 &c, const double R, const double reach, GroupStep::NearList &list, int &n) const override { return mp != nullptr && mp->GroupCycleNear(surface, c, R, reach, it != nullptr ? it->lbMove : 0.0, list, n); }   // (step 2b: the part's surface move bound this cycle)
       int CycleMisses(const V3 &c, const double R, const double dq, const std::vector<int> &list) const override { return mp != nullptr ? mp->GroupCycleMisses(surface, c, R, dq, list) : 0; }
       int PathReach(const V3 &s, const V3 &d, const double R) const override { return mp != nullptr ? mp->GroupPathReach(surface, s, d, R) : r->PathReach(*it, s, d, R); }
-      double QueryRoom(const V3 &c) const override { return mp != nullptr ? -1.0 : r->QueryRoom(*it, c); }   // (compact_contact: a static surface's room in the ball's query)
       double HeldRoom(const V3 &c, const int piece) const override { return mp != nullptr ? -1.0 : r->HeldRoom(bs, *it, c, piece); }   // (compact_contact step 3a pieces 1, 2b: a held region's, edge's or corner's radius)
       double HeldReff() const override { return mp != nullptr ? 0.0 : heldReff; }   // (step 3a piece 2b: a fixed surface's held radius)
       bool OnePlane(const V3 &c, const double R, const double reach, const V3 &n) const override   // (local_hit build 2: a static surface's faces in reach one plane)
@@ -6293,7 +6292,7 @@ namespace
       h = FnvV(h, r->c0);
       h = FnvV(h, r->gap2);
       h = FnvV(h, r->R);
-      for (int i = 0; i < 3; i++)
+      for (int i = 0; i < 2; i++)
          h = FnvV(h, r->v[i]);
       h = FnvV(h, r->H.delta);
       h = FnvV(h, r->H.n);

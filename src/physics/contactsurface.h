@@ -164,9 +164,6 @@ public:
    // the path test: can a ball of radius R whose centre moves straight from s to s + d touch the surface on the way (any piece within R plus the piece's radius of the path)?
    // 1 = yes, 0 = no (the whole path checked exactly, rubbercontact.h path kit), -1 = this surface has no exact path test (a cord band, no query): the caller probes as before
    virtual int PathReach(const SurfaceContact & /*it*/, const RubberContact::V3 & /*s*/, const RubberContact::V3 & /*d*/, double /*R*/) const { return -1; }
-   // compact_contact: how far the ball's centre may move from c and still have every face within its radius in the ball's face query (its extent less c's distance from its
-   // centre and the rounding room); < 0 = unknown (no query, not a static mesh)
-   virtual double QueryRoom(const SurfaceContact & /*it*/, const RubberContact::V3 & /*c*/) const { return -1.0; }
    // compact_contact, step 3a piece 1 (runs/2026-12-08-surface-split/brief_held1.md): a static mesh read by its features whose read at c presses the region of piece id piece
    // alone: how far the ball's centre may move from c with that region still pressed alone, its foot inside it (CoreSurf::HeldRegionRoom); piece 2b: an edge or a corner alone, its
    // branch decisions unchanged (CoreSurf::HeldFeatRoom); <= 0 none (no list, not held)
