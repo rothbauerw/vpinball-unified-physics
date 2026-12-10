@@ -4436,9 +4436,9 @@ struct ContactSystemImpl
                   fprintf(f, "hit cost evals %ld rounds %ld evals_per_point %.3f rounds_per_point %.3f law_ends %ld squash_balls %ld squash_normal_evals %ld normal_evals_per_point %.3f squash_fail %ld\n", ts.hitEvals, ts.hitRounds,
                           ts.hitPoints > 0 ? (double)ts.hitEvals / ts.hitPoints : 0.0, ts.hitPoints > 0 ? (double)ts.hitRounds / ts.hitPoints : 0.0, ts.hitLawEnds, ts.hitSqBalls, ts.hitSqEvals,
                           ts.hitPoints > 0 ? (double)ts.hitSqEvals / ts.hitPoints : 0.0, ts.hitSqFail);   // (HitCostDesign: per event point)
-                  fprintf(f, "solve evals %ld evals_per_step %.4f retakes %ld retake_kept %ld stickzone_tried %ld stickzone_kept %ld | evals round %ld end %ld energy %ld fd %ld", ts.solveEvals,
+                  fprintf(f, "solve evals %ld evals_per_step %.4f retakes %ld retake_kept %ld stickzone_tried %ld stickzone_kept %ld | evals round %ld quick %ld quick_ok %ld end %ld energy %ld fd %ld", ts.solveEvals,
                           steps > 0 ? (double)ts.solveEvals / steps : 0.0, ts.lsRetakes, ts.lsRetakeOk, ts.szTried, ts.szOk,
-                          ts.evRound, ts.evEnd, ts.evEnergy, ts.evFd);   // (the solve's cost counters)
+                          ts.evRound, ts.evQuick, ts.evQuickOk, ts.evEnd, ts.evEnergy, ts.evFd);   // (the solve's cost counters)
                   {   // (the attempts by why they ran: attempts/thrown Evals/accepted/accepted Evals; on the same line)
                      static const char *const kCause[GroupStep::TouchStats::kCauses] = { "first", "halved", "freed", "link", "springin", "touch", "spring", "stop", "net", "pinned", "search", "below", "land", "landre", "far", "near", "join", "other" };
                      long th = 0, ac = 0;

@@ -349,9 +349,9 @@ namespace GroupStep
       // the solve's cost counters (VPX_GROUP_STATS 'solve'): every Eval; the line search's retakes (a move taken back and tried shorter) and those whose retaken move was then kept;
       // stick_zone_trial candidates tried as a move and kept.
       long solveEvals = 0, lsRetakes = 0, lsRetakeOk = 0, szTried = 0, szOk = 0;
-      // the Evals by caller (they add up to solveEvals): a round's Eval with its Jacobian; the end Eval at
+      // the Evals by caller (they add up to solveEvals): a round's Eval with its Jacobian; the quick convergence check without slopes run and ending the solve; the end Eval at
       // the solve's exit; the energy step's; the difference Jacobian's (jac_mode only)
-      long evRound = 0, evEnd = 0, evEnergy = 0, evFd = 0;
+      long evRound = 0, evQuick = 0, evQuickOk = 0, evEnd = 0, evEnergy = 0, evFd = 0;
       // the Evals of each solve attempt (SolveOnce) by why it was started (atCause, set by Step and Solve): attempts, Evals of attempts not accepted (thrown), the accepted
       // attempt's; failed attempts (any cause) and their Evals. An attempt is thrown when a later attempt runs in the same Step, or the Step ends without Accept on it
       enum { kCFirst, kCHalved, kCFreed, kCLink, kCSpringIn, kCTouch, kCSpring, kCStop, kCNet, kCPinned, kCSearch, kCBelow, kCLand, kCLandRe, kCFar, kCNear, kCJoin, kCOther, kCauses };
@@ -959,6 +959,7 @@ namespace GroupStep
       double tolV = 1e-11;                     // solved when a round changes no ball's speed (or its rim speed R w) by more than this, m/s
       double tolNoise = 1e-9;                  // or when the changes stay below this for stallRounds rounds without halving: the forces' own noise (m/s)
       double tolEndRes = 0.0;                  // > 0: a step counts as solved only with its residual within this (m/s), and a noise stop keeps the point it read
+      double tolRes = 1e-10, tolCheckMove = 1e-6;   // the residual in speed units that counts as solved; the move after which a round looks at the residual first, with no factorization (m/s)
       // newtonEnergyTol ([Contact] newton_energy_tol; runs/2026-12-03-newtontol/brief.md): the rounds stop when the energy the last Newton correction could still
       // change is under newtonELim (EngineDesign 6.1 R1, Requirements A 8: a rise within 1 uJ per step; a tenth of it), not at a speed change of tolV. The step's end values are the
       // evaluation the correction came from (the move is not taken), so the error left is that correction itself, not its square: sum over the bodies of
@@ -13901,6 +13902,7 @@ namespace GroupStep
          bool retook = false, candTrial = false;   // (counters only: the move now tried is a line-search retake; a stick-zone candidate)
          bool gripMoved = false, endValuesHere = false;
          bool readFresh = false;   // (reads piece 2: the solve ends on a point its last Eval did not read: the end Eval reads it, no trial cache)
+         double lastCh = INFINITY;
          int stallCount = 0, sinceBest = 0;
          double stallMin = 0.0, bestMove = INFINITY;
          trAtt++;   // (VPX_PATCH_TRACE's attempt, round and difference-Jacobian marks)
@@ -13920,6 +13922,26 @@ namespace GroupStep
                trFd = 0;
             }
             partEvalFailed = false;
+            if (jacNow == 0 && round > 1 && lastCh < set.tolCheckMove && !gripMoved && (touchStats.evQuick++, Eval(h, x, Res, nullptr, trialCached)))
+            {
+               double rc = 0.0;
+               for (int i = 0; i < nb; i++)
+               {
+                  const double ic = 1.0 / ball[i].m, iw = ball[i].R / ball[i].I();
+                  for (int a = 0; a < 3; a++)
+                     rc += Res[6 * i + a] * Res[6 * i + a] * ic * ic + Res[6 * i + 3 + a] * Res[6 * i + 3 + a] * iw * iw;
+               }
+               rc += CoordRes2(Res, h);
+               if (rc <= set.tolRes * set.tolRes)
+               {
+                  touchStats.lsRetakeOk += retook ? 1 : 0;   // (counters: the move tried was kept)
+                  touchStats.szOk += candTrial ? 1 : 0;
+                  touchStats.evQuickOk++;
+                  converged = true;
+                  endValuesHere = true;
+                  break;
+               }
+            }
             jacWinDump = jacNow != 0 && jacWinLines < 2000 && JacWindow(phaseMs);
             if (jacWinDump)   // VPX_GROUP_JAC_WINDOW: the balls at the start and this round's move (read only)
             {
@@ -14147,6 +14169,7 @@ namespace GroupStep
                rd.moveW = std::max(rd.moveW, sw * ball[i].R);
             }
             moved = !((set.newtonEnergyTol ? NewtonEnergyLeft(stp, scale, h) <= set.newtonELim && !(set.tolEndRes > 0.0 && rn > set.tolEndRes) : ch <= set.tolV) && settled);
+            lastCh = ch;
             // stick_zone_trial: the move's convergence and progress measures (ch) stay the full move's; the first trial is the first stick-zone candidate in range
             scaleFull = scale;
             nCand = iCand = 0;

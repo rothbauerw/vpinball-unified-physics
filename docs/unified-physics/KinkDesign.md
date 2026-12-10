@@ -50,8 +50,9 @@ cut NOT built (gs6, gs9 failed) and three changes:
 - Round 1's switch ([Contact] edge_guess_switch): a grip group over mu N at the first guess (sw 0, not held) is switched to slip inside round 1's Eval, not by
   a Newton solve, discarded probes and a second Eval at the same point (98-99 % of grip -> slip switches are there). Later rounds keep 4-v2's s* = 0 switch: their
   Eval also judges the previous move, so a switch there would mix two laws (gs5s stopped). Turn table: same balls.csv, Evals -5.9 %.
-- The quick check deleted (the slope-free convergence Eval, tolRes, tolCheckMove): the energy stop ended 64-99 % of solves; same balls.csv on all three
-  tables, Evals -11 % turn table, -14 % stress, -0.4 % Gorgar.
+- The quick check deleted in b4b0fff07, RESTORED next commit (user 2026-12-10): on Gorgar's 1 us reference replay (VPX_GROUP_HFIX=1) a sliding wire-switch
+  contact never meets the energy stop, and the quick check was its only exit: halvings 402 -> 275,856 without it (runs/2026-12-09-author-curves/slow.md,
+  runs/2026-12-09-lead28/eng/result_bisect.md). Why the energy stop fails there is open.
 Grip first at the guess (keep grip through round 1, gs5g) was dropped: a third of the gap closed, total cost up, a halving back. The per-contact check's slip
 mismatches (ball pairs, a ball sliding on a curved surface) are today's shared normal-row term (runs/2026-12-08-tt4/fric.md 3c), also with friction_edge 0;
 exact slopes change rounds by under 0.1 % (jac2): left as is (user 2026-12-08, 2026-12-10).
