@@ -555,7 +555,7 @@ namespace PlungerHost
          const bool was = idle;
          part.ClearLoads();
          part.CycleBegin();
-         const int steps = GroupStep::AloneCycle(part, dt, bookMs, failedSteps, aloneSteps, energySteps);
+         const int steps = GroupStep::AloneCycle(part, dt, bookMs, 1, failedSteps, aloneSteps, energySteps);
          idle = rest.Step(RestPose(), std::fabs(part.rate), part.AnyStopMoving(), restTouched, dt);
          GroupStep::RestWatch::Book(1, was, idle);
          return steps;

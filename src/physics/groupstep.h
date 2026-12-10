@@ -989,6 +989,7 @@ namespace GroupStep
       double spinBrakeJ = 0.0;  // the balls' spin brake (Ball::brakeRate)
       double coilJ = 0.0;       // a coil's work on what the balls store: a current that changed since the last cycle, at the balls' places. It falls before this cycle's energy starts, so it is apart from driveJ
       long steps = 0, rounds = 0, halvings = 0, stopSteps = 0, noiseStops = 0;   // noiseStops: steps solved to the forces' noise (Settings::tolNoise)
+      long evals = 0;   // this use's law evaluations (Eval, every caller: round, quick, end, energy, fd; thrown attempts included), for VPX_GROUP_STATS' ball / alone split
       long lastingHalvings = 0;   // lasting_rule: halvings on a step with a lasting contact (design 2.5: each one a fault)
       long energySteps = 0, energyBounces = 0, energyFree = 0;   // steps no solve could do: taken on energy alone, of them turned back at a step in the energy too high to pay, moved with no path (Group::EnergyStep)
       int maxRounds = 0;
@@ -1123,6 +1124,18 @@ namespace GroupStep
          Counts()[kind]++;
          if (!was && now)
             Counts()[5 + kind]++;
+      }
+      // diagnostics (VPX_GROUP_STATS 'solve alone'): per part kind (as Counts) the alone group's steps, accepted rounds and Evals (books.steps, rounds, evals), [3 kind + 0/1/2]
+      static long *Work()
+      {
+         static long w[15] = {};
+         return w;
+      }
+      static void BookWork(const int kind, const Books &bk)
+      {
+         Work()[3 * kind] += bk.steps;
+         Work()[3 * kind + 1] += bk.rounds;
+         Work()[3 * kind + 2] += bk.evals;
       }
    };
 
@@ -10426,6 +10439,7 @@ namespace GroupStep
          }
          evalCount++;
          touchStats.solveEvals++;
+         books.evals++;
          evalSerial++;   // (reads piece 1: the reads of this Eval, and its move, for Accept)
          evN = nUnk;
          evH = h;
@@ -15053,8 +15067,8 @@ namespace GroupStep
    };
 
    // A part with no ball this cycle: the same solve, no balls, on the engine's settings and step floor (EngineSettings); one function for every part. False: a step could not be solved (time is lost,
-   // no energy can appear: the next cycle goes on from here). out: the group's books of this cycle, when wanted.
-   inline bool AdvanceAlone(Part &p, const double dt, const int tMs, Books *const out = nullptr)
+   // no energy can appear: the next cycle goes on from here). kind: the part's kind as RestWatch counts it (its work booked there). out: the group's books of this cycle, when wanted.
+   inline bool AdvanceAlone(Part &p, const double dt, const int tMs, const int kind, Books *const out = nullptr)
    {
       static Group g;
       g.BeginUse();
@@ -15076,15 +15090,16 @@ namespace GroupStep
          stepStart = done;
       });
       book.End(tMs, true, dt, !ok);
+      RestWatch::BookWork(kind, g.books);
       if (out != nullptr)
          *out = g.books;
       return ok;
    }
    // A part's cycle alone, as every part's host runs it: the step, and the part's counters (a step not solved, the detector of rule 8; steps taken, cost; of them on energy alone, rule 8). The steps taken
-   inline int AloneCycle(Part &p, const double dt, const int tMs, long &failedSteps, long &aloneSteps, long &energySteps)
+   inline int AloneCycle(Part &p, const double dt, const int tMs, const int kind, long &failedSteps, long &aloneSteps, long &energySteps)
    {
       Books bk;
-      if (!AdvanceAlone(p, dt, tMs, &bk))
+      if (!AdvanceAlone(p, dt, tMs, kind, &bk))
          failedSteps++;   // (time is lost, no energy can appear: the next cycle goes on from here)
       aloneSteps += bk.steps;
       energySteps += bk.energySteps;

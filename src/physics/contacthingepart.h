@@ -249,7 +249,7 @@ namespace HingeModel
          const bool was = idle;
          gp.ClearLoads();
          gp.CycleBegin();
-         const int steps = GroupStep::AloneCycle(gp, dt, bookMs, failedSteps, aloneSteps, energySteps);
+         const int steps = GroupStep::AloneCycle(gp, dt, bookMs, 1, failedSteps, aloneSteps, energySteps);
          idle = rest.Step(RestPose(), std::fabs(gp.rate) * gp.reach, gp.AnyStopMoving(), restTouched, dt);   // the one rest rule: driven while a stop moves
          GroupStep::RestWatch::Book(1, was, idle);
          return steps;

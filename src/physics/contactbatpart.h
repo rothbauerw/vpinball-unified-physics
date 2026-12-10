@@ -151,7 +151,7 @@ namespace BatPart
          if (idle && !gp.solenoid && !gp.pulse.active)   // (asleep only with the coil off: its coil or a pulse wakes it)
             return 0;
          const bool was = idle;
-         const int steps = GroupStep::AloneCycle(gp, dt, bookMs, failedSteps, aloneSteps, energySteps);
+         const int steps = GroupStep::AloneCycle(gp, dt, bookMs, 3, failedSteps, aloneSteps, energySteps);
          idle = rest.Step(RestPose(), RestSpeed(), gp.solenoid || gp.pulse.active, restTouched, dt);
          GroupStep::RestWatch::Book(3, was, idle);
          return steps;

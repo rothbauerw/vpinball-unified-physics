@@ -146,7 +146,7 @@ namespace DiscModel
          const bool was = idle;
          gp.ClearLoads();
          gp.CycleBegin();
-         const int steps = GroupStep::AloneCycle(gp, dt, bookMs, failedSteps, aloneSteps, energySteps);
+         const int steps = GroupStep::AloneCycle(gp, dt, bookMs, 2, failedSteps, aloneSteps, energySteps);
          idle = rest.Step(RestPose(), std::fabs(gp.rate) * gp.reach, gp.volts != 0.0, restTouched, dt);   // the one rest rule: driven while the motor has volts
          GroupStep::RestWatch::Book(2, was, idle);
          return steps;

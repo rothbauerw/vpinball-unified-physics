@@ -4391,7 +4391,7 @@ struct ContactSystemImpl
       }
       if (statsPath != nullptr)
       {
-         static long n = 0, steps = 0, rounds = 0, eSteps = 0, fails = 0, halv = 0;
+         static long n = 0, steps = 0, rounds = 0, eSteps = 0, fails = 0, halv = 0, evals = 0;
          static double us = 0.0, usMax = 0.0;
          static uint32_t lastDump = 0;
          const double t = (double)(usec() - statsT0);
@@ -4400,6 +4400,7 @@ struct ContactSystemImpl
          usMax = std::max(usMax, t);
          steps += g.books.steps;
          rounds += g.books.rounds;
+         evals += g.books.evals;
          eSteps += g.books.energySteps;
          halv += g.books.halvings;
          fails += ok ? 0 : 1;
@@ -4449,6 +4450,22 @@ struct ContactSystemImpl
                         ac += ts.atAccEv[c];
                      }
                      fprintf(f, " | at failed %ld %ld thrown %ld accepted %ld outside %ld\n", ts.atFailN, ts.atFailEv, th, ac, ts.solveEvals - th - ac);
+                  }
+                  {   // (the solve's work split: ball groups (the islands summed above) and parts alone (AdvanceAlone) by kind, as 'alone calls'; ball + alone Evals against 'solve evals')
+                     const long *const w = GroupStep::RestWatch::Work();
+                     long aS = 0, aR = 0, aE = 0;
+                     for (int k = 0; k < 5; k++)
+                     {
+                        aS += w[3 * k];
+                        aR += w[3 * k + 1];
+                        aE += w[3 * k + 2];
+                     }
+                     fprintf(f, "solve ball steps %ld rounds %ld evals %ld evals_per_step %.4f rounds_per_step %.4f | alone steps %ld rounds %ld evals %ld", steps, rounds, evals,
+                             steps > 0 ? (double)evals / steps : 0.0, steps > 0 ? (double)rounds / steps : 0.0, aS, aR, aE);
+                     static const char *const kKind[5] = { "bumper", "hinge", "disc", "flipper", "sling" };
+                     for (int k = 0; k < 5; k++)
+                        fprintf(f, " | alone %s %ld %ld %ld", kKind[k], w[3 * k], w[3 * k + 1], w[3 * k + 2]);
+                     fprintf(f, " | ball+alone evals %ld solve evals %ld\n", evals + aE, ts.solveEvals);
                   }
                   fprintf(f, "local hit taken %ld left %ld (group %ld shape %ld law %ld near %ld many %ld handed %ld fail %ld) steps %ld rounds %ld rounds_per_step %.3f steps_per_hit %.2f ends sep %ld hold %ld cycle %ld reports %ld fail_late %ld rise_redo %ld us_per_hit %.3f us_max %.1f step_rise_max_uJ %.4g book_abs_max_uJ %.4g book_gain_max_uJ %.4g book_over_1uJ %ld left_plane %ld | event-point events %ld us_per_event %.3f us_max %.1f\n",
                           ts.lhTaken, ts.lhLeft, ts.lhLeftGroup, ts.lhLeftShape, ts.lhLeftLaw, ts.lhLeftNear, ts.lhLeftMany, ts.lhLeftHanded, ts.lhLeftFail, ts.lhSteps, ts.lhRounds,
@@ -4894,7 +4911,7 @@ struct ContactSystemImpl
       if (!(cb.attached && cb.slots.empty() && !cb.PlateQuiet()))
          band->CordBegin();
       const bool was = cb.PlateQuiet();
-      if (!GroupStep::AdvanceAlone(*cb.fixed, dt, (int)g_pplayer->m_time_msec))
+      if (!GroupStep::AdvanceAlone(*cb.fixed, dt, (int)g_pplayer->m_time_msec, 4))
          band->CordSolveFailed("the plate's step could not be solved");
       cb.fixed->PlateRestStep(dt);
       GroupStep::RestWatch::Book(4, was, cb.PlateQuiet());

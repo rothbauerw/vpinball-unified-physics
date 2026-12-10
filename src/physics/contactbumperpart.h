@@ -432,7 +432,7 @@ namespace JetBumper
          if (idle && !gp.CoilOn())
             return 0;
          const bool was = idle;
-         const int steps = GroupStep::AloneCycle(gp, dt, bookMs, failedSteps, aloneSteps, energySteps);
+         const int steps = GroupStep::AloneCycle(gp, dt, bookMs, 0, failedSteps, aloneSteps, energySteps);
          // the one rest rule (GroupStep::RestWatch): driven while the coil's supply or a pulse is on; the skirt and the ring still for a whole cycle, the coil's current died away (RestPose)
          idle = rest.Step(RestPose(), RestSpeed(), gp.CoilOn() || gp.pulseActive, restTouched, dt);
          GroupStep::RestWatch::Book(0, was, idle);
