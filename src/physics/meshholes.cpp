@@ -73,6 +73,8 @@ namespace
       // piece 5a: a groove's true cylinder (m; meshholes.h DrawnHole::groove): axis start (gx, gy) at gZc above the top, unit plan direction (gdx, gdy) up the lane, rising gRise over gLen
       bool groove = false;
       double gx = 0.0, gy = 0.0, gdx = 0.0, gdy = 0.0, gR = 0.0, gZc = 0.0, gLen = 0.0, gRise = 0.0;
+      std::vector<MeshHoles::DrawnHole::RimCurve> curves;   // surface bundle B: its round parts as declared (meshholes.h DrawnHole::curves)
+      std::vector<MeshHoles::DrawnHole::LoopSeg> loop;      // brief_ring2 L1: its rim as one declared loop (meshholes.h DrawnHole::loop)
    };
 
    std::vector<Outline> g_outlines;
@@ -1351,7 +1353,8 @@ namespace
    }
    // a convex counter-clockwise polygon's corners rounded: each corner of radius r > 0 becomes the tangent polygon of its arc, 15 deg per vertex, the sides tangent where they meet it
    // (vertices at the arc's angles theta + phi (k + 1/2) / n, radius r / cos(phi / 2n): the piece 1 rule, 6 per quarter); "" or why not (the arcs do not fit the sides)
-   std::string Rounded(const std::vector<P2> &c, const std::vector<double> &rad, std::vector<P2> &out, std::ostringstream &log)   // log: each rounded corner's edges and excess
+   std::string Rounded(const std::vector<P2> &c, const std::vector<double> &rad, std::vector<P2> &out, std::ostringstream &log, std::vector<MeshHoles::DrawnHole::RimCurve> *curves = nullptr,
+                       std::vector<MeshHoles::DrawnHole::LoopSeg> *loop = nullptr)   // log: each rounded corner's edges and excess; curves: each corner's arc as declared (surface bundle B); loop: the rim loop (brief_ring2 L1)
    {
       const size_t n = c.size();
       for (size_t i = 0; i < n; i++)   // the arcs' tangent lengths must fit each side
@@ -1365,12 +1368,31 @@ namespace
             return "its corner radii do not fit side " + std::to_string(i);
       }
       out.clear();
+      if (loop != nullptr)
+         loop->clear();
+      P2 first { 0.0, 0.0 }, last { 0.0, 0.0 };   // (the loop: each corner's start and end point, the sides between them)
+      const auto side = [&](const P2 &p, const P2 &q) {
+         if (loop == nullptr || !(std::hypot(q.x - p.x, q.y - p.y) > 1e-9))
+            return;
+         MeshHoles::DrawnHole::LoopSeg sg;
+         sg.kind = 0;
+         sg.x0 = p.x;
+         sg.y0 = p.y;
+         sg.x1 = q.x;
+         sg.y1 = q.y;
+         loop->push_back(sg);
+      };
       for (size_t i = 0; i < n; i++)
       {
          const P2 &a = c[(i + n - 1) % n], &b = c[i], &d = c[(i + 1) % n];
          if (rad[i] <= 0.0)
          {
             out.push_back(b);
+            if (i == 0)
+               first = b;
+            else
+               side(last, b);
+            last = b;
             continue;
          }
          const double l1 = std::hypot(b.x - a.x, b.y - a.y), l2 = std::hypot(d.x - b.x, d.y - b.y);
@@ -1386,9 +1408,39 @@ namespace
          const double R = rad[i] / std::cos(0.5 * phi / m);
          log << (log.tellp() > 0 ? ", " : "") << "corner " << i << ": radius " << rad[i] * 1e3 << " mm, " << m << " edges, excess " << (R - rad[i]) * 1e3 << " mm";
          g_arcs.push_back({ ctr.x, ctr.y, rad[i], R });   // (the drawing's true curve)
+         if (curves != nullptr)   // surface bundle B: the corner's arc from angle th by phi (counter-clockwise when phi > 0), its tangent polygon's vertex radius R
+         {
+            MeshHoles::DrawnHole::RimCurve rc;
+            rc.cx = ctr.x;
+            rc.cy = ctr.y;
+            rc.r = rad[i];
+            rc.rPoly = R;
+            rc.a0 = phi >= 0.0 ? th : th + phi;
+            rc.da = std::abs(phi);
+            curves->push_back(rc);
+         }
          for (int j = 0; j < m; j++)
             out.push_back({ ctr.x + R * std::cos(th + phi * (j + 0.5) / m), ctr.y + R * std::sin(th + phi * (j + 0.5) / m) });
+         const P2 s0 { ctr.x + rad[i] * std::cos(th), ctr.y + rad[i] * std::sin(th) }, s1 { ctr.x + rad[i] * std::cos(th + phi), ctr.y + rad[i] * std::sin(th + phi) };
+         if (i == 0)
+            first = s0;
+         else
+            side(last, s0);
+         if (loop != nullptr)   // brief_ring2 L1: the corner's arc in the loop (counter-clockwise from th by phi)
+         {
+            MeshHoles::DrawnHole::LoopSeg sg;
+            sg.kind = 1;
+            sg.cx = ctr.x;
+            sg.cy = ctr.y;
+            sg.r = rad[i];
+            sg.a0 = th;
+            sg.da = phi;
+            sg.rPoly = R;
+            loop->push_back(sg);
+         }
+         last = s1;
       }
+      side(last, first);
       return std::string();
    }
    // the host's face list replaced by f (m), welded by their float bits as every host's (contactsurfacehost.cpp RubberSurface::Add), linked again and its box recomputed; returns the
@@ -1815,6 +1867,30 @@ void MeshHoles::Add(const std::string &name, const std::vector<double> &xy, doub
          << (keys.host.empty() ? std::string() : ", host " + keys.host);
    for (size_t i = 0; i + 1 < xy.size(); i += 2)
       o.v.push_back({ xy[i], xy[i + 1] });
+   {
+      // surface bundle B: a part's round outline (every vertex a corner of Round's polygon of one circle of g_arcs: at R from its centre, N = its vertices, R = r / cos(pi / N)) keeps
+      // its declared circle (the dh.round rule, Build)
+      const int n = (int)o.v.size();
+      for (const auto &C : g_arcs)
+      {
+         if (!(C.R > C.r) || n < 3 || std::abs(C.r / std::cos(kPi / n) - C.R) > 1e-9 * C.R)
+            continue;
+         bool on = true;
+         for (int k = 0; k < n && on; k++)
+            on = std::abs(std::hypot(o.v[k].x - C.cx, o.v[k].y - C.cy) - C.R) <= 1e-7;
+         if (on)
+         {
+            MeshHoles::DrawnHole::RimCurve rc;
+            rc.cx = C.cx;
+            rc.cy = C.cy;
+            rc.r = C.r;
+            rc.rPoly = C.R;
+            rc.da = 2.0 * kPi;
+            o.curves.push_back(rc);
+            break;
+         }
+      }
+   }
    AddOutline(std::move(o));
 }
 
@@ -1915,6 +1991,13 @@ void MeshHoles::AddIniCuts(const std::filesystem::path &file)
             const std::vector<double> xy = MeshHoles::Round(cx, cy, k.radiusMm * 1e-3);
             for (size_t i = 0; i + 1 < xy.size(); i += 2)
                o.v.push_back({ xy[i], xy[i + 1] });
+            MeshHoles::DrawnHole::RimCurve rc;   // surface bundle B: the whole circle as declared
+            rc.cx = cx;
+            rc.cy = cy;
+            rc.r = k.radiusMm * 1e-3;
+            rc.rPoly = g_arcs.back().R;
+            rc.da = 2.0 * kPi;
+            o.curves.push_back(rc);
             log << "circle radius " << k.radiusMm << " mm";
          }
          else
@@ -1938,6 +2021,18 @@ void MeshHoles::AddIniCuts(const std::filesystem::path &file)
             }
             const std::vector<double> xo = MeshHoles::Round(cx, cy, ro);
             const int nr = (int)(xo.size() / 2);
+            {
+               MeshHoles::DrawnHole::RimCurve rc;   // brief_ring2 K: the cone as declared (the outer circle at the top, the inner at depth; its rims circles)
+               rc.kind = 2;
+               rc.cx = cx;
+               rc.cy = cy;
+               rc.r = ro;
+               rc.rPoly = g_arcs.back().R;
+               rc.da = 2.0 * kPi;
+               rc.ri = ri;
+               rc.depth = depth;
+               o.curves.push_back(rc);
+            }
             const std::vector<double> xi = MeshHoles::Round(cx, cy, ri, nr);
             o.passR = ri;
             for (int i = 0; i < nr; i++)
@@ -1997,7 +2092,7 @@ void MeshHoles::AddIniCuts(const std::filesystem::path &file)
             std::reverse(rad.begin(), rad.end());
          }
          std::ostringstream corners;
-         if (const std::string why = Rounded(c, rad, o.v, corners); !why.empty())
+         if (const std::string why = Rounded(c, rad, o.v, corners, &o.curves, &o.loop); !why.empty())
          {
             Notice(where + why + ": the cut is ignored (physics ini)");
             continue;
@@ -2053,6 +2148,60 @@ void MeshHoles::AddIniCuts(const std::filesystem::path &file)
          {
             const P2 ce = W(e * hs, 0.0);
             g_arcs.push_back({ ce.x, ce.y, a, a });
+         }
+         {
+            // brief_ring2 L1: the rim loop, counter-clockwise from (-hs, -a): per end e (frame: along e l out of the end, across e p) the side t = -e a, the round end's arc from
+            // the side (psi -pi/2) to u = U1, the ramp's parabola from w = -Wu(U1) through the tip to +Wu(U1) (floored for u >= a: w within +-Wu(a)), the arc to psi = pi/2
+            using LS = MeshHoles::DrawnHole::LoopSeg;
+            const double wU = Wu(U1), wa = Wu(a), lAng = std::atan2(l.y, l.x);
+            for (const double e : { 1.0, -1.0 })
+            {
+               if (hs > 0.0)
+               {
+                  LS sg;
+                  const P2 p0 = W(-e * hs, -e * a), p1 = W(e * hs, -e * a);
+                  sg.x0 = p0.x;
+                  sg.y0 = p0.y;
+                  sg.x1 = p1.x;
+                  sg.y1 = p1.y;
+                  o.loop.push_back(sg);
+               }
+               const P2 ce = W(e * hs, 0.0);
+               const double ang = lAng + (e > 0.0 ? 0.0 : kPi), psi1 = std::atan2(wU, U1);
+               LS a1;
+               a1.kind = 1;
+               a1.cx = ce.x;
+               a1.cy = ce.y;
+               a1.r = a;
+               a1.rPoly = a;   // (vertices on the circle)
+               a1.a0 = ang - 0.5 * kPi;
+               a1.da = 0.5 * kPi - psi1;
+               o.loop.push_back(a1);
+               for (int k = 0; k < 3; k++)   // the parabola: through (u U1 .. a), floored (a .. the tip .. a), through
+               {
+                  LS pb;
+                  pb.kind = 2;
+                  pb.cx = ce.x;
+                  pb.cy = ce.y;
+                  pb.lx = e * l.x;
+                  pb.ly = e * l.y;
+                  pb.px = e * p.x;
+                  pb.py = e * p.y;
+                  pb.U1 = U1;
+                  pb.L = L;
+                  pb.dF = kRampDepthM;
+                  pb.ua = a;
+                  pb.w0 = k == 0 ? -wU : k == 1 ? -wa : wa;
+                  pb.w1 = k == 0 ? -wa : k == 1 ? wa : wU;
+                  pb.floored = k == 1;
+                  if (pb.w1 - pb.w0 > 1e-9)
+                     o.loop.push_back(pb);
+               }
+               LS a2 = a1;
+               a2.a0 = ang + psi1;
+               a2.da = 0.5 * kPi - psi1;
+               o.loop.push_back(a2);
+            }
          }
          for (const double e : { 1.0, -1.0 })   // the ramp floors
          {
@@ -2353,6 +2502,19 @@ void MeshHoles::Build()
          dh.thick = thickM / U;
          dh.physWallTris = 2 * r.nWalls;
          dh.onTop = !(g.size() == 1 && second[std::find(list.begin(), list.end(), g[0]) - list.begin()]);
+         if (g.size() == 1)   // surface bundle B: a hole cut from one outline keeps its declared round parts (a joined hole: its polygon); ring contact (StaticSurfaceDesign 8
+         {
+            for (const MeshHoles::DrawnHole::RimCurve &rc : g[0]->curves)   // R1): arcs of any radius, a ball conforming to one read by the line law (coresurfaces.h FeatureRead)
+               dh.curves.push_back(rc);
+            dh.loop = g[0]->loop;   // (brief_ring2 L1: its rim loop)
+         }
+         else
+            for (const Outline *o : g)   // brief_ring2 L1 (known limit): a joined hole keeps its polygon: logged
+               if (!o->curves.empty() || !o->loop.empty())
+               {
+                  PLOGI << "Mesh holes: " << o->name << ": joined with " << g.size() - 1 << " other outline(s): its declared rim (curves, loop) not kept, the polygon read (known limit)";
+                  break;
+               }
          for (const Outline *o : g)   // piece 5a: the group's first groove outline's cylinder (VPX units)
             if (o->groove)
             {

@@ -231,6 +231,10 @@ namespace GroupStep
       void Fit(const int n) { if (n > kInline && ex.size() < (size_t)(n - kInline)) ex.resize((size_t)(n - kInline)); }
       RubberContact::PeakTerm in[kInline];
       std::vector<RubberContact::PeakTerm> ex;
+      // ring contact (StaticSurfaceDesign 8 R4; lead F-b): the own Hessians its terms (and Hit::one) index (PeakTerm::own >= 0): M = Hess(d^2.5) / 2.5, full (brief_ring2 S: the
+      // coded gradient's exact slope, not symmetric; [3 i + j] = d G_i / d c_j). Empty (nOwn 0) for every hit with no ring; storage, not a limit
+      int nOwn = 0;
+      std::vector<std::array<double, 9>> own;
    };
    // patch_friction (piece 2b-1): one pressed patch of a static surface: its depth (from the object's zero), normal, gradient and its pieces (Hit::pc[p0 .. p0 + pn - 1])
    struct HitPatch
@@ -239,7 +243,13 @@ namespace GroupStep
       V3 n;
       int p0, pn;
       int gk;      // its deepest piece's signed geometry (RubberContact::PieceGeo): 0 the plane through n, 1 the segment ga-gb, 2 the point ga
+      int ktG = -1;   // brief_ring2 S3: a ring node's patch: its grip slopes in the hit's own store (HitPeaks::own[ktG]: d ktW / dc, d ktS / dc, brief_ringpatch: d dk / dc); -1 every other (in the padding)
       V3 ga, gb;
+      const RubberContact::CurveShape *gc = nullptr;   // surface bundle B: gk 6, a curved feature (PieceGeo::cur)
+      const RubberContact::SmoothShape *gs = nullptr;  // surface bundle C: gk 7, a smooth surface (PieceGeo::smooth)
+      double ktW = 0.0;   // ring contact (StaticSurfaceDesign 8 R5, option B): > 0 a ring node's patch: its shear stiffness is Gs ktW (the line law's kt W, contactlaw.h LineKt), read by
+                          // the friction groups in place of the law's Kt(d) (FG::ktW0, ktW1); 0 unset: every other patch, the shared code unchanged
+      double ktS = 0.0;   // ring contact (lead F-a): its span's total ktW: the node's damper is the span's ShearC(Gs ktS) shared by stiffness, ktW / ktS (E_ring_fric.py); 0 unset
    };
    template <class T, int K> struct InList   // the first K in place, the rest on the heap, grown as needed (storage, not a limit)
    {
@@ -430,6 +440,11 @@ namespace GroupStep
          pk.Fit(np);
          for (int j = 0; j < np; j++)
             pk[j] = o.pk[j];
+         pk.nOwn = o.pk.nOwn;   // (ring contact: the own Hessians its terms and one index)
+         if ((int)pk.own.size() < pk.nOwn)
+            pk.own.resize((size_t)pk.nOwn);
+         for (int j = 0; j < pk.nOwn; j++)
+            pk.own[(size_t)j] = o.pk.own[(size_t)j];
          one = o.one;
          delta = o.delta;
          n = o.n;
@@ -465,6 +480,11 @@ namespace GroupStep
          return *this;
       }
    };
+   // compact_contact's record of one item (Group::CompactBegin; its fields there). Step 3a piece 3 (brief_held4.md, StaticSurfaceDesign 11.5): a held record (region, edge, corner,
+   // open) is a fixed surface contact's kept state between steps and cycles (SurfaceState::held, owned there; the group binds it, SetShapeItem), built only after an event: none yet,
+   // touching changed (touch), a trial outside its radius, the ball placed or the settings reloaded (contactsystem.cpp at the bind); the ball's radius R and, for an edge or a corner,
+   // the touch's held radius are inputs too. A face record (kind 3) stays per attempt (stamp)
+   struct CompactRec { bool on = false, region = false, open = false, openEnd = false, touch = false; char feat = 0; long stamp = -1; Hit H; V3 c0, v[3], m[3]; double gap2 = 0.0, R = 0.0; };
    // peak_slope (plan runs/2026-11-22-per-peak 2.5a): the merged depth's Hessian for a level form of peaks and passes, e = s25^0.4, s25 = sum s_i d_i^2.5:
    // H = (M - 1.5 e^0.5 gm gm^T) / e^1.5, M = sum s_i (1.5 d_i^0.5 n_i n_i^T - d_i^1.5 (I - n_i n_i^T - t_i t_i^T) / r_i) (r_i = 0: n_i does not turn; t_i a line piece's axis), gm the merged depth's gradient on
    // the ball's centre (-n grad). One peak with no turn: M = 1.5 d^0.5 n n^T = 1.5 e^0.5 gm gm^T, H = 0 (to the rounding of e = (d^2.5)^0.4). False: no pressed sum.
@@ -474,12 +494,28 @@ namespace GroupStep
       for (int i = 0; i < np; i++)
       {
          const RubberContact::PeakTerm &t = pk[i];
+         if (t.own >= 0 && t.own < pk.nOwn)   // ring contact (StaticSurfaceDesign 8 R4): a summed contact gives its own M = Hess(d^2.5) / 2.5 (its node sum, coresurfaces.h FeatureRead)
+         {
+            const std::array<double, 9> &m = pk.own[(size_t)t.own];
+            s25 += t.s * t.d * t.d * std::sqrt(t.d);
+            for (int p = 0; p < 3; p++)   // (brief_ring2 S: full, [3 p + q] = d G_p / d c_q)
+               for (int q = 0; q < 3; q++)
+                  M[p][q] += t.s * m[3 * p + q];
+            continue;
+         }
          const double sd = std::sqrt(t.d), a = t.s * 1.5 * sd, b = t.r != 0.0 ? t.s * t.d * sd / t.r : 0.0;   // (piece 5a: r signed, < 0 inside a concave surface)
          const double n[3] = { t.n.x, t.n.y, t.n.z }, ax[3] = { t.t.x, t.t.y, t.t.z };   // C4: a line piece turns by (I - n n^T - t t^T) / r (t = 0: a joint, vertex)
          s25 += t.s * t.d * t.d * sd;
          for (int p = 0; p < 3; p++)
             for (int q = 0; q < 3; q++)
                M[p][q] += (a + b) * n[p] * n[q] - b * ((p == q ? 1.0 : 0.0) - ax[p] * ax[q]);
+         if (t.k2 != 0.0)   // static_curves (surface bundle A): the distance's curvature along t: the depth's Hessian -k2' t t^T, so M -= s d^1.5 k2' t t^T
+         {
+            const double kk = t.s * t.d * sd * t.k2;
+            for (int p = 0; p < 3; p++)
+               for (int q = 0; q < 3; q++)
+                  M[p][q] -= kk * ax[p] * ax[q];
+         }
       }
       if (s25 <= 0.0)
          return false;
@@ -489,8 +525,91 @@ namespace GroupStep
             H[p][q] = (M[p][q] - c * gm[p] * gm[q]) * k;
       return true;
    }
+   // The normal's slope from the depth Hessian's centre rows (Hit::hs, written first in its nh columns): dn = -(I - n n^T) H_c / |g| (papers 30, 33). One rule for every
+   // probe that writes hs (the skirt, the jet ring, the centre body; the ring contact)
+   inline void NormalSlope(Hit &h, const int nh)
+   {
+      for (int p = 0; p < nh; p++)
+      {
+         const double hc[3] = { h.hs[0][p], h.hs[1][p], h.hs[2][p] }, nd = h.n.x * hc[0] + h.n.y * hc[1] + h.n.z * hc[2], nv[3] = { h.n.x, h.n.y, h.n.z };
+         for (int i = 0; i < 3; i++)
+            h.tn[i][p] = -(hc[i] - nv[i] * nd) / h.grad;
+      }
+   }
+   // ring contact (StaticSurfaceDesign 8 R4, lead F-b): a static read's terms index the thread-local own Hessians (RubberContact::OwnTerms, the read's); once copied into a hit
+   // (h.pk[0 .. np), h.one) each own term's M goes into the hit's own store (HitPeaks::own) and its index is renumbered there, so a kept hit reads its own. A hit with no ring: nOwn 0
+   inline void OwnTake(Hit &h)
+   {
+      h.pk.nOwn = 0;
+      const auto take = [&h](RubberContact::PeakTerm &t) {
+         if (t.own < 0)
+            return;
+         const std::vector<RubberContact::OwnTerm> &ot = RubberContact::OwnTerms();
+         if (t.own >= (int)ot.size())
+         {
+            t.own = -1;
+            return;
+         }
+         if ((int)h.pk.own.size() <= h.pk.nOwn)
+            h.pk.own.resize((size_t)h.pk.nOwn + 1);
+         for (int e = 0; e < 9; e++)
+            h.pk.own[(size_t)h.pk.nOwn][e] = ot[(size_t)t.own].m[e];
+         t.own = h.pk.nOwn++;
+      };
+      for (int j = 0; j < h.np; j++)
+         take(h.pk[j]);
+      if (h.np == 0 && h.one.s != 0.0)
+         take(h.one);
+      // brief_ring2 S3: each ring node patch's grip slopes (thread-local RubberContact::KtGrads, written with the patch list) into the same store
+      const std::vector<std::array<double, 9>> &kg = RubberContact::KtGrads();
+      for (int j = 0; j < h.npat; j++)
+      {
+         HitPatch &q = h.pat[j];
+         if (q.ktG < 0)
+            continue;
+         if (q.ktG + 1 >= (int)kg.size())
+         {
+            q.ktG = -1;
+            continue;
+         }
+         if ((int)h.pk.own.size() <= h.pk.nOwn + 1)
+            h.pk.own.resize((size_t)h.pk.nOwn + 2);
+         for (int x = 0; x < 2; x++)   // (brief_turnfix 2: and its normal's slope, the next entry)
+            for (int e = 0; e < 9; e++)
+               h.pk.own[(size_t)h.pk.nOwn + x][e] = kg[(size_t)q.ktG + x][e];
+         q.ktG = h.pk.nOwn;
+         h.pk.nOwn += 2;
+      }
+   }
+   // ring contact (StaticSurfaceDesign 8 R4, the nh 3 path): a fixed surface's hit whose one peak is a summed contact (Hit::one.own, its node sum's M) gives its depth's own Hessian
+   // on the ball's centre, H = (M - 1.5 D^0.5 g g^T) / D^1.5 (PeakHessian's form for one term; g = -n grad, the depth's gradient), and the normal's slope from it (NormalSlope).
+   // Two or more peaks carry it in their PeakTerm (PeakHessian). Every other hit: unchanged (nh stays 0). After OwnTake
+   inline void OwnHessHit(Hit &h)
+   {
+      if (h.np != 0 || h.one.s == 0.0 || h.one.own < 0 || h.nc != 0 || !(h.one.d > 0.0))
+         return;
+      h.pk.Fit(1);
+      h.pk[0] = h.one;   // (np 0: the list is unused; its own store holds one's M)
+      const double gm[3] = { -h.n.x * h.grad, -h.n.y * h.grad, -h.n.z * h.grad };
+      double H[3][3];
+      if (!PeakHessian(h.pk, 1, gm, H))
+         return;
+      for (int p = 0; p < 3; p++)
+         for (int q = 0; q < 3; q++)
+            h.hs[p][q] = H[p][q];
+      h.nh = 3;
+      NormalSlope(h, 3);
+   }
    inline bool PeakSlopeCheckEnv() { static const bool on = []() { const char *const e = getenv("VPX_PATCH_CHECK"); return e != nullptr && atoi(e) != 0; }(); return on; }
 
+   // plan step 2b (runs/2026-12-08-surface-split/brief_step2b.md): a per-ball list that carries its own completeness: the feature (piece) ids, the query centre c0 (a
+   // translating mesh: its rest frame at the cycle start) and radius r it is complete for (RubberContact::ListReach: Complete(c, R), the list; else the tree). r < 0: exact
+   // pieces, no centre (the hinge)
+   struct NearList : RubberContact::ListReach
+   {
+      std::vector<int> ids;
+      NearList() { r = -1.0; }
+   };
    class Shape
    {
    public:
@@ -518,6 +637,11 @@ namespace GroupStep
       // compact_contact: how far the ball's centre may move from c and still have every face within its radius in the ball's face query (a static mesh's query: its extent less
       // the distance from its centre and the rounding room); < 0 = unknown (no query, not a static mesh): no compact read
       virtual double QueryRoom(const V3 & /*c*/) const { return -1.0; }
+      // compact_contact, step 3a piece 1: a static mesh read by its features whose read at c presses the region of piece id piece alone: how far the ball's centre may move from c
+      // with that region still its read alone, its foot inside it (ContactSurface::HeldRoom); <= 0 none
+      virtual double HeldRoom(const V3 & /*c*/, int /*piece*/) const { return -1.0; }
+      // step 3a piece 2b: the radius this touch holds (SurfaceShape::heldReff: a fixed surface touching at the cycle's start); 0 none (its read's radius then moves with c)
+      virtual double HeldReff() const { return 0.0; }
       // local_hit build 2: every face the ball (radius R, centre c) can press while its centre moves up to reach is ONE plane of normal n (ContactSurface::OnePlane); false:
       // not one plane or unknown. Floor: a surface a ball rests on (the playfield; the local_hit counters' hit kinds)
       virtual bool OnePlane(const V3 & /*c*/, double /*R*/, double /*reach*/, const V3 & /*n*/) const { return false; }
@@ -537,7 +661,7 @@ namespace GroupStep
       virtual double PathCoverSag(int & /*kind*/) const { return -1.0; }
       // the part finder, a surface of pieces: the cycle's list (in the pieces' own order) for a ball whose centre was c0 at the cycle's start and can move reach (m) in the cycle,
       // its part turning within the range its CycleTurn set; pieces: how many the surface has. False: not a surface of pieces (its probe takes no list)
-      virtual bool CycleNear(const V3 &, double, double, std::vector<int> &, int &) const { return false; }
+      virtual bool CycleNear(const V3 &, double, double, NearList &, int &) const { return false; }
       // check mode (VPX_FINDER_CHECK): the pieces within R of a ball at c, its part moved by dq (the rigid piece at the trial angle), that are not on list (exact distances)
       virtual int CycleMisses(const V3 &, double, double, const std::vector<int> &) const { return 0; }
    };
@@ -677,8 +801,11 @@ namespace GroupStep
       // lastingRule ([Contact] lasting_rule): a ball contact that cannot open in its next vibration (E_vib < E_unload) sets no step limit by its clock (ChooseStep). false = today's steady test
       bool lastingRule = false;   // default off (user 2026-12-05, until decided)
       // compactContact ([Contact] compact_contact; runs/2026-12-03-compact): a ball pressed on the inside of one face of a static mesh at the attempt's start (CompactBegin) is read
-      // by the exact linear shift of that face's plane (CompactShift, in ProbeMove) and takes one friction group with no patch work (Eval). false = today's reads
-      bool compactContact = false;   // default off (user 2026-12-05, until decided)
+      // by the exact linear shift of that face's plane (CompactShift, in ProbeMove) and takes one friction group with no patch work (Eval); step 3a piece 1 (StaticSurfaceDesign 11,
+      // runs/2026-12-08-surface-split/brief_held1.md): with static_features, one flat region the same way within its radius (Shape::HeldRoom); piece 2 (brief_held2.md): a fixed
+      // surface pressing nothing at the start answers open with no read while the trial stays within its start gap (CompactBegin); piece 2b (brief_held3.md): one edge or one corner
+      // pressed alone by its closed form within its radius, the friction today's (CompactRead). false = today's reads
+      bool compactContact = true;   // default on while tested (step 3a pieces 1, 2, 2b; DevelopmentRules 6)
       // hitEvent ([Contact] hit_event; runs/2026-11-23-long-step/design.md 3.11 F1-F4): a predicted touch ends the group step at gap 0 (ChooseStep, TouchEnd); its hit is stepped
       // through as an event (EventRun: the whole group at tc / hitPoints per point, no step choice inside, a touch inside landed on its point and joined) until every member is open
       // or lasting; hit or lasting judged only at touches and event ends (JudgeItem); an open contact sets a step only by its predicted touch, a closed one by no clock.
@@ -1164,7 +1291,7 @@ namespace GroupStep
       // lasting_rule: acc, its coordinates' steady accelerations with no seat or stop reaction (PartAccelSlow, the state now): each coordinate on or inside a seat or compliant
       // stop whose acceleration points into it is held there (0); one pointing away keeps it. None: nothing (a part whose stops are events: no unknown while on them)
       virtual void SteadyHold(double * /*acc*/) const {}
-      mutable const std::vector<int> *nearNow = nullptr;   // [Contact] hinge_piece_sum: the probe of a surface it carries takes only these pieces (this attempt's list); null = all
+      mutable const NearList *nearNow = nullptr;   // [Contact] hinge_piece_sum: the probe of a surface it carries takes only these pieces (this attempt's list); null = all
       // the part finder: at the cycle's start, how far it can turn in the cycle of T s with the balls of its island holding E J of kinetic energy (design_reach.md section 1). None: no lists
       virtual void CycleTurn(double /*E*/, double /*T*/) {}
       double eOwnJ = -1.0;   // energy skip test: what it can hold this cycle before a ball touches it (its kinetic energy, drive work, squash; J); -1 = not given (the host sets it each cycle)
@@ -2719,7 +2846,7 @@ namespace GroupStep
       bool farOff = false;
       // the part finder: the cycle's lists per item (cycHas 0 = to build, 1 = built, 2 = not a surface of pieces; cycAS: the ball and shape it was built for), each ball's query
       // centre and reach, the cycle's length; nearCyc: this attempt's lists are the cycle's
-      std::vector<std::vector<int>> cycL;
+      std::vector<NearList> cycL;
       std::vector<char> cycHas;
       std::vector<std::pair<int, int>> cycAS;
       std::vector<V3> cycC0;
@@ -3106,6 +3233,9 @@ namespace GroupStep
          };
          grow(item); grow(law); grow(hNow); grow(h1c); grow(hmc); grow(d0s); grow(h0s); grow(ie); grow(farNow); grow(prevSlipS); grow(prevOnS); grow(szRec); grow(esI0);
          grow(hW); grow(wSt); grow(wOk); grow(wEv); grow(rdWhy); grow(rdKind); grow(hL); grow(lSt); grow(lVer); grow(lawK); grow(lawSt);   // (reads piece 1)
+         grow(cpP);   // (step 3a piece 3: the new items' records the group's own, none)
+         for (size_t k = (size_t)ni; k < n && k < cpOwn.size(); k++)
+            cpOwn[k].on = false;
          for (int a = 0; a < nb; a++)
          {
             if (s->onlyBall >= 0 && s->onlyBall != a)
@@ -3175,6 +3305,11 @@ namespace GroupStep
             rdWhy.Grow(n);
             rdKind.Grow(n);
             lawK.Grow(n);
+            cpP.Grow(n);   // (step 3a piece 3: no item bound to a kept held record yet, the group's own records none)
+            for (size_t k = 0; k < n; k++)
+               cpP[k] = nullptr;
+            for (CompactRec &r : cpOwn)
+               r.on = false;
             size_t nU = 6 * (size_t)nb;
             for (int p = 0; p < np; p++)
                nU += part[p]->MaxDof();
@@ -5470,10 +5605,17 @@ namespace GroupStep
       }
       // After Configure: a part's own contact goes on as it was kept (stretch, memory); touching where its depth is above 0
       void SetShapeItem(const int k, const V3 &xi, const RubberContact::RollAngle &ra = RubberContact::RollAngle(), const std::vector<RubberContact::PieceMem> *pm = nullptr,
-                        const bool pmMulti = false, const Hit *const kept = nullptr)   // reads piece 4: the item's valid kept read from the last cycle (null: none)
+                        const bool pmMulti = false, const Hit *const kept = nullptr,   // reads piece 4: the item's valid kept read from the last cycle (null: none)
+                        CompactRec *const held = nullptr)   // step 3a piece 3: a fixed surface's kept held record (SurfaceState::held), bound to item k; null: the group's own
       {
          Item &it = item[k];
          Hit hp;
+         if (held != nullptr)
+         {
+            cpP[k] = held;
+            if (!held->open && !held->region && held->feat == 0)   // (a face record is per attempt: never carried into a cycle)
+               held->on = false;
+         }
          it.xi = xi;
          it.ra = ra;
          if (pm != nullptr)   // patch_friction: the piece memory kept between cycles (none: cleared)
@@ -5489,6 +5631,8 @@ namespace GroupStep
             SeedStart(k, hp);
             readStats.taken[ReadStats::kSetShape]++;
          }
+         else if (HeldStart(k, hp, true))   // step 3a piece 3: its held record's read (counted by HeldStart)
+            ;
          else
          {
             Probe(it, ball, hp);
@@ -5637,9 +5781,71 @@ namespace GroupStep
       // compact_contact (runs/2026-12-03-compact): an item pressed on the inside of one face of a static mesh at the attempt's start. H its start read (no entries), c0 ball a's
       // centre there, v / m the face's corners and in-plane inward edge normals (the foot of c is inside the face while (c - v_i) . m_i > 0), gap2 the square of how far the
       // centre may move from c0 with that face still the surface's nearest piece (CompactBegin). Kept per attempt; off once a read leaves it (one switch per attempt at most)
-      struct CompactRec { bool on = false; long stamp = -1; Hit H; V3 c0, v[3], m[3]; double gap2 = 0.0; };   // (stamp: the positions it was taken at; any change ends it)
-      mutable std::vector<CompactRec> cpRec;
+      // step 3a piece 1: region, a static mesh's ONE flat region read by its features (no v / m: gap2 alone bounds it, Shape::HeldRoom)
+      // step 3a piece 2 (brief_held2.md, lead 26): open, a fixed surface pressing nothing at the attempt's start, gap0 = -d0 its start read's gap (the nearest listed point's distance
+      // less R, within the list's completeness: the unpressed read, FeatureProbe's rho_n); openEnd: its end read open too (no touch prediction reads its end gap's value)
+      // step 3a piece 2b (brief_held3.md, lead 26): feat 1 an edge (v[0], v[1] its ends), 2 a corner (v[0] its vertex), pressed alone at the start, read by its closed form at the
+      // ball's radius R within its radius (Shape::HeldRoom); the friction keeps today's path (CompactOn false)
+      // (CompactRec: namespace scope. stamp: a face record's positions; any change ends it.) Step 3a piece 3: item k's record is cpP[k], a fixed surface's kept one bound by
+      // SetShapeItem, else (null) the group's own cpOwn[k], reset at Configure
+      mutable Buf<CompactRec *> cpP;
+      mutable std::vector<CompactRec> cpOwn;
+      CompactRec &Rec(const int k) const
+      {
+         CompactRec *const p = cpP[k];
+         if (p != nullptr)
+            return *p;
+         if ((int)cpOwn.size() < ni)
+            cpOwn.resize((size_t)ni);
+         return cpOwn[(size_t)k];
+      }
+      // step 3a piece 3: a held record (region, edge, corner; open never: built per step) stands at ball positions bs: on, its item's touch state and ball radius those it was built with (an edge's or a
+      // corner's held radius too), and the centre within its radius (|c - c0| < gap: the same one comparison as its reads)
+      bool HeldKeep(const int k, const CompactRec &r, const Ball *bs) const
+      {
+         if (!r.on || r.open || !(r.region || r.feat != 0))   // (lead review of phase 1: an open record is built again at every step's start from its fresh read, held2's rule:
+            return false;                                     // touch prediction reads its gap's value there, so that read stays a full read)
+         const Item &it = item[k];
+         if (it.touching != r.touch || bs[it.a].R != r.R || (!r.open && it.pmMulti) || (r.feat != 0 && shape[it.s]->HeldReff() != r.H.reff))
+            return false;
+         const V3 a = bs[it.a].c - r.c0;
+         return a.Dot(a) < r.gap2;
+      }
+      // step 3a piece 3 (brief_held5.md item 2): at a step's start, a carried held record whose remaining radius (gap - |c - c0|) is below the step's possible move is ended here, so
+      // the step's start read is the full read and CompactBegin builds the record again from it, centred here (counted). The step's possible move: the ball's cycle query volume
+      // (FinderCycleStart: centre cycC0, radius cycReach, at least the grouping's energy travel reachS; moved by CycleStillInside) holds the ball for the whole cycle, so a step
+      // from c moves it at most cycReach + |c - cycC0|. Not a correctness bound (a trial outside the radius falls back, counted): it only decides when the record is rebuilt
+      void HeldRefresh(const int k) const
+      {
+         if (!set.compactContact || !cycOn)
+            return;
+         const Item &it = item[k];
+         if (it.a < 0 || (size_t)it.a >= cycC0.size() || (size_t)it.a >= cycReach.size())
+            return;
+         CompactRec &r = Rec(k);
+         if (!HeldKeep(k, r, ball))
+            return;
+         const V3 c = ball[it.a].c;
+         const double left = std::sqrt(r.gap2) - (c - r.c0).Length();
+         const double move = cycReach[(size_t)it.a] + (c - cycC0[(size_t)it.a]).Length();
+         if (left >= move)
+            return;
+         r.on = false;
+         static std::atomic<long long> nRe { 0 };
+         CpCount(nRe, 1, "held records rebuilt at a step's start (remaining radius below the step's move bound; brief_held5.md item 2)", pfMs);
+      }
       static bool CompactCheckOn() { static const bool on = []() { const char *const e = getenv("VPX_COMPACT_CHECK"); return e != nullptr && atoi(e) != 0; }(); return on; }
+      // VPX_COMPACT_CHECK (step 3a piece 1): a fixed surface's end + mid read pairs while compact_contact is on: 0 compact, 1 full (by the surface's read, those after a fall back
+      // included), 2 fell back (a record ended by a trial outside its radius or face), 3 open (piece 2: both open, or the mid open and the end read); logged together at 1, 2, 4, ... of their sum
+      static void CpTally(const int i, const unsigned ms)
+      {
+         static std::atomic<long long> n[4];
+         const long long was = n[0].load() + n[1].load() + n[2].load() + n[3].load();
+         n[i].fetch_add(1);
+         const long long c = was + 1;
+         if (was == 0 || (c ^ was) > was)
+            PLOGI << "compact_contact check tally: read pairs compact " << n[0].load() << ", open " << n[3].load() << ", full " << n[1].load() << ", fell back " << n[2].load() << " (table time " << ms << " ms)";
+      }
       static void CpCount(std::atomic<long long> &n, const long long add, const char *what, const unsigned ms)   // running totals, logged at 1, 2, 4, ... (the bench never closes the table)
       {
          if (add <= 0)
@@ -5657,21 +5863,106 @@ namespace GroupStep
       // face) and the faces past its convex edges (their nearest point lies on this face's edge); the check mode tests both (VPX_COMPACT_CHECK)
       void CompactBegin(const int k, const Hit &h0, const bool fromNow)
       {
-         if ((int)cpRec.size() < ni)
-            cpRec.resize((size_t)ni);
-         CompactRec &r = cpRec[(size_t)k];
+         CompactRec &r = Rec(k);
+         const Item &it = item[k];
+         static std::atomic<long long> nKept { 0 }, nEnd { 0 }, nBuilt { 0 };
+         if (set.compactContact && HeldKeep(k, r, ball))   // step 3a piece 3: a held record carried over (no event since it was built): kept, not built again
+         {
+            CpCount(nKept, 1, "held records carried over at an attempt's start (step 3a piece 3)", pfMs);
+            return;
+         }
+         if (r.on && (r.region || r.feat != 0))
+            CpCount(nEnd, 1, "held records ended at an attempt's start (touch changed, centre outside the radius, ball radius or held radius changed)", pfMs);
          r.on = false;
+         r.open = false;
+         r.openEnd = false;   // (every field a record is hashed by is set at every build, none left from an earlier record: brief_snap.md item 1)
+         r.region = false;
+         r.feat = 0;
+         r.v[0] = r.v[1] = r.v[2] = V3();
+         r.touch = it.touching;
+         r.R = ball[it.a].R;
          if (!set.compactContact || !fromNow)
             return;
-         const Item &it = item[k];
+         struct Built   // (step 3a piece 3: a held record built here is counted)
+         {
+            const CompactRec &r;
+            const unsigned ms;
+            ~Built()
+            {
+               if (r.on && (r.region || r.feat != 0))
+                  CpCount(nBuilt, 1, "held records built, region / edge / corner (step 3a piece 3; open: built per step, not counted)", ms);
+            }
+         } built { r, pfMs };
+         // step 3a piece 2, open (brief_held2.md; lead 26): a fixed surface not touching whose start read presses nothing, gap0 = -d0 > 0 (its nearest listed point's distance
+         // less R; the list's completeness inside it: FeatureProbe's rho_n; -1 the probe's 'not there', not taken). A distance is 1-Lipschitz in c, so while |c - c0| < gap0 every
+         // point of the surface is farther than R from c and the read presses nothing: its answer is open with no read (Eval takes it off on d1, dm <= 0, as the full read's).
+         // The end gap's value is read by touch prediction (ChooseStep's HermiteDips on gEnd = -d1): an item with a prediction this step keeps its end read (openEnd false)
+         if (it.b < 0 && it.s >= 0 && !it.touching && shape[it.s] != nullptr && shape[it.s]->part < 0 && h0.delta < 0.0 && h0.delta > -1.0 && h0.nt == 0 && h0.nc == 0
+             && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on))
+         {
+            bool tp = false;
+            for (const TouchPred &p : tpList)
+               tp = tp || p.k == k;
+            r.on = true;
+            r.open = true;
+            r.openEnd = !tp;
+            r.region = false;
+            r.H = h0;
+            r.H.ne = 0;
+            r.c0 = ball[it.a].c;
+            r.gap2 = h0.delta * h0.delta;
+            r.stamp = stamp;
+            return;
+         }
          if (it.b >= 0 || it.s < 0 || !it.touching || it.pmMulti || shape[it.s] == nullptr || shape[it.s]->part >= 0)
             return;
          if (eventMode && k < (int)evFz.size() && evFz[(size_t)k].on)
             return;
-         if (!(h0.delta > 0.0) || h0.npat != 1 || h0.npc != 1 || h0.pc[0] < 0 || h0.pd[0].g.kind != 3 || h0.np != 0 || h0.nt != 0 || h0.nc != 0 || h0.grad != 1.0
-             || h0.curvDist != 0.0 || !(h0.pat[0].d > 0.0) || h0.pat[0].pn != 1)
+         if (!(h0.delta > 0.0) || h0.npat != 1 || h0.npc != 1 || h0.pc[0] < 0 || h0.np != 0 || h0.nt != 0 || h0.nc != 0 || h0.grad != 1.0 || !(h0.pat[0].d > 0.0) || h0.pat[0].pn != 1)
             return;
          const RubberContact::PieceGeo &g = h0.pd[0].g;
+         if (g.kind == 1 || g.kind == 2)   // step 3a piece 2b (brief_held3.md): ONE edge (kind 1, its segment) or ONE corner (kind 2, its point; a ring span's kind 2 the host refuses),
+         {                                 // its single peak (no own Hessian), the touch's held radius: the read's closed form within HeldRoom (CompactRead)
+            const double hr = shape[it.s]->HeldReff();
+            if (!(hr > 0.0) || h0.reff != hr || h0.one.s != 1.0 || h0.one.own >= 0 || h0.nh != 0 || h0.pat[0].grad != 1.0)
+               return;
+            const V3 c0 = ball[it.a].c;
+            const double gap = shape[it.s]->HeldRoom(c0, h0.pc[0]);
+            if (!(gap > 0.0))
+               return;
+            r.on = true;
+            r.region = false;
+            r.feat = (char)g.kind;
+            r.H = h0;
+            r.H.ne = 0;
+            r.c0 = c0;
+            r.gap2 = gap * gap;
+            r.R = ball[it.a].R;
+            r.v[0] = g.a;
+            r.v[1] = g.b;
+            r.stamp = stamp;
+            return;
+         }
+         if ((g.kind != 3 && g.kind != 4) || h0.curvDist != 0.0)
+            return;
+         if (g.kind == 4)   // step 3a piece 1 (StaticSurfaceDesign 11, brief_held1.md): ONE flat region (static_features), the read's normal the region's (its inside); its depth
+         {                  // d0 - n . (c - c0) exact while the read stays the region alone, its foot inside it: |c - c0| below HeldRoom (its outline, the other listed features, the list's reach)
+            if (g.reg == nullptr || std::fabs(g.reg->n.Dot(h0.n)) < 1.0 - 1e-9)
+               return;
+            const V3 c0 = ball[it.a].c;
+            const double gap = shape[it.s]->HeldRoom(c0, h0.pc[0]);
+            if (!(gap > 0.0))
+               return;
+            r.on = true;
+            r.region = true;
+            r.H = h0;
+            r.H.ne = 0;
+            r.c0 = c0;
+            r.gap2 = gap * gap;
+            r.stamp = stamp;
+            return;
+         }
+         r.region = false;
          const V3 v[3] = { g.a, g.b, g.c };
          V3 nf = (v[1] - v[0]).Cross(v[2] - v[0]);
          const double ln = nf.Length();
@@ -5714,18 +6005,50 @@ namespace GroupStep
       // compact_contact: item k's reads at this move were compact (its record on at these positions; a read outside its region turns it off)
       bool CompactOn(const int k) const
       {
-         return set.compactContact && k < (int)cpRec.size() && cpRec[(size_t)k].on && cpRec[(size_t)k].stamp == stamp && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on);
+         if (!set.compactContact)
+            return false;
+         const CompactRec &r = Rec(k);   // (step 3a piece 3: a region's record held across steps, a face's this attempt's)
+         return r.on && !r.open && r.feat == 0 && (r.region || r.stamp == stamp) && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on);
       }
       // compact_contact: item k's read at the trial positions bs from its record (FrozenShift's arithmetic with no columns: each depth by its own normal); false = outside the
       // record's region (today's read takes it)
       bool CompactRead(const int k, const Ball *bs, Hit &h) const
       {
-         const CompactRec &r = cpRec[(size_t)k];
+         const CompactRec &r = Rec(k);
          const V3 c = bs[item[k].a].c;
          const V3 a = c - r.c0;
          if (!(a.Dot(a) < r.gap2))
             return false;
-         for (int i = 0; i < 3; i++)
+         if (r.feat != 0)   // step 3a piece 2b: an edge's or a corner's closed form, the same arithmetic as FeatureRead / FeatureProbe / ProbeSeg (depth, normal, turning distance)
+         {
+            const V3 q = r.feat == 1 ? RubberContact::SegNearest(r.v[0], r.v[1], c) : r.v[0], dv = c - q;
+            const double dist = dv.Length(), d = r.R - dist;
+            const V3 n = dv / dist;
+            h = r.H;
+            h.n = n;
+            if (d > 0.0)   // pressed: its one node (FeatureRead's add), one patch, one piece; curvDist the probe's R - node depth
+            {
+               h.delta = d;
+               h.one.d = d;
+               h.one.r = dist;
+               h.one.n = n;
+               h.pat[0].d = d;
+               h.pat[0].n = n;
+               h.pd[0].d = d;
+               h.pd[0].n = n;
+               if (h.curvDist != 0.0)
+                  h.curvDist = r.R - d;
+               return true;
+            }
+            h.delta = r.R - dist;   // not pressed: FeatureProbe's nearest read of this feature (no patches, no peak; its seg the same); another listed feature may be the nearer one
+            h.npat = 0;             // there (not compared: both open)
+            h.npc = 0;
+            h.one.s = 0.0;
+            if (h.curvDist != 0.0)
+               h.curvDist = dist;
+            return true;
+         }
+         for (int i = 0; i < 3 && !r.region; i++)   // (a region: its radius alone, step 3a piece 1)
             if (!((c - r.v[i]).Dot(r.m[i]) > 0.0))
                return false;
          h = r.H;
@@ -5740,20 +6063,140 @@ namespace GroupStep
                h.pd[j].d += h.pd[j].n.Dot(rel);
          return true;
       }
-      // VPX_COMPACT_CHECK (diagnostic): today's read beside a compact one; a miss = depth apart by more than 1e-12 m or the normal by more than 1e-9 (the first 20 logged)
-      void CompactCheck(const Item &it, const Ball *bs, const Hit &hc, const char *where) const
+      // step 3a piece 3 (brief_held4.md): item k's read at the positions now (a step's start, SlowForces; the cycle's start, SetShapeItem: anyTouch, its touch state not set yet) IS
+      // its held record's read while the record stands (HeldKeep): no full read, no step pieces (entries none: no other feature presses within the radius). A region, an edge or a
+      // corner only: an open item's start read stays a read (touch prediction reads its gap's value). False: none, today's read
+      bool HeldStart(const int k, Hit &h, const bool anyTouch = false) const
       {
-         static std::atomic<long long> nChk { 0 }, nMiss { 0 }, nPieces { 0 };
+         if (!set.compactContact)
+            return false;
+         CompactRec &r = Rec(k);
+         if (!r.on || r.open || (!r.region && r.feat == 0))
+            return false;
+         const Item &it = item[k];
+         if (anyTouch)   // (the cycle's start: the touch state comes from this read; the record's radius makes its depth's sign the full read's)
+         {
+            if (ball[it.a].R != r.R || (r.feat != 0 && shape[it.s]->HeldReff() != r.H.reff))
+               return false;
+            const V3 a = ball[it.a].c - r.c0;
+            if (!(a.Dot(a) < r.gap2))
+               return false;
+         }
+         else if (!HeldKeep(k, r, ball))
+            return false;
+         if (!CompactRead(k, ball, h))
+            return false;
+         static std::atomic<long long> nStart { 0 };
+         CpCount(nStart, 1, "held start reads (step 3a piece 3; cycle starts and step starts)", pfMs);
+         if (CompactCheckOn())
+            CompactCheck(it, ball, h, anyTouch ? "cycle start" : "step start", r.feat == 1 ? 3 : r.feat == 2 ? 4 : 1);
+         return true;
+      }
+      // step 3a piece 2b (brief_held3.md): the first field the Eval reads in which hit a differs from hit b (lengths by more than 1e-12 m, unit vectors and the gradient by more
+      // than 1e-9, counts, ids and signs exactly), null none: depth, normal, gradient, held radius, turning distance, the one-peak terms (s, d, r, n, t, k2, own), the counts
+      // (peaks, Hessian, terms, columns, patches, pieces), each patch's depth, normal, gradient and pieces, each piece's id, depth and normal, the seg
+      static const char *HeldDiff(const Hit &a, const Hit &b)
+      {
+         const auto L = [](const double x, const double y) { return !(std::fabs(x - y) <= 1e-12); };
+         const auto U = [](const V3 &x, const V3 &y) { return !((x - y).Length() <= 1e-9); };
+         if (L(a.delta, b.delta))
+            return "delta";
+         if (U(a.n, b.n))
+            return "n";
+         if (!(std::fabs(a.grad - b.grad) <= 1e-9))
+            return "grad";
+         if (L(a.reff, b.reff))
+            return "reff";
+         if (L(a.curvDist, b.curvDist))
+            return "curvDist";
+         if (a.np != b.np || a.nh != b.nh || a.nt != b.nt || a.nc != b.nc)
+            return "np / nh / nt / nc";
+         if (a.one.s != b.one.s)
+            return "one.s";
+         if (a.one.s != 0.0)
+         {
+            if (L(a.one.d, b.one.d))
+               return "one.d";
+            if (L(a.one.r, b.one.r))
+               return "one.r";
+            if (U(a.one.n, b.one.n))
+               return "one.n";
+            if (U(a.one.t, b.one.t))
+               return "one.t";
+            if (L(a.one.k2, b.one.k2))
+               return "one.k2";
+            if ((a.one.own >= 0) != (b.one.own >= 0))
+               return "one.own";
+         }
+         if (a.npat != b.npat || a.npc != b.npc)
+            return "patches / pieces";
+         for (int j = 0; j < a.npat; j++)
+         {
+            if (L(a.pat[j].d, b.pat[j].d))
+               return "patch d";
+            if (U(a.pat[j].n, b.pat[j].n))
+               return "patch n";
+            if (!(std::fabs(a.pat[j].grad - b.pat[j].grad) <= 1e-9))
+               return "patch grad";
+            if (a.pat[j].p0 != b.pat[j].p0 || a.pat[j].pn != b.pat[j].pn || a.pat[j].gk != b.pat[j].gk)
+               return "patch pieces / geometry";
+         }
+         for (int j = 0; j < a.npc; j++)
+         {
+            if (a.pc[j] != b.pc[j])
+               return "piece id";
+            if (L(a.pd[j].d, b.pd[j].d))
+               return "piece d";
+            if (U(a.pd[j].n, b.pd[j].n))
+               return "piece n";
+         }
+         if (a.seg != b.seg)
+            return "seg";
+         return nullptr;
+      }
+      // VPX_COMPACT_CHECK (diagnostic): today's read beside a compact one; a miss = depth apart by more than 1e-12 m or the normal by more than 1e-9 (the first 20 logged)
+      // step 3a piece 2: counted by class (cls 0 a face, 1 a region, 2 open: the full read must press nothing too, a pressed one is a miss); piece 2b: 3 an edge, 4 a corner, every
+      // field the Eval reads compared (HeldDiff), the field logged
+      void CompactCheck(const Item &it, const Ball *bs, const Hit &hc, const char *where, const int cls = 0) const
+      {
+         static std::atomic<long long> nChk { 0 }, nMiss { 0 }, nPieces { 0 }, nOpen { 0 }, nCls[5], nMissCls[5];
+         static const char *const clsChk[5] = { "compact reads checked, class face", "compact reads checked, class region", "compact reads checked, class open", "compact reads checked, class edge",
+                                                "compact reads checked, class corner" };
+         static const char *const clsMiss[5] = { "check misses, class face", "check misses, class region", "check misses, class open", "check misses, class edge", "check misses, class corner" };
          Hit l;
          Probe(it, bs, l);
          const double dd = std::fabs(l.delta - hc.delta), dn = (l.n - hc.n).Length();
          CpCount(nChk, 1, "compact reads checked against today's read", pfMs);
-         CpCount(nPieces, l.npc != hc.npc || l.npat != hc.npat ? 1 : 0, "checked reads whose patches or pieces differ in number (not a miss: a coplanar or convex neighbour within R)", pfMs);
-         if (dd > 1e-12 || dn > 1e-9)
+         CpCount(nCls[cls], 1, clsChk[cls], pfMs);
+         if (cls == 2)
          {
+            if (l.delta > 0.0)
+            {
+               CpCount(nMissCls[2], 1, clsMiss[2], pfMs);
+               const long long c = ++nMiss;
+               if (c <= 20 || (c & (c - 1)) == 0)
+                  PLOGW << "compact_contact check MISS " << c << " (open " << where << "): ms " << pfMs << " ball " << it.a << " s " << it.s << " today's depth " << l.delta * 1e6 << " um, start gap "
+                        << -hc.delta * 1e6 << " um";
+            }
+            else
+               CpCount(nOpen, 1, "checked reads both open (compact and today's depth <= 0: not compared)", pfMs);
+            return;
+         }
+         const bool pc = hc.delta > 0.0, pl = l.delta > 0.0;   // (lead review of phase 1: both unpressed = no force either way, not compared; pressed / unpressed apart = a miss)
+         if (!pc && !pl)
+         {
+            CpCount(nOpen, 1, "checked reads both open (compact and today's depth <= 0: not compared)", pfMs);
+            return;
+         }
+         if (cls < 3)
+            CpCount(nPieces, l.npc != hc.npc || l.npat != hc.npat ? 1 : 0, "checked reads whose patches or pieces differ in number (not a miss: a coplanar or convex neighbour within R)", pfMs);
+         const char *const fld = pc != pl ? "pressed" : dd > 1e-12 ? "delta" : dn > 1e-9 ? "n" : cls >= 3 ? HeldDiff(hc, l) : nullptr;
+         if (fld != nullptr)
+         {
+            CpCount(nMissCls[cls], 1, clsMiss[cls], pfMs);
             const long long c = ++nMiss;
             if (c <= 20 || (c & (c - 1)) == 0)   // (the first 20, then running totals at 2^n)
-               PLOGW << "compact_contact check MISS " << c << " (" << where << "): ms " << pfMs << " ball " << it.a << " s " << it.s << " c (" << bs[it.a].c.x << ", " << bs[it.a].c.y << ", " << bs[it.a].c.z
+               PLOGW << "compact_contact check MISS " << c << " (" << where << ", class " << cls << ", field " << fld << "): ms " << pfMs << " ball " << it.a << " s " << it.s << " c (" << bs[it.a].c.x << ", " << bs[it.a].c.y << ", " << bs[it.a].c.z
                      << ") depth compact " << hc.delta * 1e6 << " today " << l.delta * 1e6 << " um, n compact (" << hc.n.x << ", " << hc.n.y << ", " << hc.n.z << ") today (" << l.n.x << ", " << l.n.y << ", " << l.n.z
                      << "), today's patches " << l.npat << " pieces " << l.npc << " first piece " << (l.npc > 0 ? l.pc[0] : -1) << " vs " << (hc.npc > 0 ? hc.pc[0] : -1);
          }
@@ -6118,7 +6561,10 @@ namespace GroupStep
          {
             const Item &it = item[k];
             Hit &hp = hNow[k];   // kept: the step's start probes the same positions
-            if (const Hit *const w = Written(k, ReadStats::kStepStart))   // reads piece 1: the last Accept's written result, its step-start entries built from it (no probe)
+            HeldRefresh(k);   // (brief_held5.md item 2: a record near its edge ends here; CompactBegin builds it again from this full read)
+            if (HeldStart(k, hp))   // step 3a piece 3: a held record standing here: its read, no entries (counted by HeldStart)
+               ;
+            else if (const Hit *const w = Written(k, ReadStats::kStepStart))   // reads piece 1: the last Accept's written result, its step-start entries built from it (no probe)
             {
                hp = *w;
                if (it.b < 0)
@@ -7809,6 +8255,10 @@ namespace GroupStep
          V3 Vg;                                      // P3: a rotating column's point speed at the group's own point, V_m + W x (x_g - x_m) (several groups only)
          double kv[4] = {}, kvE[4] = {};             // P3: a terms contact's h dN_g/du and h dfe_g/du from the group's own terms (several groups only)
          double k0p = 0.0, kr0p = 0.0, kw0p = 0.0;   // (its start stiffness, as the block takes it: for the split's shares)
+         double ktW0 = 0.0, ktW1 = 0.0;              // ring contact (R5): its start and end patch's HitPatch::ktW (a ring node: shear stiffness Gs ktW, not the law's Kt(d)); 0 unset
+         double ktS1 = 0.0;                          // ring contact (F-a): its end patch's span total (HitPatch::ktS; the end missing: the start's); 0 unset
+         V3 ktWg1, ktSg1;                            // brief_ring2 S3: their slopes on the ball's end centre (the end patch's; 0 none or the start's)
+         bool ringG = false;                         // brief_ring2 S3: kS and ct move with the end centre through ktW1, ktS1 (kSpV, ctSpV), as B-lin's
          double heldS = 0.0, heldR = 0.0;   // (VPX_PATCH_CHECK: the shear and rolling + twist springs' held energy at the step's start, as the block takes it, J)
          // the turning term's friction half (a hit with Hit::nh; papers 30, 30b): the slip rate's normal part u . n; the factor the turned stretch took after its turn (the memory
          // rule, kS > k0); rolling (roll_model 1): the turned angle's factor after its turn, the step's spring krS, the trial torque's slope krS h / 2 + cr, lim / |trial| at the
@@ -7816,6 +8266,11 @@ namespace GroupStep
          double un = 0.0, xiF = 1.0, thF = 1.0, krS = 0.0, slR = 0.0, rlR = 1.0;
          bool rlLim = false;
          V3 MrV;
+         // the turning term (to-do 69-71): the group's normal G.n, its slope over the unknowns (the ball's centre, then a carried surface's columns; a ball pair: ball a's
+         // centre, then ball b's) at the probe it is formed from, and how far that probe moves per unit of the unknowns (0.5 the middle, 1 the end); tOn false: not formed
+         double tn[3][3 + 7] = {};
+         double tS = 0.5;
+         bool tOn = false;
       };
       mutable std::vector<long> chkAtt;   // (VPX_PATCH_CHECK: per item, the attempt last compared held vs book)
       std::vector<FG> fgS;                                   // (Eval's scratch, capacity reused)
@@ -7914,7 +8369,7 @@ namespace GroupStep
       // [Contact] hinge_piece_sum: per contact, the pieces of its surface the ball can reach in this cycle (its cycle's list, Shape::CycleNear); every probe
       // of the attempt (start, middle, end, every Newton try) takes the same list. A piece off it has depth <= 0 at every place of the step (checked after the
       // solve: NearStillNear), so the union's sum, forces and energy are those of all its pieces. Outside an attempt (the step's choice, events) a probe takes all
-      std::vector<std::vector<int>> nearL;
+      std::vector<NearList> nearL;
       std::vector<std::array<double, 4>> tgS;   // (Eval, hinge_piece_sum: each term's gradient, its chord slope and whether it presses; kept to save the allocation)
       std::vector<double> tkS;
       std::vector<char> tOnS;
@@ -7980,7 +8435,7 @@ namespace GroupStep
          {
             PartFinderCount &pc = partFinderCount[typeid(*part[sh->part]).name()];
             pc.lists++;
-            pc.listLen += (long long)cycL[(size_t)k].size();
+            pc.listLen += (long long)cycL[(size_t)k].ids.size();
             pc.pieces += pieces;
          }
          return ok;
@@ -8077,7 +8532,7 @@ namespace GroupStep
             const Ball &A = ball[it.a];
             const V3 dc(xv[6 * it.a], xv[6 * it.a + 1], xv[6 * it.a + 2]);
             const double *const qe = (const double *)qEnd + coordOff[sh->part], *const qm = (const double *)qMid + coordOff[sh->part];
-            const std::vector<int> &l = cycL[(size_t)k];
+            const std::vector<int> &l = cycL[(size_t)k].ids;
             const int m = sh->CycleMisses(A.c, A.R, 0.0, l) + sh->CycleMisses(A.c + dc * 0.5, A.R, qm[0], l) + sh->CycleMisses(A.c + dc, A.R, qe[0], l);
             PartFinderCount &pc = partFinderCount[typeid(*part[sh->part]).name()];
             pc.checks += 3;
@@ -8254,24 +8709,59 @@ namespace GroupStep
          if (set.compactContact)   // compact_contact: a face's inside, read by the plane's exact shift (CompactBegin); else, or once outside its region, today's read
          {
             const int k = (int)(&it - &item[0]);
-            if (k >= 0 && k < ni && k < (int)cpRec.size() && cpRec[(size_t)k].on && cpRec[(size_t)k].stamp == stamp)
+            CompactRec *const rp = k >= 0 && k < ni ? &Rec(k) : nullptr;
+            if (rp != nullptr && rp->on && (rp->open || rp->region || rp->feat != 0 || rp->stamp == stamp))   // (step 3a piece 3: a held record stands across steps; a face's per attempt)
             {
-               static std::atomic<long long> nRead { 0 }, nOff { 0 };
-               if (CompactRead(k, b1, h1) && CompactRead(k, bm, hm))
+               static std::atomic<long long> nRead { 0 }, nOff { 0 }, nOpenR { 0 };
+               const CompactRec &r = *rp;
+               const V3 a1 = b1[it.a].c - r.c0, am = bm[it.a].c - r.c0;
+               // step 3a piece 2, open: the trial's end and middle inside gap0 (piece 3: the record held across steps, c0 not the step's start, so the middle is tested too); no
+               // read, or the end's alone
+               if (r.open && a1.Dot(a1) < r.gap2 && am.Dot(am) < r.gap2)
+               {
+                  hm = r.H;
+                  if (r.openEnd)
+                  {
+                     h1 = r.H;
+                     if (rdK != nullptr)
+                        *rdK = ReadStats::kCompact;   // (not a written result: the next step's start reads anew)
+                  }
+                  else
+                  {
+                     const EpRead epr(false, 1);   // (VPX_EVAL_PROF: the end read)
+                     Probe(it, b1, h1);   // (touch prediction reads this end gap's value: a real read, pressing nothing here)
+                  }
+                  CpCount(nOpenR, 1, "open read pairs (mid open; end open or read for touch prediction)", pfMs);
+                  if (CompactCheckOn())
+                  {
+                     CpTally(3, pfMs);
+                     if (r.openEnd)
+                        CompactCheck(it, b1, h1, "end", 2);
+                     CompactCheck(it, bm, hm, "mid", 2);
+                  }
+                  return;
+               }
+               if (!r.open && CompactRead(k, b1, h1) && CompactRead(k, bm, hm))
                {
                   if (rdK != nullptr)
                      *rdK = ReadStats::kCompact;
                   CpCount(nRead, 1, "compact read pairs (end + mid)", pfMs);
                   if (CompactCheckOn())
                   {
-                     CompactCheck(it, b1, h1, "end");
-                     CompactCheck(it, bm, hm, "mid");
+                     CpTally(0, pfMs);
+                     const int cls = r.feat == 1 ? 3 : r.feat == 2 ? 4 : r.region ? 1 : 0;
+                     CompactCheck(it, b1, h1, "end", cls);
+                     CompactCheck(it, bm, hm, "mid", cls);
                   }
                   return;
                }
-               cpRec[(size_t)k].on = false;
+               rp->on = false;
                CpCount(nOff, 1, "compact records ended by a trial outside their region (today's read for the rest of the attempt)", pfMs);
+               if (CompactCheckOn())
+                  CpTally(2, pfMs);
             }
+            if (CompactCheckOn() && it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->part < 0)
+               CpTally(1, pfMs);   // (a fixed surface's full read pair, below)
          }
          PhaseScope ps(Clock().cur == phEvalRest ? phProbeEval : phProbeOther);
          const Shape *const sh = it.b < 0 ? (const Shape *)shape[it.s] : nullptr;
@@ -8592,18 +9082,6 @@ namespace GroupStep
          return e;
       }
 
-      // the turning term's friction half left out of a slope for several friction groups (Eval: the first such shape since the last Accept; TurnMultiTell at Accept): a WARN and
-      // a notice once per table start per shape (ContactSystem::NoticeRetired; rule 8). The step itself is unchanged: only Newton's slope misses those terms
-      mutable int turnMultiS = -1;
-      void TurnMultiTell()
-      {
-         if (turnMultiS < 0)
-            return;
-         const Shape *const sh = shape[turnMultiS];
-         ContactSystem::NoticeRetired("turning term: " + (sh != nullptr ? sh->Name() : std::string("?"))
-                                      + ": a contact with several friction groups; its friction half is not derived for them and is left out of the solve's slope (paper 30b item 9)");
-         turnMultiS = -1;
-      }
       // start: the step-start probe (ChooseStep): a shape's ProbeStart, which may write entries; every other probe writes none
       void Probe(const Item &it, const Ball *bs, Hit &hp, const bool start = false) const
       {
@@ -9209,6 +9687,101 @@ namespace GroupStep
                                       + ": a step's friction groups taken with the union of its links (rule T's order still differed after 4 cuts, or had no cut point; the link windows)");
          return false;
       }
+      // the turning term (to-do 69-71): a piece's own normal slope over the ball's centre, 3 x 3, n = (c - its nearest point) / r: a line piece of unit axis t
+      // (I - n n^T - t t^T) / r, a point (t 0) (I - n n^T) / r, a plane (r 0) 0
+      static void PieceDn(const V3 &n, const V3 &t, const double r, double D[3][3])
+      {
+         const double nv[3] = { n.x, n.y, n.z }, tv[3] = { t.x, t.y, t.z };
+         for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+               D[i][j] = r > 0.0 ? ((i == j ? 1.0 : 0.0) - nv[i] * nv[j] - tv[i] * tv[j]) / r : 0.0;
+      }
+      // a patch's normal slope at centre c from its deepest piece's geometry (HitPatch gk: 0 a plane, 1 a segment ga-gb, its ends points, 2 a point ga); false: no slope formed
+      static bool PatchDn(const HitPatch &P, const V3 &c, double D[3][3])
+      {
+         if (P.gk == 0)
+         {
+            PieceDn(P.n, V3(), 0.0, D);
+            return true;
+         }
+         if (P.gk != 1 && P.gk != 2)
+            return false;
+         V3 q = P.ga, t;
+         if (P.gk == 1)
+         {
+            const V3 ab = P.gb - P.ga;
+            const double L2 = ab.Dot(ab), s = L2 > 0.0 ? (c - P.ga).Dot(ab) / L2 : 0.0;
+            if (s >= 1.0)
+               q = P.gb;
+            else if (s > 0.0)
+            {
+               q = P.ga + ab * s;
+               t = ab * (1.0 / std::sqrt(L2));
+            }
+         }
+         const V3 v = c - q;
+         const double r = v.Length();
+         if (!(r > 0.0))
+            return false;
+         PieceDn(v * (1.0 / r), t, r, D);
+         return true;
+      }
+      // the turning term: the slope of a d^1.5 merged normal n = g / |g|, g = sum_k s_k d_k^1.5 n_k (FrictionGroups' rule over a group's middle patches; MergeBars' level form
+      // over a probe's peaks and passes, FoldSum::Finish): (I - n n^T) / |g| sum_k s_k (d_k^1.5 dn_k + 1.5 d_k^0.5 n_k dd_k^T), dd_k = -grad_k n_k (the piece's depth slope)
+      static void MergeDnAdd(const double s, const double d, const V3 &ddk, const V3 &nk, const double Dk[3][3], double S[3][3])
+      {
+         const double dd = std::max(d, 0.0), d15 = dd * std::sqrt(dd), w = 1.5 * std::sqrt(dd), nv[3] = { nk.x, nk.y, nk.z }, gv[3] = { ddk.x, ddk.y, ddk.z };
+         for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+               S[i][j] += s * (d15 * Dk[i][j] + w * nv[i] * gv[j]);
+      }
+      static void MergeDnAdd(const double s, const double d, const double grad, const V3 &nk, const double Dk[3][3], double S[3][3]) { MergeDnAdd(s, d, nk * -grad, nk, Dk, S); }
+      // brief_turnfix 2: a patch of hit h: a ring node's (ktG >= 0) normal slope is its own, dn_k/dc = (I - n_k n_k^T) / f_k + nTh_k dTh_k^T (FeatureRead's ring branch, the node
+      // moving through its span's ends; the hit's own store at ktG + 1) and its depth slope own[ktG][6 .. 8]; every other patch PatchDn and -n grad. False: no slope formed
+      static bool PatchDnH(const Hit &h, const HitPatch &P, const V3 &c, double D[3][3], V3 &dd)
+      {
+         if (P.ktG >= 0)
+         {
+            if (P.ktG + 1 >= h.pk.nOwn)
+               return false;
+            const std::array<double, 9> &a = h.pk.own[(size_t)P.ktG + 1], &g = h.pk.own[(size_t)P.ktG];
+            for (int i = 0; i < 3; i++)
+               for (int j = 0; j < 3; j++)
+                  D[i][j] = a[3 * i + j];
+            dd = V3(g[6], g[7], g[8]);
+            return true;
+         }
+         dd = P.n * -P.grad;
+         return PatchDn(P, c, D);
+      }
+      static void MergeDnEnd(const V3 &n, const double gl, const double S[3][3], double D[3][3])
+      {
+         const double nv[3] = { n.x, n.y, n.z };
+         for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+            {
+               double a = 0.0;
+               for (int k = 0; k < 3; k++)
+                  a += ((i == k ? 1.0 : 0.0) - nv[i] * nv[k]) * S[k][j];
+               D[i][j] = gl > 0.0 ? a / gl : 0.0;
+            }
+      }
+      // a group's slope into FG::tn: the centre's 3 x 3, then a carried column j's -D V_j (the probe at c - q V: a translating part); scale 0.5 the middle probe, 1 the end's
+      static void SetTurn(FG &G, const double D[3][3], const Hit &h, const double scale)
+      {
+         for (int i = 0; i < 3; i++)
+         {
+            for (int j = 0; j < 3; j++)
+               G.tn[i][j] = D[i][j];
+            for (int j = 0; j < h.nc && j < 7; j++)
+            {
+               const V3 v = h.c[j].V();
+               G.tn[i][3 + j] = -(D[i][0] * v.x + D[i][1] * v.y + D[i][2] * v.z);
+            }
+         }
+         G.tS = scale;
+         G.tOn = true;
+      }
       int FrictionGroups(const Hit &h0, const Hit &h1, const Hit &hm, const V3 &c0, const V3 &c1, const V3 &cm, const int k)
       {
          const int n0 = h0.npat, n1 = h1.npat, nn = n0 + n1;
@@ -9279,18 +9852,29 @@ namespace GroupStep
             const HitPatch &R = pat(ref);
             const V3 cR = ref >= n0 ? c1 : c0;
             const auto dist = [&R](const V3 &c) {
-               return R.gk == 1 ? (c - RubberContact::SegNearest(R.ga, R.gb, c)).Length() : R.gk == 5 ? (c - RubberContact::GrooveNearest(R.ga, R.gb, c)).Length() : (c - R.ga).Length();
+               return R.gk == 1 ? (c - RubberContact::SegNearest(R.ga, R.gb, c)).Length() : R.gk == 5 ? (c - RubberContact::GrooveNearest(R.ga, R.gb, c)).Length() : R.gk == 6 && R.gc != nullptr ? (c - RubberContact::CurveNearest(*R.gc, c)).Length() : R.gk == 7 && R.gs != nullptr ? (c - RubberContact::SmoothNearest(*R.gs, c)).Length() : (c - R.ga).Length();
             };   // (piece 5a: kind 5 a groove's cylinder)
             const auto plane = [&](const V3 &c) {   // plan 2.5 C1: the reference's deepest piece's signed depth at c (its depth falls as c moves along n)
                return R.gk == 0 ? R.d - R.n.Dot(c - cR) : R.d + dist(cR) - dist(c);
             };
             G.d0 = c0n == 1 ? pat(last0).d : c0n > 1 ? std::pow(s0, 0.4) : plane(c0);
             G.d1 = c1n == 1 ? pat(last1).d : c1n > 1 ? std::pow(s1, 0.4) : plane(c1);
+            G.ktW0 = c0n == 1 ? pat(last0).ktW : 0.0;   // ring contact (R5): a ring node's line grip (its own piece id: one start and one end patch); the end missing: the start's
+            G.ktW1 = c1n == 1 ? pat(last1).ktW : c1n == 0 ? G.ktW0 : 0.0;
+            G.ktS1 = c1n == 1 ? pat(last1).ktS : c1n == 0 && c0n == 1 ? pat(last0).ktS : 0.0;
+            if (c1n == 1 && pat(last1).ktG >= 0 && pat(last1).ktG < h1.pk.nOwn)   // (brief_ring2 S3: the end patch's grip slopes)
+            {
+               const std::array<double, 9> &a = h1.pk.own[(size_t)pat(last1).ktG];
+               G.ktWg1 = V3(a[0], a[1], a[2]);
+               G.ktSg1 = V3(a[3], a[4], a[5]);
+            }
             if (c0n > 0 && c1n > 0 && c0n != c1n)   // (counters: more start than end patches a join, more end than start a split)
                (c0n > c1n ? fgJoins : fgSplits)++;
             double sm = 0.0;
             V3 gn;
             int cmn = 0, lastM = -1;
+            double tS[3][3] = {}, tD[3][3] = {};   // the turning term: the merged normal's sum (MergeDnAdd), the last middle patch's own slope
+            bool tOk = true;
             for (int p = 0; p < hm.npat; p++)
             {
                const HitPatch &P = hm.pat[p];
@@ -9307,25 +9891,50 @@ namespace GroupStep
                gn = gn + P.n * d15;
                cmn++;
                lastM = p;
+               V3 ddp;
+               if (PatchDnH(hm, P, cm, tD, ddp))
+                  MergeDnAdd(1.0, P.d, ddp, P.n, tD, tS);
+               else
+                  tOk = false;
             }
             G.trCmn = cmn;
             if (cmn == 1)
             {
                G.dm = hm.pat[lastM].d;
                G.n = hm.pat[lastM].n;
+               if (tOk)
+                  SetTurn(G, tD, hm, 0.5);
             }
             else if (cmn > 1)
             {
                G.dm = std::pow(sm, 0.4);
                const double l = gn.Length();
                G.n = l > 0.0 ? gn * (1.0 / l) : R.n;
+               if (tOk && l > 0.0)
+               {
+                  MergeDnEnd(G.n, l, tS, tD);
+                  SetTurn(G, tD, hm, 0.5);
+               }
             }
             else
             {
                G.dm = plane(cm);
                G.n = R.n;
+               V3 ddR;
+               if (ref >= n0)   // (the end patch's normal: it moves with the end centre, factor 1)
+               {
+                  if (PatchDnH(h1, R, c1, tD, ddR))
+                     SetTurn(G, tD, h1, 1.0);
+               }
+               else   // (a start patch's: fixed)
+                  SetTurn(G, tD, hm, 0.5);
             }
             G.nD = R.n * R.grad;
+            if (ref == last1 && c1n == 1 && R.ktG >= 0 && R.ktG < h1.pk.nOwn)   // brief_ringpatch: a ring node's end patch: its depth dk = F_k^(2/3)'s exact slope (own[6 .. 8], -d d1/dc)
+            {
+               const std::array<double, 9> &a = h1.pk.own[(size_t)R.ktG];
+               G.nD = V3(-a[6], -a[7], -a[8]);
+            }
             G.gm[0] = -G.nD.x;
             G.gm[1] = -G.nD.y;
             G.gm[2] = -G.nD.z;
@@ -9500,6 +10109,10 @@ namespace GroupStep
                return RubberContact::RegionNearest(*g.reg, c);
             if (g.kind == 5)   // piece 5a: a groove's cylinder, its surface point toward c (closed form)
                return RubberContact::GrooveNearest(g.a, g.b, c);
+            if (g.kind == 6 && g.cur != nullptr)   // surface bundle B: a curved feature, its nearest point (closed form)
+               return RubberContact::CurveNearest(*g.cur, c);
+            if (g.kind == 7 && g.smooth != nullptr)   // surface bundle C: an author curve's smooth surface, its nearest point (Newton)
+               return RubberContact::SmoothNearest(*g.smooth, c);
             return g.a;
          };
          const auto geoDepth = [&nearOf](const RubberContact::PieceData &p, const V3 &cR, const V3 &c, V3 &grad) {
@@ -10208,6 +10821,86 @@ namespace GroupStep
                G.ra = it.ra;
                if (ngF == 1 && it.pmMulti)   // the last step had 2 or more groups: the memory from the pieces (a join: the parallel rule)
                   GroupMemory(it, L, h0, 0, G, k);
+               // the turning term: the one group's normal is the middle probe's nm; its slope over the unknowns (a ball pair: n = (cA - cB) / L, (I - n n^T) / L on A's centre,
+               // its negative on B's; Hit::nh: the probe's own; a static surface or a translating part's (nq 0, or SlideMesh on the per-patch path): the probe's merge rule, the
+               // level form's peaks and passes (2 or more peaks), its one peak (r, t), else its one pressed patch's geometry). Not formed (turnOn off): any other part (to-do 62)
+               double tD[3][3] = {};
+               if (terms)
+               {
+               }
+               else if (pr)
+               {
+                  PieceDn(nm, V3(), hm.curvDist, tD);
+                  for (int i = 0; i < 3; i++)
+                     for (int j = 0; j < 3; j++)
+                     {
+                        G.tn[i][j] = tD[i][j];
+                        G.tn[i][3 + j] = -tD[i][j];
+                     }
+                  G.tOn = hm.curvDist > 0.0;
+               }
+               else if (hm.nh == na + nq)
+               {
+                  for (int i = 0; i < 3; i++)
+                     for (int j = 0; j < na + nq; j++)
+                        G.tn[i][j] = hm.tn[i][j];
+                  G.tOn = true;
+               }
+               else if (nq == 0 || (pfPath && slideCol && hm.npat > 0))
+               {
+                  bool ownPk = false;
+                  for (int t = 0; t < hm.np; t++)
+                     ownPk = ownPk || hm.pk[t].own >= 0;
+                  if (hm.np >= 2 && ownPk)   // brief_turnfix 3: a ring peak's normal from its own Hessian: the merged depth's H = (M - 1.5 D^0.5 g g^T) / D^1.5 (PeakHessian, its
+                  {                          // own M for a ring peak), then as NormalSlope: dn = -(I - n n^T) H / |g|; never PieceDn's plane reading
+                     const double gmv[3] = { -nm.x * hm.grad, -nm.y * hm.grad, -nm.z * hm.grad }, nv[3] = { nm.x, nm.y, nm.z };
+                     double H[3][3];
+                     if (hm.grad > 0.0 && PeakHessian(hm.pk, hm.np, gmv, H))
+                     {
+                        for (int i = 0; i < 3; i++)
+                           for (int j = 0; j < 3; j++)
+                           {
+                              const double nd = nv[0] * H[0][j] + nv[1] * H[1][j] + nv[2] * H[2][j];
+                              tD[i][j] = -(H[i][j] - nv[i] * nd) / hm.grad;
+                           }
+                        SetTurn(G, tD, hm, 0.5);
+                     }
+                  }
+                  else if (hm.np >= 2)
+                  {
+                     double S[3][3] = {}, Dk[3][3];
+                     V3 g;
+                     for (int t = 0; t < hm.np; t++)
+                     {
+                        const RubberContact::PeakTerm &T = hm.pk[t];
+                        PieceDn(T.n, T.t, T.r, Dk);
+                        MergeDnAdd(T.s, T.d, 1.0, T.n, Dk, S);
+                        const double dd = std::max(T.d, 0.0);
+                        g = g + T.n * (T.s * dd * std::sqrt(dd));
+                     }
+                     const double gl = g.Length();
+                     if (gl > 0.0)
+                     {
+                        MergeDnEnd(nm, gl, S, tD);
+                        SetTurn(G, tD, hm, 0.5);
+                     }
+                  }
+                  else if (hm.one.s > 0.0 && hm.one.own < 0)   // (a ring one peak: the nh 3 path above, OwnHessHit)
+                  {
+                     PieceDn(hm.one.n, hm.one.t, hm.one.r, tD);
+                     SetTurn(G, tD, hm, 0.5);
+                  }
+                  else if (hm.npat > 0)
+                  {
+                     int top = -1;
+                     for (int p = 0; p < hm.npat; p++)
+                        if (hm.pat[p].d > 0.0 && (top < 0 || hm.pat[p].d > hm.pat[top].d))
+                           top = p;
+                     V3 ddT;
+                     if (top >= 0 && PatchDnH(hm, hm.pat[top], fcm, tD, ddT))
+                        SetTurn(G, tD, hm, 0.5);
+                  }
+               }
             }
             else
                for (int g = 0; g < ngF; g++)
@@ -10258,6 +10951,8 @@ namespace GroupStep
                      Gg.kr0p = L.KrP(Gg.P.p0);
                      Gg.kw0p = L.KtwP(Gg.P.p0);
                   }
+                  if (Gg.ktW0 > 0.0 || Gg.ktW1 > 0.0)   // ring contact (R5): a ring node's start stiffness, the line grip (as the shear block's k0)
+                     Gg.k0p = L.ktPerA / 8.0 * (Gg.ktW0 > 0.0 ? Gg.ktW0 : Gg.ktW1);
                }
                if (!multiF && !(ngF == 1 && it.pmMulti))   // the item's one stretch: stored at kt1, kr1, kw1
                {
@@ -10357,7 +11052,16 @@ namespace GroupStep
                k0 = L.KtP(GF.P.p0);
                k1 = L.KtP(GF.P.p1);
             }
-            double kS = pp ? ktU * pM.p05 : k1, kSp = pp ? ktU * pS.p05 : 0.0, ctSp = pp ? ctU * pS.p025 : 0.0;
+            // ring contact (StaticSurfaceDesign 8 R5, option B): a ring node's patch (HitPatch::ktW, unset for every other patch) has the line law's grip Gs kt W in place of
+            // the law's Kt(d) (Gs = ktPerA / 8, the law's own shear modulus): its start and end stiffness, the step's spring kS = k1 and its damper the span's shared by stiffness (lead F-a;
+            // their slopes in the end depth kSp, ctSp 0: kt W moves with the span, not with the node's depth). The shared lines that read it: here, ct below, k0p (memory)
+            const bool ringKt = GF.ktW0 > 0.0 || GF.ktW1 > 0.0;
+            if (ringKt)
+            {
+               k0 = L.ktPerA / 8.0 * (GF.ktW0 > 0.0 ? GF.ktW0 : GF.ktW1);
+               k1 = L.ktPerA / 8.0 * (GF.ktW1 > 0.0 ? GF.ktW1 : GF.ktW0);
+            }
+            double kS = ringKt ? k1 : pp ? ktU * pM.p05 : k1, kSp = !ringKt && pp ? ktU * pS.p05 : 0.0, ctSp = !ringKt && pp ? ctU * pS.p025 : 0.0;
             // a bend across in series (Item::ktb, a wire switch's bent wire): Kt is no power of u, so its mean over the path is by the quadrature or its integral (Item::MeanOver,
             // KtIntegral) and its slope by MeanSlope; the damper shearTan sqrt(kS mt) on that mean
             const bool bendT = pp && L.ktb > 0.0;
@@ -10387,10 +11091,31 @@ namespace GroupStep
             V3 Ft, xi1, FsTr;
             double ct = 0.0, limS = 0.0, flTr = 0.0;
             bool slipping = false;
+            struct
+            {
+               bool ringG = false;
+               V3 kSpV, ctSpV;
+            } ringSp;   // brief_ring2 S3: a ring node's kS = k1 = Gs ktW1 and ct = ShearC(K) k1 / K (K = Gs ktS1) moving with the end centre (their exact slopes; B-lin's form below)
             if (kS > 0.0)
             {
                const V3 xtr = xi0 + ut * h;
-               ct = bendT ? L.ShearC(kS) : pp ? ctU * pM.p025 : L.ShearC(k1);
+               // (ring contact, lead F-a: the span's damper ShearC(K), K = Gs ktS the span's total grip, shared by stiffness k1 / K, as the paper (E_ring_fric.py))
+               ct = bendT ? L.ShearC(kS) : ringKt ? (GF.ktS1 > 0.0 ? L.ShearC(L.ktPerA / 8.0 * GF.ktS1) * k1 / (L.ktPerA / 8.0 * GF.ktS1) : L.ShearC(k1)) : pp ? ctU * pM.p025 : L.ShearC(k1);
+               if (ringKt && !bendT && GF.ktW1 > 0.0 && (GF.ktWg1.Dot(GF.ktWg1) > 0.0 || GF.ktSg1.Dot(GF.ktSg1) > 0.0))
+               {
+                  const double Gs = L.ktPerA / 8.0;
+                  const V3 dk1 = GF.ktWg1 * Gs;
+                  ringSp.ringG = true;
+                  ringSp.kSpV = dk1;
+                  if (GF.ktS1 > 0.0)
+                  {
+                     const double K = Gs * GF.ktS1, sc = L.ShearC(K);
+                     const V3 dK = GF.ktSg1 * Gs;
+                     ringSp.ctSpV = dK * (L.ShearCSlope(K) * k1 / K - sc * k1 / (K * K)) + dk1 * (sc / K);
+                  }
+                  else
+                     ringSp.ctSpV = dk1 * L.ShearCSlope(k1);
+               }
                Ft = (xi0 + xtr) * (0.5 * kS) + ut * ct;
                FsTr = Ft;
                const double lim = L.ShearLimC() * N, fl = Ft.Length();
@@ -10735,8 +11460,9 @@ namespace GroupStep
             GF.wlR = wlR;
             GF.twD1 = twD1;
             GF.blin = BL != nullptr;
-            GF.kSpV = BL != nullptr ? BL->s05 * ktU : V3();
-            GF.ctSpV = BL != nullptr ? BL->s025 * ctU : V3();
+            GF.kSpV = BL != nullptr ? BL->s05 * ktU : ringSp.ringG ? ringSp.kSpV : V3();
+            GF.ctSpV = BL != nullptr ? BL->s025 * ctU : ringSp.ringG ? ringSp.ctSpV : V3();
+            GF.ringG = BL == nullptr && ringSp.ringG;
             GF.twD1V = twD1V;
             GF.kr1L = kr1L;
             GF.kw1L = kw1L;
@@ -10937,7 +11663,8 @@ namespace GroupStep
                      const FG &Gg = fgS[g];
                      if (Gg.d1 <= 0.0)
                         continue;
-                     const double kt = Gg.blin ? Gg.k1 : L.KtP(Gg.P.p1), kr = Gg.blin ? Gg.kr1L : L.KrP(Gg.P.p1), kw = Gg.blin ? Gg.kw1L : L.KtwP(Gg.P.p1);   // (B-lin: the level form's end stiffness, the next step's start)
+                     // (ring contact, brief_f12 F1: a ring node's shear spring the force's own, Gs ktW (FG::k1), not the point law)
+                     const double kt = Gg.blin || Gg.ktW0 > 0.0 || Gg.ktW1 > 0.0 ? Gg.k1 : L.KtP(Gg.P.p1), kr =Gg.blin ? Gg.kr1L : L.KrP(Gg.P.p1), kw = Gg.blin ? Gg.kw1L : L.KtwP(Gg.P.p1);   // (B-lin: the level form's end stiffness, the next step's start)
                      e.pmEs += 0.5 * kt * Gg.xi1.Dot(Gg.xi1);   // (plan_p2b1 A4: the book's springs, one per group)
                      e.pmEr += 0.5 * kr * Gg.ra1.th.Dot(Gg.ra1.th) + 0.5 * kw * Gg.ra1.tw * Gg.ra1.tw;
                      sx = sx + Gg.xi1 * kt;
@@ -11148,6 +11875,17 @@ namespace GroupStep
                            for (int p = 0; p < 3; p++)
                               for (int q = 0; q < 3; q++)
                                  H[p][q] = -((p == q ? 1.0 : 0.0) - n[p] * n[q] - t[p] * t[q]) / hk.one.r;
+                           if (hk.one.k2 != 0.0)   // static_curves (surface bundle A): - k2' t t^T
+                              for (int p = 0; p < 3; p++)
+                                 for (int q = 0; q < 3; q++)
+                                    H[p][q] -= hk.one.k2 * t[p] * t[q];
+                        }
+                        else if (hk.one.s != 0.0 && hk.one.k2 != 0.0)   // static_curves: a straight generator (r = 0, a cone) curving along t only: - k2' t t^T
+                        {
+                           const double t[3] = { hk.one.t.x, hk.one.t.y, hk.one.t.z };
+                           for (int p = 0; p < 3; p++)
+                              for (int q = 0; q < 3; q++)
+                                 H[p][q] = -hk.one.k2 * t[p] * t[q];
                         }
                      };
                      const double N = fe + fd;   // (g1: the contact's end gradient, above)
@@ -11269,6 +12007,8 @@ namespace GroupStep
                      one[0] = hm.pk[0];
                      one[0].s = 1.0;
                      one[0].r = 0.0;
+                     one[0].k2 = 0.0;
+                     one[0].own = -1;   // (ring contact: the unturned point form, as every other peak)
                      const double g1[3] = { -one[0].n.x, -one[0].n.y, -one[0].n.z };
                      double H1[3][3], w = 0.0;
                      if (PeakHessian(one, 1, g1, H1))
@@ -11308,7 +12048,7 @@ namespace GroupStep
                   for (int q = 0; q < h1.npc && nk < 16; q++)
                   {
                      const int gk = h1.pd[q].g.kind;
-                     kinds[nk++] = gk >= 0 && gk <= 5 ? "PECFRG"[gk] : '?';
+                     kinds[nk++] = gk == 6 && h1.pd[q].g.cur != nullptr ? "ow"[h1.pd[q].g.cur->kind] : gk == 7 ? 'm' : gk >= 0 && gk <= 5 ? "PECFRG"[gk] : '?';   // (surface bundle B: o circle edge, w hole wall; C: m a smooth surface)
                   }
                   std::sort(kinds, kinds + nk);
                   if (nk == 0)
@@ -11385,16 +12125,12 @@ namespace GroupStep
                      }
                const double knO = kn, kcO = kc;
                const double *const gmO = gm, *const kvO = kv, *const kvEO = kvE;
-               // the turning term's friction half (per group, below): a surface whose probe gives the slopes of n, V and W (Hit::nh: the jet bumper's skirt and ring, carried; nq 0
-               // with nh 3: a static surface that gives its own Hessian, the centre body: dn only, no columns; paper 33). Several friction groups on such a hit are not derived
-               // (paper 30b item 9): its terms are left out, told at Accept (TurnMultiTell: WARN and on screen, once per table start; rule 8)
-               const bool turnF = hm.nh == na + nq && !pr && !terms;
-               if (turnF && multiF && turnMultiS < 0)
-                  turnMultiS = it.s;
-               const bool turnOn = turnF && !multiF;
+               // the turning term's friction half (per group, below): each friction group's own normal slope GF.tn (FrictionGroups; one group: the fill), formed for a static surface,
+               // a ball pair, a surface its part translates along one column (SlideMesh: V constant, W 0) and a probe that gives the slopes of n, V and W (Hit::nh: the jet bumper)
                for (int gF = 0; gF < ngLoop; gF++)   // patch_friction: the friction's slope per group (one: today's inputs)
                {
                const FG &GF = fgS[gF];
+               const bool turnOn = GF.tOn && !terms;
                const double *const kv = multiF && terms ? GF.kv : kvO, *const kvE = multiF && terms ? GF.kvE : kvEO;   // (P3: a terms contact's group, its own load slopes)
                const bool ownV = multiF && nq == 1;   // (P3: each group's own point speed V_g; no spin: V_m)
                const V3 &nm = GF.n, &nD = GF.nD, &Ft = GF.Ft, &xi0 = GF.xi0, &ut = GF.ut, &FsTr = GF.FsTr, &rA = GF.rA, &rB = GF.rB, &wr = GF.wr, &wtR = GF.wtR, &mhR = GF.mhR;
@@ -11449,7 +12185,7 @@ namespace GroupStep
                         fd1 = fh * (L.ShearLimC() * dN) + Pg * r;
                   }
                   M3 Dn = M3::Outer(fd1, nD);   // (nD: the end depth's gradient direction, n1 grad1; several groups: the group's own)
-                  if (GF.blin)   // level_stiffness (B-lin): kS and ct change with the end position through each piece (kSpV, ctSpV), h dF/dc1 = a1 kSpV^T + a2 ctSpV^T, on Dn's -h
+                  if (GF.blin || GF.ringG)   // level_stiffness (B-lin): kS and ct change with the end position through each piece (kSpV, ctSpV), h dF/dc1 = a1 kSpV^T + a2 ctSpV^T, on Dn's -h (brief_ring2 S3: a ring node's, the same form)
                   {
                      const V3 base = (kS > k0 ? V3() : xi0) + ut * (0.5 * h);
                      V3 a1, a2;
@@ -11767,10 +12503,14 @@ namespace GroupStep
                //    dwr = -sum_j dW_j dq_j / h;  twist: dMw = kkTw (n . dwr + wr . dn) (0 at its limit);  rolling: dwt = Pt dwr - n (wr . dn) - (wr . n) dn, the turned angle's slope
                //    (thF), dMr = krS dth0 + sl dwt, at its limit (lim / |trial|) (I - m m^T) of it.
                // Rows (the ball's -h F, -h M; the column's -h qf): force h dFt; spin h (rA x dFt + drA x Ft + dn Mw + n dMw + dMr); column i -h (V_i . dFt + Ft . dV_i + dMw (n . W_i)
-               //    + Mw (W_i . dn + n . dW_i) + W_i . dMr + Mr . dW_i). A static surface (nq 0, nh 3): dn alone, no column rows. The terms a ball pair would need are not here
+               //    + Mw (W_i . dn + n . dW_i) + W_i . dMr + Mr . dW_i). A static surface (nq 0): dn alone, no column rows. dn: the group's own (GF.tn, times GF.tS: 0.5 from the
+               //    middle probe, 1 from the end's); dV, dW only where the probe gives them (Hit::nh), else 0 (a translating part: V constant, W 0).
+               // A ball pair (brief_turn rule 2): dn over both balls' centres, drB = +(RB - dm+ / 2) dn, du takes - wB x drB; ball b's rows: force -h dFt, spin -h (rB x dFt + drB x Ft
+               //    + dn Mw + n dMw + dMr) (wr = wA - wB: no change with the positions)
                if (turnOn)
                {
-                  const double lev = A.R - 0.5 * std::max(dm, 0.0);
+                  const double lev = A.R - 0.5 * std::max(dm, 0.0), levB = pr ? ball[it.b].R - 0.5 * std::max(dm, 0.0) : 0.0;
+                  const bool nhOn = hm.nh == na + nq;
                   const V3 &Wm = wm[it.a];
                   const bool twOn = set.rollModel == 1 && GF.twSt > 0, roOn = set.rollModel == 1 && rollS;
                   const V3 x0 = GF.touching ? GF.xi : V3(), th0 = GF.touching ? GF.ra.th : V3();   // (the stored stretch and angle before their turn, as the Eval takes them)
@@ -11791,9 +12531,11 @@ namespace GroupStep
                      const int q = ix[p];
                      if (q < 0)
                         continue;
-                     const V3 dn = V3(hm.tn[0][p], hm.tn[1][p], hm.tn[2][p]) * 0.5, drA = dn * -lev;
+                     const V3 dn = V3(GF.tn[0][p], GF.tn[1][p], GF.tn[2][p]) * GF.tS, drA = dn * -lev, drB = dn * levB;
                      V3 dV[7], dW[7], du = Wm.Cross(drA), dwr;
-                     for (int j = 0; j < nq; j++)
+                     if (pr)
+                        du = du - wm[it.b].Cross(drB);
+                     for (int j = 0; j < nq && nhOn; j++)
                      {
                         dV[j] = V3(hm.tv[j][0][p], hm.tv[j][1][p], hm.tv[j][2][p]) * 0.5;
                         dW[j] = V3(hm.tw[j][0][p], hm.tw[j][1][p], hm.tw[j][2][p]) * 0.5;
@@ -11824,6 +12566,13 @@ namespace GroupStep
                      const V3 dMs = rA.Cross(dFt) + drA.Cross(Ft) + (twOn ? dn * Mw + nm * dMw : V3()) + dMr;
                      J[ia][q] += h * dFt.x; J[ia + 1][q] += h * dFt.y; J[ia + 2][q] += h * dFt.z;
                      J[ia + 3][q] += h * dMs.x; J[ia + 4][q] += h * dMs.y; J[ia + 5][q] += h * dMs.z;
+                     if (pr)
+                     {
+                        const int ib = 6 * it.b;
+                        const V3 dMb = rB.Cross(dFt) + drB.Cross(Ft) + (twOn ? dn * Mw + nm * dMw : V3()) + dMr;
+                        J[ib][q] -= h * dFt.x; J[ib + 1][q] -= h * dFt.y; J[ib + 2][q] -= h * dFt.z;
+                        J[ib + 3][q] -= h * dMb.x; J[ib + 4][q] -= h * dMb.y; J[ib + 5][q] -= h * dMb.z;
+                     }
                      for (int i = 0; i < nq; i++)
                      {
                         const int qi = cUnk[qc0 + hm.c[i].coord];
@@ -13439,7 +14188,6 @@ namespace GroupStep
       void Accept(double h, bool onStop)
       {
          EpScope eps(epAccept);   // (VPX_EVAL_PROF)
-         TurnMultiTell();   // the turning term's several-groups case seen since the last Accept
          nearOn = false;   // (from here the balls are at the step's end: the probes take every piece)
          const bool hist = np > 0 && HistoryTraceOn();   // (diagnostics, read only)
          const HistE histS0 = hist ? HistEnergy() : HistE();

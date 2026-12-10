@@ -16,7 +16,7 @@ class ContactSurface;
 class HitObject;
 class ContactMovingPart;
 struct RubberObjectSettings;
-namespace GroupStep { struct Hit; }
+namespace GroupStep { struct Hit; struct CompactRec; }
 
 // reads piece 4 (ReadsDesign 2): the written result of a contact's last Accept in a cycle (GroupStep::Group::Written), kept for the next cycle's start with what it was read at. The
 // next cycle takes it instead of reading again only while every input of the read is unchanged (contactsystem.cpp KeptCheck). Owned and deep-copied (its members are defined in
@@ -36,6 +36,21 @@ struct KeptRead
    KeptRead &operator=(KeptRead &&o) noexcept;
    ~KeptRead();
    void Clear();
+};
+
+// step 3a piece 3 (brief_held4.md, StaticSurfaceDesign 11.5): a fixed surface contact's held record (GroupStep::CompactRec), kept between steps and cycles and bound to the group's item
+// each cycle (SetShapeItem); built again only after an event. Owned; deep-copied only by a copy (the snapshot self-test's save and restore: no per-cycle copy); a move keeps the record's
+// address (the group holds it through the cycle). epoch: the settings' reload count it stands for (ReloadChangedIni ends it); members in contactsystem.cpp
+struct KeptHeld
+{
+   GroupStep::CompactRec *r = nullptr;
+   uint64_t epoch = 0;
+   KeptHeld() = default;
+   KeptHeld(const KeptHeld &o);
+   KeptHeld(KeptHeld &&o) noexcept;
+   KeptHeld &operator=(const KeptHeld &o);
+   KeptHeld &operator=(KeptHeld &&o) noexcept;
+   ~KeptHeld();
 };
 
 // What the group step keeps of a touch between cycles, per surface: touching at the cycle's end, the shear spring's stretch then, and the effective radius it
@@ -59,6 +74,7 @@ struct SurfaceState
    bool pmLev = false;              // level_stiffness: pmEs, pmEr hold one group's springs at its level-form end stiffness (GroupStep::Item::pmLev)
    RubberContact::V3 pmC;
    KeptRead kr;                     // reads piece 4: this surface's last written read of the cycle, for the next cycle's start
+   KeptHeld held;                   // step 3a piece 3: a fixed surface's held record (compact_contact), kept until an event
 };
 
 // What one ball has with ONE surface: the material parameters, the shear state kept between cycles, and the faces near the ball this cycle.
@@ -151,6 +167,10 @@ public:
    // compact_contact: how far the ball's centre may move from c and still have every face within its radius in the ball's face query (its extent less c's distance from its
    // centre and the rounding room); < 0 = unknown (no query, not a static mesh)
    virtual double QueryRoom(const SurfaceContact & /*it*/, const RubberContact::V3 & /*c*/) const { return -1.0; }
+   // compact_contact, step 3a piece 1 (runs/2026-12-08-surface-split/brief_held1.md): a static mesh read by its features whose read at c presses the region of piece id piece
+   // alone: how far the ball's centre may move from c with that region still pressed alone, its foot inside it (CoreSurf::HeldRegionRoom); piece 2b: an edge or a corner alone, its
+   // branch decisions unchanged (CoreSurf::HeldFeatRoom); <= 0 none (no list, not held)
+   virtual double HeldRoom(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, const RubberContact::V3 & /*c*/, int /*piece*/) const { return -1.0; }
    // local_hit (runs/2026-12-04-localhit build 2): every face the ball can press while its centre moves up to reach from c lies in ONE plane, whose normal is n (the held
    // plane of a local hit). False: not one plane, or unknown (not a static mesh, no query, the query's room short of reach)
    virtual bool OnePlane(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, const RubberContact::V3 & /*c*/, double /*reach*/, const RubberContact::V3 & /*n*/) const { return false; }

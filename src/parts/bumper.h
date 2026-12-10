@@ -163,6 +163,9 @@ private:
    void GenerateSocketMesh(Vertex3D_NoTex2 *buf) const;
    void GenerateRingMesh(Vertex3D_NoTex2 *buf) const;
    void GenerateCapMesh(Vertex3D_NoTex2 *buf) const;
+   // the drawing's frame, the one copy (RenderSetup and the static hosts of the base and cap, surface bundle D): the orientation's turn, the base height (the surface's height at the
+   // centre) and, for skirtOdMm > 0 (the physical bumper), the physical render radius 0.5 skirt_od / 1.2445 and height twice it
+   void SetDrawFrame(double skirtOdMm);
 
    Renderer *m_renderer = nullptr;
    std::shared_ptr<MeshBuffer> m_baseMeshBuffer;

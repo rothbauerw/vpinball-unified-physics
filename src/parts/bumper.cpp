@@ -15,6 +15,8 @@
 #include "physics/contactbumperpart.h"
 #include "physics/contactpartsini.h"
 #include "physics/contactsystem.h"
+#include "physics/contactsettings.h"
+#include "physics/contactsurfacehost.h"
 #include "ui/live/LiveUI.h"
 #include "renderer/IndexBuffer.h"
 #include "renderer/RenderDevice.h"
@@ -246,10 +248,60 @@ void Bumper::PhysicSetup(PhysicsEngine* physics, const bool isUI)
          const JetBumper::Bumper &b = m_bumperModel->gp.cfg;
          PLOGI << "Bumper " << GetName() << ": unified part on the group step (skirt " << b.p.skirtMass * 1e3 << " g, ring assembly " << b.p.ringMass * 1e3 << " g, switch closes at "
                << b.p.switchCloseMm << " mm, drive " << (b.p.mode == JetBumper::DriveMode::Held ? "held" : b.p.mode == JetBumper::DriveMode::External ? "external" : "pulse") << ", pulse " << b.p.pulseMs << " ms, supply " << b.p.coil.vSupply << " V, skirt threshold " << b.p.skirtThresholdN << " N full tilt " << b.p.skirtFullTiltN << " N damping " << b.p.skirtDampingNsPerM << " N s/m"
-               << " (tilt weight " << m_bumperModel->gp.TiltInertia() << " kg m^2))";
+               << " (tilt weight " << m_bumperModel->gp.TiltInertia() << " kg m^2)), drawn_hosts " << (prm.drawnHosts ? 1 : 0);
       }
       m_partHost->m_enabled = m_d.m_collidable;
       physics->AddCollider(m_partHost, isUI);
+      if (ContactSettings::Get().staticFeatures && prm.drawnHosts)
+      {
+         // surface bundle D ([Bumpers] / [Bumper:<name>] drawn_hosts, surface split; runs/2026-12-08-surface-bundle/brief.md D, lead D7): the bumper's own drawn base and cap meshes are static surface hosts read by features like
+         // any mesh, made by the drawing's own generators (GenerateBaseMesh, GenerateCapMesh) at the drawing's frame (SetDrawFrame: the one copy of the transform, the physical render
+         // radius and the base height): the host is the drawn mesh by construction. One not drawn (its visible flag off) makes none. The model's own centre body read (surface 2) is
+         // not engaged. Material: the part's hard surface (elasticity 0.5, friction 0.3, as m_partHost; NOT measured), [Bumper:<name>] surface keys
+         m_bumperModel->bodyRead = false;
+         SetDrawFrame(prm.skirtOdMm);
+         std::vector<Vertex3D_NoTex2> buf;
+         const auto meshHost = [&](const char *what, const char *kind, const unsigned int nv, const WORD *idx, const unsigned int ni) {
+            std::vector<Vertex3Ds> v(nv);
+            float rMax = 0.0f, zLo = FLT_MAX, zHi = -FLT_MAX;
+            for (unsigned int i = 0; i < nv; i++)
+            {
+               v[i] = Vertex3Ds { buf[i].x, buf[i].y, buf[i].z };
+               rMax = std::max(rMax, std::hypot(v[i].x - m_d.m_vCenter.x, v[i].y - m_d.m_vCenter.y));
+               zLo = std::min(zLo, v[i].z - m_baseHeight);
+               zHi = std::max(zHi, v[i].z - m_baseHeight);
+            }
+            auto faces = std::make_shared<RubberSurface>();
+            for (unsigned int t = 0; t + 2 < ni; t += 3)
+               faces->Add(v[idx[t]], v[idx[t + 1]], v[idx[t + 2]]);
+            constexpr double kE = 0.5, kMu = 0.3;
+            RubberObjectSettings rs;
+            ContactHost::LoadHardSurfaceSettings(rs, ini, "bumper", GetName(), kE, kMu);
+            ContactSurfaceHost *const host = new ContactSurfaceHost(this, faces, rs, ini, GetName() + "." + what, kind);   // (kind: a literal, the host keeps the pointer)
+            host->SetHardSurface(kE, kMu);
+            host->m_elasticity = (float)kE;
+            host->SetFriction((float)kMu);
+            host->m_enabled = m_d.m_collidable;
+            physics->AddCollider(host, isUI);
+            const JetBumper::Bumper &b = m_bumperModel->gp.cfg;
+            PLOGI << "Bumper " << GetName() << ": static_curves: drawn " << what << " mesh a static host (" << faces->tris.size() << " faces): plan radius up to " << rMax * U * 1e3 << " mm, height "
+                  << zLo * U * 1e3 << " .. " << zHi * U * 1e3 << " mm above the surface; the model's centre body (not read): radius " << 0.5 * b.p.bodyDiaMm << " mm, top " << b.p.bodyTopMm << " mm";
+         };
+         if (m_d.m_baseVisible)
+         {
+            buf.resize(bumperBaseNumVertices);
+            GenerateBaseMesh(buf.data());
+            meshHost("base", "bumper base", bumperBaseNumVertices, bumperBaseIndices, bumperBaseNumIndices);
+         }
+         if (m_d.m_capVisible)
+         {
+            buf.resize(bumperCapNumVertices);
+            GenerateCapMesh(buf.data());
+            meshHost("cap", "bumper cap", bumperCapNumVertices, bumperCapIndices, bumperCapNumIndices);
+         }
+         if (!m_d.m_baseVisible && !m_d.m_capVisible)
+            PLOGI << "Bumper " << GetName() << ": static_curves: base and cap not drawn: no host; the model's centre body is not read";
+      }
       return;
    }
    if (isUI)
@@ -283,12 +335,22 @@ void Bumper::PhysicRelease(PhysicsEngine* physics, const bool isUI)
 
 #pragma region Rendering
 
+void Bumper::SetDrawFrame(const double skirtOdMm)
+{
+   m_baseHeight = m_ptable->GetSurfaceHeight(m_d.m_szSurface, m_d.m_vCenter.x, m_d.m_vCenter.y);
+   m_fullMatrix = Matrix3D::MatrixRotateZ(ANGTORAD(m_d.m_orientation));
+   if (skirtOdMm > 0.0)
+   {
+      m_physRender = true;
+      m_renderRadius = (float)(0.5 * skirtOdMm * 1e-3 / 1.2445 / ContactSystem::kMetresPerUnit);
+      m_renderHeight = 2.0f * m_renderRadius;
+   }
+}
+
 void Bumper::RenderSetup(Renderer *renderer)
 {
    assert(m_renderer == nullptr);
    m_renderer = renderer;
-
-   m_baseHeight = m_ptable->GetSurfaceHeight(m_d.m_szSurface, m_d.m_vCenter.x, m_d.m_vCenter.y);
 
    // The physical bumper draws the stock meshes at the size the model has: the skirt and ring meshes have their outer radius at 1.2445 of the unit, which is the OD of the model; the
    // skirt's height is scaled so its flat top is skirt_t_inner_mm thick (the mesh's flat top is 0.0566 high); the ring's so that its sloped face rises ring_rise_mm (the mesh's face rises
@@ -304,9 +366,7 @@ void Bumper::RenderSetup(Renderer *renderer)
          constexpr double U = ContactSystem::kMetresPerUnit;
          JetBumper::Params prm;
          PartsIni::LoadBumper(prm, ini, GetName());
-         m_physRender = true;
-         m_renderRadius = (float)(0.5 * prm.skirtOdMm * 1e-3 / 1.2445 / U);
-         m_renderHeight = 2.0f * m_renderRadius;
+         SetDrawFrame(prm.skirtOdMm);   // (the physical render radius and height, the turn and the base height: the one copy)
          m_skirtRestU = (float)(prm.skirtClearanceMm * 1e-3 / U);
          m_skirtKzU = (float)(prm.skirtTInnerMm * 1e-3 / 0.0566 / U);
          m_ringMidU = (float)(prm.ringMidRestMm * 1e-3 / U);
@@ -314,7 +374,8 @@ void Bumper::RenderSetup(Renderer *renderer)
       }
    }
 
-   m_fullMatrix = Matrix3D::MatrixRotateZ(ANGTORAD(m_d.m_orientation));
+   if (!m_physRender)
+      SetDrawFrame(-1.0);   // (the turn and the base height)
    // We always create all render data to support live editor
    //if (m_d.m_baseVisible)
    {
@@ -597,8 +658,7 @@ void Bumper::ExportMesh(ObjLoader& loader)
 {
    const string& name = m_name;
 
-   m_baseHeight = m_ptable->GetSurfaceHeight(m_d.m_szSurface, m_d.m_vCenter.x, m_d.m_vCenter.y);
-   m_fullMatrix = Matrix3D::MatrixRotateZ(ANGTORAD(m_d.m_orientation));
+   SetDrawFrame(-1.0);   // (the turn and the base height: the one copy)
 
    if (m_d.m_baseVisible)
    {

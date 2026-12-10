@@ -104,7 +104,7 @@ VPX_GROUP_CONTACT_TRACE=1  per-round depth, force, friction (first 3 energy step
 VPX_GROUP_ROUND_TRACE=1    per-round Newton trace with probe notes (group and hinge solves), printed only with an energy-step warning.
 VPX_GROUP_SEARCH_TRACE=1   the failing stop-search solve, per round, to stderr.     VPX_GROUP_STOP_TRACE=1   the first 12 stop checks of a cycle.
 VPX_GROUP_JAC_MODE=1       also a central-difference Jacobian, logged; changes last digits.  VPX_GROUP_JAC_WINDOW=t0-t1  1 or 2 only in those engine ms.
-VPX_GROUP_JAC_FILE=<file>  MODE 1 + WINDOW: each round, parts' rows/cols a/f1/f10/f100 (groupstep.h JacFile).
+VPX_GROUP_JAC_FILE=<file>  MODE 1 + WINDOW: each round, parts' rows/cols a/f1/f10/f100; <file>.ring.txt: ring span force vs differences.
 VPX_FINDER_CHECK=1         finder vs the full scan: missed pieces within reach, face-table mismatches, playfield cut lists, static tube readers (log, screen).
 VPX_RELOOK_TRACE=1         energy-reach re-look: each bound term, the move, solver trial point or accepted position; no cap.
 VPX_PATCH_CHECK=1          per-patch checks: patch lists vs merged, cut B faces vs each alone, held friction vs book (HELDCHK, KINDC), B-lin vs probe (LEV1CHK).
@@ -115,10 +115,11 @@ VPX_SNAPSHOT_TEST=1        after each contact step: restore the snapshot, step a
 VPX_EVAL_COST=<csv>        one row per accepted group step: balls, items by state, Evals, rounds, linear solves, wall time split (<csv>.ovh.txt: clock overhead).
 VPX_EVAL_PROF=<csv>        scoped timers inside Eval and the step's boxes, totals per run (the evalprof tables).
 VPX_TOUCH_LOG=<csv>        one row per accepted step per closed contact: ball, item, part, kind, depth, closing speed, touching / lasting, F(depth).
-VPX_COMPACT_CHECK=1        compact_contact: each compact read against the full read at the same place, differences logged.
-VPX_HIT_TRACE=<csv>        hit_event: one row per event.     VPX_HIT_FROZEN_CHECK=1   hit_event: frozen-frame reads against live reads, worst difference logged.
-VPX_LOCALHIT_LOG=<csv>     local_hit: one row per local hit part and contact struck: time, how it ended (1 separation, 2 hold, 3 carried or cut, 4 failed, 0 handed back), surface.
-VPX_FEATURE_COMPARE=1      static features (StaticSurfaceDesign 7.3 piece 2): each static mesh read also read by features (core_surfaces >= 1), differences by class and membership on the log at table end.
+VPX_COMPACT_CHECK=1        held reads (compact_contact: region, edge, corner, open) vs the full read, every Eval field; misses by class.
+VPX_HIT_TRACE=<csv>        hit_event: a row per event.     VPX_HIT_FROZEN_CHECK=1   hit_event: frozen vs live reads, worst difference.
+VPX_LOCALHIT_LOG=<csv>     local_hit: a row per part and contact struck: time, end (1 separation, 2 hold, 3 carried or cut, 4 failed, 0 handed back), surface.
+VPX_FEATURE_COMPARE=1      each mesh read also by features (StaticSurfaceDesign 7.3), differences at table end; =2 also by the tree, list misses.
+VPX_FEATURE_NEAREST_CHECK=1 nearest-feature reads vs brute force over every face, per object and kind (d diff, band, angle, misses); 1/s, table end.
 ```
 
 **Change the result** (test only; each is removed or made an ini key: to-do 1.32)

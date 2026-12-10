@@ -2446,10 +2446,12 @@ struct ContactSystemImpl
             r->LinkWindows(bs, *it, c0, c1, out);
       }
       bool RestCentre(const V3 &c, const double *move, V3 &out) const override { return mp != nullptr && mp->GroupRestCentre(surface, c, move, out); }
-      bool CycleNear(const V3 &c, const double R, const double reach, std::vector<int> &list, int &n) const override { return mp != nullptr && mp->GroupCycleNear(surface, c, R, reach, list, n); }
+      bool CycleNear(const V3 &c, const double R, const double reach, GroupStep::NearList &list, int &n) const override { return mp != nullptr && mp->GroupCycleNear(surface, c, R, reach, it != nullptr ? it->lbMove : 0.0, list, n); }   // (step 2b: the part's surface move bound this cycle)
       int CycleMisses(const V3 &c, const double R, const double dq, const std::vector<int> &list) const override { return mp != nullptr ? mp->GroupCycleMisses(surface, c, R, dq, list) : 0; }
       int PathReach(const V3 &s, const V3 &d, const double R) const override { return mp != nullptr ? mp->GroupPathReach(surface, s, d, R) : r->PathReach(*it, s, d, R); }
       double QueryRoom(const V3 &c) const override { return mp != nullptr ? -1.0 : r->QueryRoom(*it, c); }   // (compact_contact: a static surface's room in the ball's query)
+      double HeldRoom(const V3 &c, const int piece) const override { return mp != nullptr ? -1.0 : r->HeldRoom(bs, *it, c, piece); }   // (compact_contact step 3a pieces 1, 2b: a held region's, edge's or corner's radius)
+      double HeldReff() const override { return mp != nullptr ? 0.0 : heldReff; }   // (step 3a piece 2b: a fixed surface's held radius)
       bool OnePlane(const V3 &c, const double R, const double reach, const V3 &n) const override   // (local_hit build 2: a static surface's faces in reach one plane)
       {
          if (mp != nullptr)
@@ -2535,6 +2537,7 @@ struct ContactSystemImpl
          h.grad = pr.grad;
          h.np = 0;
          h.one.s = 0.0;
+         h.nh = 0;   // (ring contact: only OwnHessHit below writes it for a fixed surface)
          h.npat = 0;
          h.npc = 0;
          if (pr.overlap)
@@ -2548,6 +2551,8 @@ struct ContactSystemImpl
                h.pk[j] = pt[j];
             if (h.np == 0)
                h.one = RubberContact::OnePeak();
+            GroupStep::OwnTake(h);      // (ring contact R4: its terms' own Hessians into the hit's store; every other read: none)
+            GroupStep::OwnHessHit(h);   // (ring contact R4: a single summed contact's own depth Hessian, nh 3; every other read: nothing)
          }
          h.rawReff = pr.reff;
          Held(h, R);
@@ -3655,7 +3660,18 @@ struct ContactSystemImpl
             keptNow = *kept.kr.h;
             sh->Held(keptNow, g.ball[it.a].R);
          }
-         g.SetShapeItem(k, kept.xi, kept.ra, pmKeep ? &kept.pm : nullptr, kept.pmMulti, keptWhy < 0 ? &keptNow : nullptr);
+         GroupStep::CompactRec *held = nullptr;   // step 3a piece 3: the row's held record (compact_contact, a fixed surface), ended by a settings reload or the ball placed
+         if (g.set.compactContact && sh->mp == nullptr)
+         {
+            KeptHeld &kh = const_cast<SurfaceState &>(kept).held;
+            if (kh.r == nullptr)
+               kh.r = new GroupStep::CompactRec();
+            else if (kh.epoch != g_keptEpoch || std::find(g_placed.begin(), g_placed.end(), balls[it.a]) != g_placed.end())
+               kh.r->on = false;
+            kh.epoch = g_keptEpoch;
+            held = kh.r;
+         }
+         g.SetShapeItem(k, kept.xi, kept.ra, pmKeep ? &kept.pm : nullptr, kept.pmMulti, keptWhy < 0 ? &keptNow : nullptr, held);
          it.lasting = it.touching && kept.touching && kept.lasting;   // (lasting_rule: kept with the stretch)
          it.pmEs = kept.pmEs;   // (patch_friction: read only while pmMulti)
          it.pmEr = kept.pmEr;
@@ -6002,6 +6018,10 @@ namespace
       std::vector<GroupStep::LhCarry> lh;                  // local_hit build 4: the hits carried into this cycle (a step taken again resumes them again)
       std::vector<GroupStep::LhPairCarry> lhp;             // local_hit build 5: and the ball-ball hits
       double sleepCycleDt = 0.0;
+      // the cycle numbers Step counts at its start (g_contactCycle, LhCycle): the step taken again must see the same ones, or every kept read (KeptWhy: written in the last cycle)
+      // and carried hit is refused there and its full or held read taken instead (brief_held5.md item 1: a held read is within 1e-12 of the full read, not bit-equal)
+      uint64_t contactCycle = 0;
+      long lhCycle = 0;
       size_t deferred = 0;
       bool valid = false;
       unsigned us = 0;
@@ -6043,6 +6063,9 @@ void ContactSystem::SaveStart()
    s.lh = GroupStep::Group::LhStore();   // (local_hit build 4: the carried hits, as the cycle starts)
    s.lhp = GroupStep::Group::LhPStore();
    s.sleepCycleDt = ContactSystemImpl::g_sleepCycleDt;
+   s.contactCycle = g_contactCycle;
+   s.lhCycle = GroupStep::Group::LhCycle();
+   ContactSurfaceHost::FinderSnapSave();   // every ball's finder record (its last query: FinderSame, vPrev) and the finder's cycle count
    s.contacts.resize(g_engaged.size());
    size_t k = 0;
    for (const BallContact &e : g_engaged)
@@ -6090,6 +6113,9 @@ static void RestoreSnap()
    GroupStep::Group::LhStore() = s.lh;
    GroupStep::Group::LhPStore() = s.lhp;
    ContactSystemImpl::g_sleepCycleDt = s.sleepCycleDt;
+   g_contactCycle = s.contactCycle;
+   GroupStep::Group::LhCycle() = s.lhCycle;
+   ContactSurfaceHost::FinderSnapRestore();
    for (const BallSnap &b : s.balls)
    {
       b.pb->m_sleepGroup = b.sleepGroup;
@@ -6252,6 +6278,30 @@ namespace
       h = FnvV(h, s.pmC);
       return h;
    }
+   // step 3a piece 3: a kept held record, field by field (its read's depth, normal and piece only: the rest of it is a copy of a read taken at c0)
+   uint64_t FnvHeld(uint64_t h, const KeptHeld &k)
+   {
+      const GroupStep::CompactRec *const r = k.r;
+      h = FnvV(h, r != nullptr && r->on);
+      if (r == nullptr || !r->on)
+         return h;
+      h = FnvV(h, r->region);
+      h = FnvV(h, r->open);
+      h = FnvV(h, r->openEnd);
+      h = FnvV(h, r->touch);
+      h = FnvV(h, r->feat);
+      h = FnvV(h, r->c0);
+      h = FnvV(h, r->gap2);
+      h = FnvV(h, r->R);
+      for (int i = 0; i < 3; i++)
+         h = FnvV(h, r->v[i]);
+      h = FnvV(h, r->H.delta);
+      h = FnvV(h, r->H.n);
+      h = FnvV(h, r->H.seg);
+      h = FnvV(h, r->H.npc > 0 ? r->H.pc[0] : -1);
+      h = FnvV(h, k.epoch);
+      return h;
+   }
    Fp Fingerprint()
    {
       Fp f;
@@ -6304,6 +6354,7 @@ namespace
             f.memory = FnvSurfMemory(f.memory, it.gs);
             for (const SurfaceState &s : it.gsMore)
                f.memory = FnvSurfMemory(f.memory, s);
+            f.memory = FnvHeld(f.memory, it.gs.held);   // (step 3a piece 3: the held record; a fixed surface's: gs only)
          }
       }
       for (const BallPairState &p : g_ballPairs)
@@ -6652,6 +6703,37 @@ KeptRead &KeptRead::operator=(KeptRead &&o) noexcept
    return *this;
 }
 KeptRead::~KeptRead() { delete h; }
+// step 3a piece 3 (contactsurface.h KeptHeld): the kept held record, owned; a copy (the snapshot self-test only) deep-copies into the record already there (its address kept), none
+// copied over one: off
+KeptHeld::KeptHeld(const KeptHeld &o) : r(o.r != nullptr ? new GroupStep::CompactRec(*o.r) : nullptr), epoch(o.epoch) {}
+KeptHeld::KeptHeld(KeptHeld &&o) noexcept : r(o.r), epoch(o.epoch) { o.r = nullptr; }
+KeptHeld &KeptHeld::operator=(const KeptHeld &o)
+{
+   if (this == &o)
+      return *this;
+   if (o.r == nullptr)
+   {
+      if (r != nullptr)
+         r->on = false;
+   }
+   else if (r == nullptr)
+      r = new GroupStep::CompactRec(*o.r);
+   else
+      *r = *o.r;
+   epoch = o.epoch;
+   return *this;
+}
+KeptHeld &KeptHeld::operator=(KeptHeld &&o) noexcept
+{
+   if (this == &o)
+      return *this;
+   delete r;
+   r = o.r;
+   o.r = nullptr;
+   epoch = o.epoch;
+   return *this;
+}
+KeptHeld::~KeptHeld() { delete r; }
 void KeptRead::Clear()
 {
    delete h;

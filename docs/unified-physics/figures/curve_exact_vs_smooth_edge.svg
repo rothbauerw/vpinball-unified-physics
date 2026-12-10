@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="350" viewBox="0 0 680 350" font-family="sans-serif">
+<title>Exact cylinder versus smooth surface at a flat neighbour's edge (StaticSurfaceDesign 7.3 piece 5c; lead 25, 2026-12-08)</title>
+<rect width="680" height="350" fill="#ffffff"/>
+<text x="165" y="60" text-anchor="middle" font-size="14" fill="#2C2C2A">Exact cylinder</text>
+<text x="505" y="60" text-anchor="middle" font-size="14" fill="#2C2C2A">Smooth surface</text>
+<polygon points="80,280 92.94,214.94 129.79,160.21 184.94,122.94 250,110 250,280" fill="#888780" fill-opacity="0.22"/>
+<path d="M80 280 A170 170 0 0 1 250 110 L184.94 122.94 L129.79 160.21 L92.94 214.94 Z" fill="#EF9F27" fill-opacity="0.55"/>
+<polyline points="80,280 92.94,214.94 129.79,160.21 184.94,122.94 250,110" fill="none" stroke="#888780" stroke-width="1.5"/>
+<path d="M80 280 A170 170 0 0 1 250 110" fill="none" stroke="#D85A30" stroke-width="2" stroke-dasharray="6 4"/>
+<g fill="#5F5E5A"><circle cx="80" cy="280" r="3"/><circle cx="92.94" cy="214.94" r="3"/><circle cx="129.79" cy="160.21" r="3"/><circle cx="184.94" cy="122.94" r="3"/><circle cx="250" cy="110" r="3"/></g>
+<text x="200" y="245" text-anchor="middle" font-size="12" fill="#5F5E5A">Flat top face</text>
+<polygon points="420,280 432.94,214.94 469.79,160.21 524.94,122.94 590,110 590,280" fill="#888780" fill-opacity="0.22"/>
+<polyline points="420,280 432.94,214.94 469.79,160.21 524.94,122.94 590,110" fill="none" stroke="#1D9E75" stroke-width="2.5"/>
+<g fill="#5F5E5A"><circle cx="420" cy="280" r="3"/><circle cx="432.94" cy="214.94" r="3"/><circle cx="469.79" cy="160.21" r="3"/><circle cx="524.94" cy="122.94" r="3"/><circle cx="590" cy="110" r="3"/></g>
+<text x="540" y="245" text-anchor="middle" font-size="12" fill="#5F5E5A">Flat top face</text>
+<text x="165" y="312" text-anchor="middle" font-size="12" fill="#5F5E5A">Orange: gap between the two edges</text>
+<text x="165" y="330" text-anchor="middle" font-size="12" fill="#5F5E5A">(up to 0.2 mm, drawn larger)</text>
+<text x="505" y="312" text-anchor="middle" font-size="12" fill="#5F5E5A">Green: one shared edge, no gap</text>
+<text x="505" y="330" text-anchor="middle" font-size="12" fill="#5F5E5A">Dots: the mesh's corner points</text>
+</svg>

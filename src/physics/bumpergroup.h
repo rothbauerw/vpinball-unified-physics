@@ -61,17 +61,7 @@ namespace BumperGroup
             }
       }
    }
-   // The normal's slope from the depth Hessian's centre rows (Hit::hs, written first in its nh columns): dn = -(I - n n^T) H_c / |g| (papers 30, 33). One rule for every
-   // probe that writes hs (the skirt, the jet ring, the centre body)
-   inline void NormalSlope(Hit &h, const int nh)
-   {
-      for (int p = 0; p < nh; p++)
-      {
-         const double hc[3] = { h.hs[0][p], h.hs[1][p], h.hs[2][p] }, nd = h.n.x * hc[0] + h.n.y * hc[1] + h.n.z * hc[2], nv[3] = { h.n.x, h.n.y, h.n.z };
-         for (int i = 0; i < 3; i++)
-            h.tn[i][p] = -(hc[i] - nv[i] * nd) / h.grad;
-      }
-   }
+   using GroupStep::NormalSlope;   // (the shared rule, groupstep.h: ring contact R4 uses it too)
    // The load check of ProfileHqq's axis rule: true when a vertex on the axis (r <= 0) has a segment that is not a flat across it (dz 0, one sweep radius: its normal (0, 1), g_r
    // exactly 0 on the whole piece). Such a piece reaches the axis with a radial normal and the depth's Hessian there is not defined (no jet profile has one: the body's cap is flat)
    inline bool AxisRadialNormal(const JB::Revolve &p)

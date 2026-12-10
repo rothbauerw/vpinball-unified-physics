@@ -199,11 +199,12 @@ namespace HingeModel
          if (gp.pieceSum && collidable)
             gp.LinkWindows(surface, c0b, c1b, R, out);
       }
-      bool GroupCycleNear(const int surface, const V3 &c, const double R, const double reach, std::vector<int> &list, int &n) const override
+      bool GroupCycleNear(const int surface, const V3 &c, const double R, const double reach, double /*move: its pieces are exact at every angle in the range CycleTurn set*/, GroupStep::NearList &list, int &n) const override
       {
          if (!gp.pieceSum)
             return false;
-         gp.CycleNear(surface, c, R, reach, list, n);
+         list.r = -1.0;   // (exact pieces, no centre)
+         gp.CycleNear(surface, c, R, reach, list.ids, n);
          return true;
       }
       int GroupCycleMisses(const int surface, const V3 &c, const double R, const double dq, const std::vector<int> &list) const override { return gp.CycleMisses(surface, c, R, dq, list); }

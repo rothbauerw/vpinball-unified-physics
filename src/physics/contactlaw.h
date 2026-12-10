@@ -800,4 +800,14 @@ namespace ContactLaw
          return VP(p) + 0.5 * KtOfA(a) * xt2 + 0.5 * krA * a * a * a * xr2 + 0.5 * kTwistK * krA * a * a * a * xw2;
       }
    };
+   // ---- the line law (StaticSurfaceDesign 8 R1, R5; paper runs/2026-12-05-ring/ring_core.py, runs/2026-12-05-p6/E_ring_fric.py): a ball of radius R pressing a line (a rim)
+   // along its length. Per unit length of the line: energy e = c delta^2, delta(s) = R - |centre - q(s)| (sharp in depth, as every edge), c = 3 kH / (8 sqrt(2 R)) (calibrated on a
+   // straight line: the integral of c (d - s^2 / 2R)^2 over |s| < sqrt(2 R d) is c d^2.5 sqrt(2 R) 16 / 15 = 0.4 kH d^2.5, the point law, to O(d / R)); kH = 4/3 E* sqrt(reff) of
+   // the point law with today's edge fade (reff per node). A node of a Gauss sum over the touching span stands for the length W (m) about it. Its grip per unit length (R5):
+   // kt = 2 sqrt(2) Gs sqrt(reff / R) (the same calibration on Mindlin's 8 Gs sqrt(reff d)), the node's shear stiffness kt W
+   inline double LineC(const double kH, const double R) { return 3.0 * kH / (8.0 * std::sqrt(2.0 * R)); }   // c (N/m^2 per m: energy per length per delta^2)
+   inline double LineV(const double c, const double W, const double delta) { return delta > 0.0 ? c * W * delta * delta : 0.0; }   // the node's energy (J)
+   inline double LineF(const double c, const double W, const double delta) { return delta > 0.0 ? 2.0 * c * W * delta : 0.0; }   // its force along its normal (N): dV/ddelta
+   inline double LineK(const double c, const double W, const double delta) { return delta > 0.0 ? 2.0 * c * W : 0.0; }   // its slope dF/ddelta (N/m)
+   inline double LineKt(const double Gs, const double reff, const double R) { return 2.0 * std::sqrt(2.0) * Gs * std::sqrt(reff / R); }   // kt, grip stiffness per length (N/m per m)
 }

@@ -37,6 +37,7 @@ namespace JetBumper
       BumperGroup::Part gp;            // the skirt, the ring and the coil, as a part of the group
       GroupStep::Settings partSet;     // the gravity the part feels (SetGravity)
       BumperGroup::RevolveShape ringShape, bodyShape;
+      bool bodyRead = true;            // surface bundle D (drawn_hosts = 1 with static_features = 1: false, bumper.cpp): the centre body (surface 2) is not read here; the bumper's drawn base and cap meshes are static hosts
       V3 origin;                       // the foot of the bumper's axis on the playfield, world (m)
       RubberContact::BallSI ball;
       long failedSteps = 0, aloneSteps = 0, energySteps = 0;   // a step of the part alone could not be solved (the detector: rule 8); steps taken alone (cost); of them taken on energy alone (rule 8)
@@ -74,14 +75,14 @@ namespace JetBumper
       double GroupPathCoverSag(const int surface, int &kind) const override   // (the self-check, VPX_FINDER_CHECK)
       {
          kind = 1;
-         return surface == 2 && collidable ? bodyCover.MaxSag() : -1.0;
+         return surface == 2 && collidable && bodyRead ? bodyCover.MaxSag() : -1.0;
       }
       // the path test: surface 2, the centre body, never moves: its facets, reach R + the segment's larger sweep radius (RevolveShape's probe, owner null); not collidable: never touched
       int GroupPathReach(const int surface, const V3 &s, const V3 &d, const double R) const override
       {
          if (surface != 2)
             return -1;
-         if (!collidable)
+         if (!collidable || !bodyRead)   // (surface bundle D: the body not read here)
             return 0;
          const bool prof = ContactProf::CheckOn();
          bool band = false;
@@ -390,8 +391,10 @@ namespace JetBumper
             ringShape.trial = trial;
             ringShape.Probe(rel, R, h);
          }
-         else
+         else if (bodyRead)
             bodyShape.Probe(rel, R, h);
+         else
+            h.delta = -1.0;   // (surface bundle D: the centre body is the drawn base mesh's static host)
          if (!collidable)
             h.delta = -1.0;
       }

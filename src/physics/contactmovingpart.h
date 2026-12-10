@@ -23,6 +23,9 @@
 #include "physics/rubbercontact.h"
 #include "physics/contactsurface.h"
 #include "physics/groupstep.h"
+#include "physics/coresurfaces.h"
+#include "physics/contactsettings.h"
+#include <memory>
 #include "physics/partrecords.h"
 
 // The per-patch target probe (P3b piece 1, to-do 1.33; runs/2026-11-23-targets-patch): a mesh that translates along one unit axis a by s (a drop target's z, a stand-up's travel),
@@ -60,6 +63,11 @@ inline void HitPatches(const std::vector<RubberContact::TubeProbe> &plist, Group
       q.gk = withGeo ? pl.geo[j].kind : 0;
       q.ga = withGeo ? pl.geo[j].a : GroupStep::V3();
       q.gb = withGeo ? pl.geo[j].b : GroupStep::V3();
+      q.gc = withGeo ? pl.geo[j].cur : nullptr;
+      q.gs = withGeo ? pl.geo[j].smooth : nullptr;
+      q.ktW = t.ktW;   // (ring contact R5: a ring node's line grip and its span's total; 0 every other patch)
+      q.ktS = t.ktS;
+      q.ktG = t.ktG;   // (brief_ring2 S3: the thread-local KtGrads index; GroupStep::OwnTake moves it into the hit's own store)
    }
 }
 
@@ -78,6 +86,10 @@ struct SlideMesh
    V3 a;                                           // the translation axis, unit
    V3 nFar;                                        // the normal written with no face at all (as the target's own probe did)
    double edgeRho = 1e-3;                          // the mesh edges' radius for the contact, m
+   int kind = 0;                                   // step 2b: its part kind for the no-list counter (CoreSurf::g_slideNoList): 0 stand-up, 1 drop target
+   // surface bundle E (piece 6; [Contact] static_features and slide_features = 1, as the part is built): the mesh read by its features as a static mesh is (coresurfaces.h), its own object
+   // and feature tree built once here (no ball list); null: today's triangle read
+   std::shared_ptr<CoreSurf::Object> feat;
 
    void Build(const std::vector<RubberContact::SurfaceTri> &faces, const std::vector<std::array<int, 3>> &ids, const V3 &axis, const V3 &farNormal, const double edgeRhoM)
    {
@@ -91,6 +103,14 @@ struct SlideMesh
          all[i] = (int)i;
       if (vid.size() == tris.size())
          RubberContact::LinkFaces(tris, vid, nb, fold);
+      feat.reset();
+      if (ContactSettings::Get().staticFeatures && ContactSettings::Get().slideFeatures && vid.size() == tris.size() && !tris.empty())   // surface bundle E
+      {
+         feat = std::make_shared<CoreSurf::Object>();
+         CoreSurf::BuildOwnObject(*feat, "translating mesh", tris, vid, ContactSettings::Get().staticCurves && ContactSettings::Get().authorCurves);   // (surface split: the author curves only with author_curves 1)
+         if (!feat->feat.links.built)
+            feat.reset();
+      }
       lo.resize(tris.size());
       hi.resize(tris.size());
       for (size_t i = 0; i < tris.size(); i++)
@@ -104,9 +124,32 @@ struct SlideMesh
    // The probe at shift s. Near pass: the faces whose box is within R + edgeRho of the shifted centre cr. Exact: BarsTriangles reads only faces within R of the centre (kind 0 and
    // plane distance below R - zero, zero 0 here: the static path passes it only its near pass, contactsurfacehost.cpp ProbePatches); every point of a face lies in its box, so a face
    // left out is farther than R + edgeRho from cr. Pressed: the merged answer, the level form's peaks always (Hit::np, pk: the solver's per-peak slope)
-   void Probe(const V3 &c, const double R, const double s, GroupStep::Hit &h) const
+   void Probe(const V3 &c, const double R, const double s, GroupStep::Hit &h, const GroupStep::NearList *const list = nullptr) const
    {
       const V3 cr = c - a * s;
+      if (feat != nullptr)   // surface bundle E: the static feature read at cr (FeatureRead / FeatureNearest through the static path's adapter), the object's own tree
+      {
+         RubberContact::BallSI b;
+         b.R = R;
+         RubberContact::PeakTerms().clear();
+         thread_local std::vector<RubberContact::TubeProbe> fplist;
+         RubberContact::PatchPieces().Clear();
+         // step 2b: the ball's per-cycle list (GroupCycleNear) where it is complete for R at cr (ListReach::Complete), else the object's tree; no list: the tree, counted
+         const bool useList = list != nullptr && list->r >= 0.0 && list->Complete(cr, R);
+         if (list == nullptr)
+            CoreSurf::g_slideNoList[kind].fetch_add(1, std::memory_order_relaxed);
+         const RubberContact::TubeProbe pr = useList ? CoreSurf::FeatureProbeShared(*feat, b, cr, edgeRho, &fplist, &list->ids, list->c0, list->r) : CoreSurf::FeatureProbeShared(*feat, b, cr, edgeRho, &fplist);
+         if (pr.overlap)
+         {
+            PressedOf(pr, fplist, R, h);
+            if (h.np == 0)
+               h.one = RubberContact::OnePeak();   // (as ContactSystem's static read: the one peak's r, t, k2')
+            GroupStep::OwnTake(h);   // (ring contact: own Hessians into the hit's store; a translating mesh has no rims: none)
+            return;
+         }
+         NearestOf(pr, R, h);
+         return;
+      }
       if (nb.size() == tris.size())
       {
          const double reach = R + edgeRho, reach2 = reach * reach;
@@ -129,19 +172,7 @@ struct SlideMesh
             const RubberContact::TubeProbe pr = RubberContact::BarsTriangles(b, tris, vid, nb, cand, edgeRho, cr, nullptr, &fold, &plist);
             if (pr.seg >= 0 && pr.overlap)
             {
-               h.nc = 1;
-               HitPatches(plist, h);   // (rest-frame geometry)
-               h.delta = pr.delta;
-               h.n = pr.normal;
-               h.grad = pr.grad;
-               h.reff = pr.reff > 0.0 ? pr.reff : R;
-               h.curvDist = pr.reff > 0.0 && pr.reff < 0.999 * R ? pr.dist : 0.0;   // (as the fixed mesh: an edge the ball rolls round)
-               h.c[0].Set(0, pr.normal.Dot(a), a, V3());
-               const std::vector<RubberContact::PeakTerm> &pt = RubberContact::PeakTerms();   // (as ContactSystem's ProbeSeg for a static surface)
-               h.np = (int)pt.size();
-               h.pk.Fit(h.np);
-               for (int j = 0; j < h.np; j++)
-                  h.pk[j] = pt[j];
+               PressedOf(pr, plist, R, h);
                if (h.np <= 1 && GroupStep::PeakSlopeCheckEnv())
                   CheckOnePeak(cr, R, h);
                return;
@@ -149,6 +180,23 @@ struct SlideMesh
          }
       }
       Nearest(cr, R, h);
+   }
+   // a pressed answer's fill (the triangle read and the feature read, one copy): its patches (rest-frame geometry), the merged answer, the move's column n . a, the level form's peaks
+   void PressedOf(const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &plist, const double R, GroupStep::Hit &h) const
+   {
+      h.nc = 1;
+      HitPatches(plist, h);   // (rest-frame geometry)
+      h.delta = pr.delta;
+      h.n = pr.normal;
+      h.grad = pr.grad;
+      h.reff = pr.reff > 0.0 ? pr.reff : R;
+      h.curvDist = pr.reff > 0.0 && pr.reff < 0.999 * R ? pr.dist : 0.0;   // (as the fixed mesh: an edge the ball rolls round)
+      h.c[0].Set(0, pr.normal.Dot(a), a, V3());
+      const std::vector<RubberContact::PeakTerm> &pt = RubberContact::PeakTerms();   // (as ContactSystem's ProbeSeg for a static surface)
+      h.np = (int)pt.size();
+      h.pk.Fit(h.np);
+      for (int j = 0; j < h.np; j++)
+         h.pk[j] = pt[j];
    }
 
    // The link windows (rule T, P3b piece 3) on the relative segment: c0r -> c1r the ball's centre in the rest frame at the step's start and end (GroupStep::Shape::RestCentre; a straight
@@ -158,6 +206,12 @@ struct SlideMesh
    void LinkWindows(const V3 &c0r, const V3 &c1r, const double R, std::vector<RubberContact::LinkWindow> &out) const
    {
       out.clear();
+      if (feat != nullptr)   // surface bundle E: the static path's feature windows (one copy), the object's own features
+      {
+         if (R > 0.0)
+            CoreSurf::FeatureLinkWindowsShared(*feat, c0r, c1r, R, out);
+         return;
+      }
       if (nb.size() != tris.size() || R <= 0.0)
          return;
       const V3 mid = (c0r + c1r) * 0.5;
@@ -175,17 +229,34 @@ struct SlideMesh
    }
 
    // Today's target probe (one copy): the nearest face over every face at cr
-   void Nearest(const V3 &cr, const double R, GroupStep::Hit &h) const
+   void Nearest(const V3 &cr, const double R, GroupStep::Hit &h, const GroupStep::NearList *const list = nullptr) const
    {
       RubberContact::BallSI b;
       b.R = R;
-      const RubberContact::TubeProbe pr = RubberContact::ProbeTriangles(b, tris, all, edgeRho, cr);
+      if (feat != nullptr)   // surface split (brief_near): the nearest feature's distance and normal at cr, the fixed mesh's one copy (not the contact read's merged depth)
+      {
+         RubberContact::PeakTerms().clear();
+         if (list == nullptr || list->r < 0.0)   // (step 2b: no per-ball list: its own tree, counted)
+         {
+            CoreSurf::g_slideNoList[kind].fetch_add(1, std::memory_order_relaxed);
+            NearestOf(CoreSurf::FeatureNearestProbe(*feat, b, cr, edgeRho, nullptr, V3(), 0.0), R, h);   // (brief_radius: exact within R as passed, its own tree)
+         }
+         else   // (step 2b: the list where complete for R at cr (ListReach::Complete); else the tree: FeatureNearestProbe's own rule)
+            NearestOf(CoreSurf::FeatureNearestProbe(*feat, b, cr, edgeRho, &list->ids, list->c0, list->r), R, h);
+         return;
+      }
+      NearestOf(RubberContact::ProbeTriangles(b, tris, all, edgeRho, cr), R, h);
+   }
+   // the answer as Nearest writes it: no patches; nothing found: the far normal, and no depth (-1 m) only for a read with no feature object to ask (the triangle path's seg -1, no
+   // distance); a feature read's 'clear by at least rho' (FeatureProbe: seg -1, dist = rho finite) is the bound it is, delta = R - rho (the gap is at least rho - R; brief_bound.md)
+   void NearestOf(const RubberContact::TubeProbe &pr, const double R, GroupStep::Hit &h) const
+   {
       h.nc = 1;
       h.npat = 0;   // (nothing pressed: no patches)
       h.npc = 0;
       if (pr.seg < 0)
       {
-         h.delta = -1.0;
+         h.delta = feat != nullptr && pr.dist > 0.0 && std::isfinite(pr.dist) ? R - pr.dist : -1.0;
          h.n = nFar;
          h.reff = R;
          h.curvDist = 0.0;
@@ -333,7 +404,7 @@ public:
    // no rest frame (the surface turns, or the part has none): its patches and windows stay world. And the link windows on the rest-frame segment c0r -> c1r (SlideMesh::LinkWindows)
    virtual bool GroupRestCentre(int, const V3 &, const double *, V3 &) const { return false; }
    virtual void GroupLinkWindows(int, const V3 &, const V3 &, double, std::vector<RubberContact::LinkWindow> &out) const { out.clear(); }
-   virtual bool GroupCycleNear(int, const V3 &, double, double, std::vector<int> &, int &) const { return false; }              // the part finder: the cycle's list (GroupStep::Shape::CycleNear)
+   virtual bool GroupCycleNear(int, const V3 &, double, double, double, GroupStep::NearList &, int &) const { return false; }   // the part finder: the cycle's list (GroupStep::Shape::CycleNear); the 5th: the part's surface move bound this cycle (SurfaceContact::lbMove)
    virtual int GroupCycleMisses(int, const V3 &, double, double, const std::vector<int> &) const { return 0; }                // (GroupStep::Shape::CycleMisses, check mode)
    // the part finder, the overlap check of free balls (ContactSystem CheckOverlaps): a lower bound on the distance from c to the part where it is now; each part its bounding
    // radius from its built pieces (group A: not Reach(), which carries margins). Here: none, always probed

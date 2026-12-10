@@ -222,6 +222,7 @@ public:
    RubberContact::TubeProbe ProbeList(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> *out) const;   // ProbePatch's answer; out (optional): the patch list
    int PathReach(const SurfaceContact &it, const RubberContact::V3 &s, const RubberContact::V3 &d, double R) const override;   // the path test: a static mesh (its faces) or a static tube
    double QueryRoom(const SurfaceContact &it, const RubberContact::V3 &c) const override;   // compact_contact: a static mesh's room in the ball's face query (-1 none)
+   double HeldRoom(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, int piece) const override;   // compact_contact step 3a pieces 1, 2b: a held region's, edge's or corner's radius
    bool OnePlane(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, double reach, const RubberContact::V3 &n) const override;   // local_hit build 2: the faces in reach one plane
    RubberContact::TubeProbe Probe(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;   // the nearest point of one surface contact (tube or faces)
    RubberContact::TubeProbe ProbeNearest(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;   // the same over the whole query list (push-out)
@@ -281,6 +282,9 @@ public:
    int MeshRelink() { m_linkOver = m_surface->Link(); CalcHitBBox(); return m_linkOver; }   // returns the edges on more than two faces
    // the finder's totals (query cost, re-queries), once a second of table time and when the table closes
    static void FinderTotals(bool force);
+   // the snapshot self-test only (VPX_SNAPSHOT_TEST; ContactSystem SaveStart / RestoreStart): every ball's finder record and the finder's cycle count, as the cycle starts, and put back
+   static void FinderSnapSave();
+   static void FinderSnapRestore();
    // shared_finder P3a: the ball's measurement table of this object at c (null: the item does not read the ball's query); the cost log's counters since its last row
    RubberContact::FaceTable *FinderTable(const SurfaceContact &it, const RubberContact::V3 &c) const;
    static void FinderTabTake(uint64_t &checks, uint64_t &fills, uint64_t &reads);

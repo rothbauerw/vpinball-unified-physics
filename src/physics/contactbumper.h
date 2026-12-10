@@ -66,6 +66,7 @@ namespace JetBumper
       double steelRingE = 0.85, steelMu = 0.35;
       double ballRadiusM = 0.5 * 1.0625 * 0.0254, ballMassKg = 0.080;
       double edgeMinMm = 0.2;              // smallest rounding radius of a profile vertex
+      bool drawnHosts = true;              // drawn_hosts (default 1 while tested; runs/2026-12-08-surface-split/brief.md 4, surface bundle D; needs [Contact] static_features = 1): 1: the drawn base and cap meshes are static hosts read by features and the model's centre body (surface 2) is not read (Bumper::PhysicSetup); 0: today's centre-body read, no base or cap host
       // the skirt (JetBumperDesign 2.2R): its two tilts about its top centre, its own rows the resistance V of 2.2R c and the tilt damper (b2-9), no height, no inertia row (BumperGroup::Part)
       double skirtThresholdN = 0.02;       // skirt_threshold_n: the force down at the rim (31.5 mm from the axis) at which the skirt starts to tilt (2.2R c F_t) [AGREED 12-06: feel value, no data]
       double skirtFullTiltN = 0.38;        // skirt_full_tilt_n: the force down at the rim at the full tilt (2.2R c F_full) [AGREED 12-06: from the parts, 0.85 mm wire + one 0.2 mm blade]

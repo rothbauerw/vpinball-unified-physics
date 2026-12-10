@@ -2,6 +2,10 @@
 
 Origin: to-do 1.64 (user 2026-12-07). Facts: runs/2026-12-07-lane-cost (facts.md: code; counts.md: measured work counts). Nothing here is agreed yet.
 
+OBJECTIVE (user 2026-12-08): cost. The primary purpose of this work is a large saving in the per-cycle cost of static mesh contacts (the read, its
+pieces, the step's groups), judged in the worst cycles. Every piece states its measured cost against today's read before it is proposed; accuracy
+gains are kept only where they do not cost more.
+
 ## 1. The problem (measured) (AGREED by the user 2026-12-07)
 - A ball resting in Gorgar's plunger lane groove (bench, HEAD 3f3d9714a): each near pass scans 83.7 faces of playfield_mesh (2.2 on the flat
   playfield); 99.6 % of mesh reads skip the cheap one-face shortcut (cut B), 88 % take the more-peaks path, 2.02 pressed faces per read; the step
@@ -124,11 +128,158 @@ Facts: runs/2026-12-07-surface-lead/log.md (code map, file:line). Baseline for e
 - 4. The switch ([Contact] static_features, default 1 while tested; 0 = today unchanged): ProbePatches and the other readers take features; the id users
   adapted; curves still read as their crease chain. Gate: 750-hit bench, stress, Gorgar C1 / MB (no failed steps, stuck balls, energy steps), snapshot 0,
   lane cost (full-law share, StepPieces entries, patch-group time per call against the flat playfield).
+- 5. Lead decisions 2026-12-08 (piece5.md's open points): the groove is a true circular cylinder of R 15.875 mm with its axis tilted along the
+  lane (a round cutter on a straight inclined path; the cut generator's own form, the same circle in every vertical section, differs by ~2 um,
+  inside its strips' 20 um, and has no closed-form read). Its rim stays the playfield top's polygon edges
+  (20 um outside the cylinder, under the 1 mm edge radius), each pressing only outside the cylinder's normal cone (the pressing rule regions and edges
+  already use): no iterative ellipse rim. A round hole's region outline is tested as its circle (|p - centre| >= r), not its tangent polygon (whose
+  corners stand 0.2 mm over the hole). Split: 5a the groove (with the concave-curvature slope term), 5b round holes (ring and wall), 5c author-mesh
+  fits; slots and chamfer cones when a test table has one.
 - 5. Curves: the cuts' declared shapes kept by meshholes (groove cylinder and rim, slot ends, chamfer cone), the curve test and fit (primitive within
   0.1 um, else PN), the curvature slopes. Gate: the groove's rest (one contact, paper 2's height and stiffness), a shot up
-  the lane, the stress set (rule 10) for curves, cost; the per-contact check clean on curve contacts.
+  the lane, the stress set (rule 10) for curves, cost; the per-contact check clean on curve contacts. Then the jet bumper's centre body and cap are
+  read as ordinary static meshes and their own profile read (nh 3, paper 33) deleted (user 12-07: one shared contact path; to-do 4.5).
+  Cost (user 12-08: "one complex mesh could cripple a table"): simplifying a mesh is accepted only for a large cost saving. Gate: the stress
+  table's GenieP (7,120 faces; 7,075 regions at piece 4) and any author mesh: cost per query and per contact bounded, not growing with the mesh's
+  face count, measured against today's triangle read; no saving, no simplification.
 - 6. Translating meshes (SlideMesh, contactmovingpart.h:66-174: stand-up face, drop target): their mesh is read in its rest frame at the ball's centre
   less the part's move, so they take the same features and read; the slope along the move stays n . a. Gate: the stand-up stress set, snapshot 0.
 - 7. Deletion once you accept (DevelopmentRules 6, Q4): BarsTriangles, MergeBars, FoldSum, the ridge term, cut B, StepPieces' flood, face-id memory.
 7.4 Not covered (DevelopmentRules 7): meshes that turn or are moved by the script (to-do 1.13); a mesh whose curve fit fails (falls back to regions, WARN + notice);
   the cup lip's real mesh breaks (sw15, gaps.md 2) stay edges.
+
+## 8. Rims as ring contacts in today's engine (lead 25, 2026-12-08; user: "build it", option B; conditions: costs no more than today's polygon rim,
+## adds nothing to non-rim contacts)
+Why: a ball seated on a curve it can conform to (a hole smaller than the ball, a slot end, a chamfer's cone) touches a whole arc; one nearest point
+flips side across the axis (chatter), the polygon's N edge contacts give an N-dependent stiffness. The agreed law: P6Design 2 (round rim = one ring
+contact, the law summed around the touching arc, 3 Gauss nodes, friction per node), paper runs/2026-12-05-ring (ring_core.py), runs/2026-12-05-p6 (E, F-F7).
+R1. Each cut's rim is ONE closed rim loop: straight sides, circle arcs, the slot's ramp parabola as a G1 chain of circle arcs (within 2 um of it, the
+    groove's accepted error). Read by the line law: energy per unit length e = c delta^2, delta(s) = R - |c - q(s)| (sharp in depth, as every edge),
+    c = 3 kH / (8 sqrt(2 R)), kH = 4/3 E* sqrt(reff) with today's edge fade per node (reff from the edge radius against the adjoining surface, 5-15 deg).
+    A short span gives the point law (ring_core's calibration, to O(d / R)).
+R2. Touching spans in closed form per segment (circle: cos phi_max; straight: the quadratic); each connected span is one contact, 3 Gauss nodes over
+    its arc length (P6Design out of hold).
+R3. A chamfer's cone: the same line law around its parallel circles (per azimuth, the nearest point of the generator; c with reff R); span ends by a
+    bracketed Newton on the azimuth, converged to tolerance, a failure counted and shown (rule 8). The hole wall stays the concave cylinder (piece B).
+R4. In the engine the ring is one Hit: depth D with 0.4 kH D^2.5 = V (the node sum), its gradient and its own Hessian from the node sum (the nh 3
+    path); damping by the shared law on D (the paper damped per slice: a stated difference, judged on the bench).
+R5. Friction per node (the paper: one limit on the total grips 2.3x too weakly): each node a patch with its own piece id (memory per node), depth
+    d_k = (F_k / kH)^(2/3) so the shared friction groups give its normal force and limit mu F_k; its shear stiffness the line law's kt W_k
+    (kt = 2 sqrt(2) Gs sqrt(reff / R), W_k its arc length) through ONE optional per-patch value in the shared friction code (option B), unset for
+    every other contact. Rolling and twist per node by today's rule on d_k (not in the paper: stated).
+R6. Gates: the per-contact check on ring contacts; holes table: no chatter at the centre, energy never rises; cost per ball at a rim not above the
+    head's polygon; every non-rim drive byte-identical to the build without the ring, and its cost unchanged.
+R7. Author curves (user 2026-12-08, correcting the bundle's first build, which read every curve as PN with straight borders): the exact shape
+    (cylinder, cone, sphere, torus) is read where every vertex lies on it within the float band; the flat neighbour's outline follows the fitted
+    surface's border curve (as a round hole's region follows its circle), so the two meet on one edge. The PN surface's borders are its edge cubics
+    (from the vertex normals), not chords. Every such border is a rim curve: a G1 chain of circle arcs within 2 um, read by R1's line law, the
+    neighbour's outline tested against the same chain (one rule). Figure figures/curve_exact_vs_smooth_edge.svg: the lead's first picture; user:
+    it does not match the agreed fit (with the neighbour's edge on the curve there is no gap), and a chord-bordered smooth surface is still a polygon
+    along its rim.
+
+## 9. After the bundle (lead 26, 2026-12-08; AGREED with the user 2026-12-08)
+Principle (user): the features answer one question: given the ball's centre, the nearest point of the surface (its distance and direction).
+One path: every mesh, fixed or moving, is built by the one feature build and read by the one read. How a part uses it (its frame, motion, slopes,
+stops) is the part's model; the features know nothing of targets, drop targets or bumpers.
+The bundle split (runs/2026-12-08-surface-split): [Contact] static_curves (cuts and ring), slide_features (translating meshes), author_curves
+(default 0: a 3 mm wall was read as a 40 mm sphere, a launch), [Bumpers] drawn_hosts (bumper base and cap). Each alone against all off: all
+three cost more than today's reads; translating meshes froze every ball beside a stand-up target.
+Plan: 1. prove the read on every mesh kind (fixed meshes, cut rims, bumper base and cap, target meshes): its answer against the true nearest
+point on the triangles, differences only where designed (rounded edges, true curves); 2. one path: models hand their mesh to the one build and
+read with the ball's centre in their own frame; the separate copies deleted (the translating mesh's own build and triangle read, the bumper's
+own body read); 3. cost: the feature read cheaper than the triangle read it replaces (work counts; Gorgar, stress, holes; worst frames);
+4. the 750-hit bench and the stress set; a commit per piece on the user's word. Author curves after 3, redesigned.
+STATUS (lead 26, end of 2026-12-08; tree wt-bench-2 = 9f7e2682c + runs/2026-12-08-surface-split/s2b.patch, exe VPXBench_s2b):
+- Built: a nearest read answers within the radius it is asked for, from the ball's list where complete, else the object's tree (never a farther
+  point); a round rim answers on its axis; one list query (CoreSurf::FeatureList); the finder admits every mesh host with features (bumper base
+  and cap); stand-up and drop target lists per ball in their own frame (GroupCycleNear, NearList {ids, c0, r}, the part's move bound).
+- Strict nearest check (VPX_FEATURE_NEAREST_CHECK, every read against the brute-force nearest face within its radius): Gorgar, stress, holes clean
+  except rims (polygon vs circle, under 0.07 mm: designed).
+- Open, in order: (1) the stand-up still freezes balls (push-out sees 22 mm inside at a placement; clean with the earlier unbounded read; trace
+  first); (2) ring contact on the holes table: 5 halvings, a 0.1 mJ gain, the slope check against an all-off baseline; (3) cost (step 3): hold the
+  touching feature, no search per read; ring +77 %, bumper base and cap +8 %; (4) author curves redesign: fit checked against the faces (a 3 mm
+  wall was read as a 40 mm sphere), a cheap read; (5) before a commit: the static path onto NearList, mixed line endings in the edited files.
+
+## 10. Ring friction grouped by the touching arc (lead 26, 2026-12-09; DRAFT for review section by section; replaces R5's group per node)
+10.1 Why (measured, runs/2026-12-08-surface-split result_col.md, result_turnfix.md): R5 makes every Gauss node its own friction group; nodes
+  are 3 per piece of the rim's outline, so a ball sliding on a large rim had 12 groups where the touching arc's normals differ by a few degrees:
+  one patch physically. The count follows how the rim is cut, not the physics; each group adds solver rows, and the several-group path's missing
+  turn made a step fail (t 12720; with the turn added, smaller, still failing).
+10.2 What R5 was for (P6Design 2, paper runs/2026-12-05-p6 E, F): a ball seated in a hole smaller than itself presses points whose normals
+  nearly cancel; one Coulomb limit on the NET normal force grips 2.3x too weakly. The capacity must be mu times the SUM of the points' normal
+  loads (mu x integral of pressure), not of their vector sum.
+10.3 Proposal: the normal law keeps its nodes (3 per piece: the integrand has kinks at piece joins, so the energy needs them). Friction: ONE
+  group per touching span (a connected touching arc), keyed by feature and span (grip memory per span, not per node):
+  - load N_s = sum_k F_k (scalar sum: the capacity 10.2 asks for); normal n_s = the span's contact normal (-grad D direction);
+  - shear stiffness and damper the line law's span totals (ktS and its damper, today's values), one 2-D stretch in the span's tangent plane;
+  - twist about n_s: capacity mu sum_k F_k rho_k (rho_k each node's lever from the span's contact point, perpendicular to n_s), the ring's own
+    twist law (a point contact's patch-radius twist does not hold on a ring);
+  - the span is one contact for the solver: its turn, rows and slopes are the one-group path's, which is exact today (nh 3 own Hessian).
+10.4 What it gives up (INFERRED until the paper check): inside one span the slip direction is one vector in one plane; on a long arc (a ball
+  seated in a small hole) points slip in different directions (e.g. a ball rolling round inside the rim). The paper check measures it.
+10.5 Paper first (new law: the ring's twist capacity, and the span group against per-node friction): ring_core / F's per-node model
+  (runs/2026-12-05-p6) as the reference, from the code's own formulas: (a) a short arc on a 30 mm rim, sliding and sticking; (b) a ball seated
+  in a 0.9 R hole pushed sideways (grip limit) and spun about the axis (twist limit); (c) a ball rolling round inside a 1.2 R hole. Pass: the span
+  group within 5 % of the per-node force and torque limits in (a), (b); (c) reported. Every slope against central differences (ModelStandards 3e).
+10.6 Cost: friction groups per ring contact 6-16 -> 1 per span (typically 1-2); the step-3 cost work counts it.
+10.7 What it breaks (DevelopmentRules 7): grip memory keyed per node (snapshot hash, kept state) becomes per span: a span that splits or joins
+  takes today's parallel rule (P6Design 3.3); a touch where the span set changes mid-step: the join/split rule, energy only falls.
+10.8 DECIDED with the user 2026-12-09 (after runs/2026-12-08-surface-split/sizing_friction.md): build the per-span group now in today's engine
+  (load, normal, stiffness of 10.3); the ring twist law and the paper check 10.5 are not built now (today's per-contact twist law kept: a ball
+  spinning in a small hole is under-resisted, a stated limit). Engine-wide friction per contact is decided with P6's contact identity.
+10.9 KNOWN LIMIT (user 2026-12-09: a table design error, not designed or tested for): a hole whose throat is within microns of the ball's
+  radius (holes table Hole6: 13.500 mm against 13.494) lets a falling ball touch opposite sides inside one step; the solver halves there
+  (1 halving on the holes drive). No rule added.
+
+## 11. Plan step 3: the held-feature read (lead 26, 2026-12-09; DRAFT for review section by section)
+11.1 Measured (runs/2026-12-08-surface-split/prof.md, idle machine): contact time per contact cycle features vs triangles: Gorgar 15.7 vs 21.2 us,
+  plunger lane 11.9 vs 48.7, stress 55.0 vs 59.4. One feature read 228 / 340 / 446 ns (G / L / S): box pass, region outline, edge cone tests
+  over every listed feature (1.1 / 3.9 / 8.7 per read), merge, patch build and the copy into the hit, at every end and mid read of every round.
+  Reads are 19 / 18 / 38 % of contact time; friction groups and rows another 22 / 14 / 16 %. AGREED with the user 2026-12-09; the target is
+  both parts of a read: the search (grows with the features listed: stress 8.7 per read) and the fixed work of every read (list lookup, outline
+  and cone tests, merge, radius, patch build, the copy into the hit: most of Gorgar's 228 ns at 1.1 features per read).
+11.2 Principle (P6Design 1 cost rule; EngineDesign 8.2: no search inside a cycle; AGREED with the user 2026-12-09, corrected): the one
+  search is the ball's per-cycle list (exists). A step ends at every touch and release (touch prediction, the go-backs), so what presses cannot
+  change inside a step: the held features are fixed for all its rounds, each round closed-form arithmetic only, no bookkeeping. Inside a cycle
+  bookkeeping happens only at a real event (a touch, a release) and at a hand-over from one feature to the next on the same contact (rolling over
+  a rounded edge), where today's friction memory lives per feature: 3a counts these hand-overs.
+  3a (now): held features. 3b (after 3a's measurements, designed with the user): P6 contact identity, which removes the hand-over bookkeeping and
+  the friction groups and rows (sizing_friction.md).
+11.3 Held set (AGREED with the user 2026-12-09): a step holds the features pressing at its start (the step-start read, which runs today) plus
+  those touch prediction says the ball reaches inside the step (the step ends there anyway). A trial that needs a feature not held is caught by
+  the existing after-step check and the step is redone; counted, target 0. No completeness radius or other new structure.
+11.4 Per round, per held feature, closed form only (AGREED with the user 2026-12-09): a region R - |n.c - d|; an edge the distance to its
+  line; a corner the point distance; a ring span today's span sum; a groove today's cylinder. A hand-over inside a step (a ball rolling from a
+  region onto its rounded edge: not a touch, so no step end): the held set also takes the held region's edges and corners the ball can reach in
+  the step (its move bound); the outline and cone tests run on those 1-3 held features only, never on the list. The answer is the same number
+  the full read gives (a check mode compares every read: 0 differences is the gate).
+11.5 When the deciding happens (AGREED with the user 2026-12-09): which features a contact holds, how they combine (the merge roles at a
+  crease) and its friction membership are decided ONLY after an event: a touch, a release, or a hand-over (11.4). A step that did not start at
+  an event carries the last accepted round's result and its held set over (ReadsDesign 3: that round already read them at that position): no
+  read, no deciding. Each round updates only the numbers (depth, normal, slopes, the crease's combined depth) in place.
+11.6 (AGREED with the user 2026-12-09) Reuse, not new: compact_contact (groupstep.h ~786, 5767, 8362: one face's inside read by the plane's shift from CompactBegin) is this rule
+  for one mesh face; it is generalised to held features and its face version deleted (it is off with features today: contactsettings.cpp 235).
+11.7 (AGREED with the user 2026-12-09; 50 / 80 ns are the lead's estimates, INFERRED) Targets (each piece measured with the same timers as prof.md): a held flat read under 50 ns, an edge or corner under 80, the read share of
+  contact time on stress from 38 % to under 10 %; contact time per cycle on stress well below the triangle read's (today -7 %).
+11.8 (AGREED with the user 2026-12-09) Pieces: (1) the check mode (held answer against the full read, counted by kind) with held regions only;
+  (2) edges, corners, rings, grooves; (3) the deciding only after an event, carried over otherwise (11.5), hand-overs counted; (4) compact_contact's
+  face version deleted. Each: identical ball paths where the
+  check shows 0 differences (fp:fast digits aside), the profile table against prof.md.
+11.9 (AGREED with the user 2026-12-09) Not covered (DevelopmentRules 7): friction groups and rows (22 / 14 / 16 % of contact time) stay until
+  3b, P6's contact identity. Moving meshes (targets) take the same held read through the one path (they only pass their frame): no special
+  handling. Piece 1's profile also explains the stress table's 50 % more static reads with features on (prof.md).
+11.10 STATUS (lead 26, 2026-12-09; tree wt-bench-2 = 9f7e2682c + runs/2026-12-08-surface-split/held5.patch, uncommitted; backups/ has held3):
+  built: held regions (piece 1), open items, held single edges and corners (piece 2), records kept until an event with a rebuild when the radius
+  runs low (piece 3). Measured (section timers, idle): every held read equals the full read (check, every Eval field); stress contact time
+  32.7 against 47.1 us/cycle with compact_contact 0 (read share 35.5 -> 1-4 %), Gorgar 12.2 against 13.9. Open: (1) the snapshot self-test fails
+  (G 319 of 15001: open records' start gap depends on finder state not in the snapshot; a hash reset); (2) the rebuild rule uses the cycle's
+  reach, not the step's move (costs stress ~3 us/cycle); (3) piece 4, deleting the triangle compact read; (4) open records holding their nearest
+  feature so they carry over too (user 2026-12-09 question). A stress halving at a kicker hole is a solve stall, not a held read (held5.md 3).
+  UPDATE (snap3, 2026-12-09): (1) DONE: the snapshot self-test passes on G (0 of 15001; the finder's per-ball record and cycle count saved and
+  restored, only under VPX_SNAPSHOT_TEST); tree = 9f7e2682c + runs/2026-12-08-surface-split/snap3.patch. Before a commit: rebase onto the branch
+  head (it moved: ea1b1a7a4, b66cc0e84), the 750-hit bench and the stress sets (DevelopmentRules 3), the static path onto NearList, line endings,
+  TestingPlaybook 8 for VPX_FEATURE_NEAREST_CHECK and the compact check's classes, compact_contact's comment and default (1).
+  Rebuild rule on the step's move (tight.patch, 2026-12-09): FAILED its aim (stress 35.5 vs 32.7 us/cycle; INFERRED: balls with no speed bound
+  end their records every step); not taken: wt-bench-2 must be restored to snap3.patch (backups/wt-bench-2_snap3_2026-12-09.patch) first.
+  CLOSED (lead 27, count.md, MEASURED on stress): no ball lacks a speed bound (0 records); vTop * h (top speed x time) is 1.76x snap3's bound
+  (the cycle's travel, reachS) at a cycle's first step, so tight ended 1.85x as many records. The user kept snap3's rule (2026-12-09).

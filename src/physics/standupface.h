@@ -62,11 +62,14 @@ namespace StandupFace
          return 3.0 * E * I / (L * L * L);
       }
       SlideMesh mesh;                                // its probe along n (contactmovingpart.h: the per-patch path)
+      double sCyc = 0.0;                             // step 2b: x at the cycle's start (CycleTurn), the rest frame of the cycle's per-ball lists (GroupCycleNear)
+      void CycleTurn(double, double) override { sCyc = x; }
 
       void Build(const std::vector<RubberContact::SurfaceTri> &faces, const std::vector<std::array<int, 3>> &vid, const V3 &travel, const double kBlade, const double edgeRhoM)
       {
          tris = faces;
          mesh.Build(faces, vid, travel, travel / travel.Length() * -1.0, edgeRhoM);
+         mesh.kind = 0;   // (step 2b: stand-up)
          n = travel / travel.Length();
          k = kBlade;
          edgeRho = edgeRhoM;
@@ -92,7 +95,7 @@ namespace StandupFace
       // translation leaves the normal as it is. One column: the depth's slope along x is n_contact . n (d/dx of R - dist(c - x n)), the point's speed n per unit rate, no spin
       void ProbeAt(const V3 &c, const double R, const double dx, Hit &h) const
       {
-         mesh.Probe(c, R, x + dx, h);
+         mesh.Probe(c, R, x + dx, h, nearNow);   // (step 2b: this attempt's per-ball list, GroupCycleNear; null: the tree)
       }
 
       // ---- the group's interface ----
@@ -283,7 +286,7 @@ namespace StandupFace
             return pr;
          }
          GroupStep::Hit h;
-         gp.mesh.Nearest(c - gp.mesh.a * gp.x, R, h);
+         gp.mesh.Nearest(c - gp.mesh.a * gp.x, R, h, gp.nearNow);   // (step 2b: the push-out is outside an attempt: null, the tree, counted)
          pr.seg = 0;
          pr.normal = h.n;
          pr.dist = R - h.delta;
@@ -365,6 +368,18 @@ namespace StandupFace
          return true;
       }
       void GroupLinkWindows(int, const V3 &c0r, const V3 &c1r, const double R, std::vector<RubberContact::LinkWindow> &out) const override { gp.mesh.LinkWindows(c0r, c1r, R, out); }
+      // step 2b (runs/2026-12-08-surface-split/brief_step2b.md): the per-ball per-cycle list (GroupStep::Shape::CycleNear): the rest-frame centre cr0 = c0 - a s (s at the cycle's start),
+      // r = R + reach as passed + move (the part's surface move bound this cycle, SurfaceContact::lbMove), the features by the one list query on the mesh's own object. No feature object: none
+      bool GroupCycleNear(int, const V3 &c, const double R, const double reach, const double move, GroupStep::NearList &list, int &n) const override
+      {
+         if (gp.mesh.feat == nullptr)
+            return false;
+         list.c0 = c - gp.mesh.a * gp.sCyc;
+         list.r = R + reach + move;
+         CoreSurf::FeatureList(*gp.mesh.feat, list.c0, list.r, list.ids);
+         n = gp.mesh.feat->feat.Count();
+         return true;
+      }
       void CycleBegin() override
       {
          idle = false;

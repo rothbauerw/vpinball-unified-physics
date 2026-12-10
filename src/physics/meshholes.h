@@ -38,6 +38,30 @@ namespace MeshHoles
       // grooveRise over grooveLen (the cut's own dMax per Lg). Core piece 5a (coresurfaces.h GrooveFeat) reads it in place of the floor faces
       bool groove = false;
       double grooveX = 0.0, grooveY = 0.0, grooveDx = 0.0, grooveDy = 0.0, grooveR = 0.0, grooveZc = 0.0, grooveLen = 0.0, grooveRise = 0.0;
+      // surface bundle B (static_curves; runs/2026-12-08-surface-bundle/brief.md B): the round parts of the rim as the cut declared them, kept for the read (coresurfaces.h reads them
+      // in place of their polygon). Metres (the declared sizes, not converted); only for a hole cut from one outline (a joined hole keeps its polygon), circle arcs of any radius (ring
+      // contact, StaticSurfaceDesign 8 R1: a ball conforming to an arc smaller than it is read by the line law): kind 0 a circle or a rounded corner as a tangent polygon, centre (cx, cy), radius r, from angle a0 counter-clockwise by da (2 pi: whole), rPoly the polygon's vertex radius
+      // kind 2 (brief_ring2 K, a chamfered circle): its cone, outer radius r at the top (rPoly its polygon's), inner radius ri at depth below the top
+      struct RimCurve
+      {
+         int kind = 0;
+         double cx = 0.0, cy = 0.0, r = 0.0, rPoly = 0.0, a0 = 0.0, da = 0.0, ri = 0.0, depth = 0.0;
+      };
+      std::vector<RimCurve> curves;
+      // rim loop (brief_ring2 L1; StaticSurfaceDesign 8 R1): the rim of a cut whose shape is declared with straight sides (rectangle, triangle, slot) as ONE closed loop, counter-
+      // clockwise around the hole (the hole on its left), metres: kind 0 a line (x0, y0) -> (x1, y1); 1 a circle arc: centre (cx, cy), radius r, from angle a0 by the signed sweep
+      // da (+ counter-clockwise; a rounded corner, a slot's round end), rPoly its polygon's vertex radius; 2 a slot ramp's parabola piece u = L - w^2 / (2 U1) in the frame at the
+      // end's centre (cx, cy), (lx, ly) along out of the end, (px, py) across, from w0 to w1 (chained into circle arcs at the read's build, coresurfaces.h ChainOfCurve's fit);
+      // floored: its lower side the ramp's V floor (to the axis point at depth dF (L - u) / (L - ua)), else the wall below it (or open). Empty: no loop (a circle, a chamfer: their
+      // circles; a joined hole: its polygon)
+      struct LoopSeg
+      {
+         int kind = 0;
+         double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0, cx = 0.0, cy = 0.0, r = 0.0, a0 = 0.0, da = 0.0, rPoly = 0.0;
+         double lx = 0.0, ly = 0.0, px = 0.0, py = 0.0, U1 = 0.0, L = 0.0, w0 = 0.0, w1 = 0.0, dF = 0.0, ua = 0.0;
+         bool floored = false;
+      };
+      std::vector<LoopSeg> loop;
       std::vector<float> wood;            // the wall, floor and side triangles Build emitted (before the T-junction pass), 3 vertices each of 6 floats: x y z (VPX units), along (VPX
                                            // units: the rim length on walls, x + y elsewhere), depth below the top (VPX units), kind: 0 a floor (wound to face up), 1 a rim wall (wound to
                                            // face into the hole), 2 a wall under a floor's open edge, 3 a side face (2 and 3: wound either way)

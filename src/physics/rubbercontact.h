@@ -43,6 +43,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <atomic>
+#include <memory>
 #include <string>
 #include "contactprof.h"
 
@@ -105,6 +106,16 @@ namespace RubberContact
       double Dot(const V3 &o) const { return x * o.x + y * o.y + z * o.z; }
       V3 Cross(const V3 &o) const { return V3(y * o.z - z * o.y, z * o.x - x * o.z, x * o.y - y * o.x); }
       double Length() const { return std::sqrt(Dot(*this)); }
+   };
+   // step 3a (runs/2026-12-08-surface-split/brief_prep.md): a per-ball feature list's completeness, one rule for every such list (GroupStep::NearList, a moving mesh's;
+   // contactsurfacehost.cpp FinderBallQ, the static finder's). The list holds every feature whose box lies within r of c0, so at a centre c it is complete for a radius rho
+   // when rho <= r - |c - c0| (Room: the radius it is complete for at c). NearList: r < 0 = exact pieces, no centre (the hinge)
+   struct ListReach
+   {
+      V3 c0;            // the query's centre, m
+      double r = 0.0;   // the radius the list is complete for around c0, m
+      double Room(const V3 &c) const { return r - (c - c0).Length(); }
+      bool Complete(const V3 &c, const double rho) const { return rho <= Room(c); }
    };
 
    struct RubberParams
@@ -324,6 +335,7 @@ namespace RubberContact
    struct TubeProbe
    {
       bool overlap = false;
+      int ktG = -1;          // brief_ring2 S3: a ring node's patch: its index into KtGrads() (the slopes of ktW and ktS on the ball's centre); -1 every other patch (in the padding)
       V3 point;              // nearest point on the centreline
       V3 normal;             // surface -> ball centre (unit)
       double dist = 0.0;     // ball centre to centreline, m
@@ -332,6 +344,8 @@ namespace RubberContact
       double rho = 0.0;      // tube radius, m
       int seg = -1;          // segment index of the nearest point
       double grad = 1.0;     // ProbePatch: the length of the depth's gradient along normal (below 1 where the patch spans a fold)
+      double ktW = 0.0;      // ring contact (StaticSurfaceDesign 8 R5): a patch that is one node of a ring: its line grip stiffness per shear modulus, 2 sqrt(2) sqrt(reff / R) W (m); 0 unset
+      double ktS = 0.0;      // ring contact: the sum of ktW over its span's nodes (the damper shared by stiffness, E_ring_fric.py: ct_k = ShearC(Gs ktS) ktW / ktS); 0 unset
    };
 
    // Two parts of one surface pressing a ball (the arms of a fold, a concave corner of a mesh) are two Hertz contacts: their stored energies add, as one depth d = (dA^2.5 + dB^2.5)^0.4 with gradient
@@ -1224,7 +1238,31 @@ namespace RubberContact
       double r = 0.0;   // peak_slope: the distance from the ball's centre to the piece's nearest point, about which n turns as the ball moves (0: a face's inside, n fixed); piece 5a:
                         // signed, < 0 inside a concave surface (a groove's cylinder: -rho, the turn about its axis on the ball's side: Hessian +(I - n n^T - t t^T) / rho)
       V3 t;             // patch_friction (C4): a line piece's unit axis (tube segment, mesh edge inside its ends): n turns by (I - n n^T - t t^T) / r; 0 a joint or vertex
+      double k2 = 0.0;  // static_curves (surface bundle A): the distance's curvature along t, k2' = k2 / (1 + f k2) (k2 the touched surface's principal curvature along t, + convex
+                        // toward the ball; f the distance): the distance's Hessian (I - n n^T - t t^T) / r [r != 0] + k2' t t^T. 0: none (every producer before static_curves)
+      int own = -1;     // ring contact (StaticSurfaceDesign 8 R4): >= 0 a node that is a summed contact with its own depth gradient length and Hessian (OwnTerms()[own]); r, t, k2 unused
    };
+   // ring contact (StaticSurfaceDesign 8 R4): a node whose depth D is a sum's (0.4 kH D^2.5 = V, the line law summed over its span's Gauss nodes): g = |grad D| (below 1: the
+   // span's normals spread), m the sum's M = Hess(D^2.5) / 2.5 on the ball's centre: brief_ringgrad, the exact second derivative of the stored energy (symmetric): m[3 i + j] =
+   // d G_i / d c_j (G = grad(D^2.5) / 2.5; PeakHessian's form). Written by the read beside its nodes (coresurfaces.h FeatureRead), read by MergeBars; thread-local, capacity reused
+   struct OwnTerm
+   {
+      double g = 1.0;
+      double m[9] = {};
+      double reff = 0.0;   // brief_ringgrad 1: the span's fade radius (today's edge blend at its deepest node): the read's reff when it is the top, held per touch with the hit's
+   };
+   inline std::vector<OwnTerm> &OwnTerms()
+   {
+      thread_local std::vector<OwnTerm> v;
+      return v;
+   }
+   // brief_ring2 S3: the ring nodes' grip slopes of the last patch list (TubeProbe::ktG): d ktW / dc (0 .. 2), d ktS / dc (3 .. 5) and (brief_ringpatch) the patch depth's
+   // d dk / dc (6 .. 8); thread-local, capacity reused; copied into the hit's own store by GroupStep::OwnTake
+   inline std::vector<std::array<double, 9>> &KtGrads()
+   {
+      thread_local std::vector<std::array<double, 9>> v;
+      return v;
+   }
 
    // peak_slope (runs/2026-11-22-per-peak plan 2.5a): every node that enters the level form's sum (s = +1 a peak, -1 its pass), for the elastic push's Newton slope taken per
    // peak. MergeBars writes it when it finds 2 or more peaks and empties it otherwise; thread-local, capacity reused (no allocation per step once grown).
@@ -1233,6 +1271,9 @@ namespace RubberContact
       double s, d, r;   // sign, depth (m), turning distance (m, 0 none)
       V3 n;
       V3 t;             // a line piece's unit axis (BarNode::t), 0 none
+      double k2 = 0.0;  // static_curves: the distance's curvature along t (BarNode::k2), 0 none
+      int own = -1;     // ring contact (R4): >= 0 a summed contact whose M = Hess(d^2.5) / 2.5 replaces the r, t, k2 form (PeakHessian): in the thread-local list an index into
+                        // OwnTerms(), in a Hit into its HitPeaks' own store (GroupStep::OwnTake copies it there); -1 every other term
    };
    inline std::vector<PeakTerm> &PeakTerms()
    {
@@ -1243,7 +1284,7 @@ namespace RubberContact
    // (0 a face's inside, -(I - n n^T - t t^T) / r an edge or a vertex) for the averaged push's Newton slope. Thread-local, written beside PeakTerms
    inline PeakTerm &OnePeak()
    {
-      thread_local PeakTerm v { 0.0, 0.0, 0.0, V3(), V3() };
+      thread_local PeakTerm v { 0.0, 0.0, 0.0, V3(), V3(), 0.0 };
       return v;
    }
 
@@ -1251,6 +1292,1249 @@ namespace RubberContact
    // -(j + 1)), patch p's ids id[off[p]] .. id[off[p + 1] - 1]. Written by BarsTriangles / BarsTube beside their patch list; thread-local, capacity reused.
    // Each patch also names its deepest piece's signed geometry (plan 2.5 C1: a patch not pressed at the step's middle is evaluated there from it): kind 0 a face's plane (its
    // depth d - n . (c' - c)), 1 a segment a-b (a shared edge, a tube segment), 2 a point a (a joint, a face's rim point): depth d + dist(c) - dist(c')
+   // ---- surface bundle B (static_curves; runs/2026-12-08-surface-bundle/brief.md B, lead decisions D1-D3; lead B-a 12-08: only arcs of radius a >= the ball's R, where one
+   // nearest point is the contact; a cone and a smaller arc, where the ball conforms to the curve along a line, keep the polygon until that law is decided): a curved static
+   // feature read as its declared shape (coresurfaces.h builds them from the cuts' declared rims, meshholes.h DrawnHole::curves). The cut's top is the plane z = const, its walls
+   // vertical. Per kind:
+   // 0 a circle edge: centre c (its plane z = c.z), radius a, the arc from angle a0 counter-clockwise by da (>= 2 pi: whole); foot q = c + a e_rho(phi) of c's plan angle phi (in the
+   //   arc; outside it the arc's end is an edge's end); sharp across (r = f), along it the surface curvature k2 = -kappa (n . N) = n_rho / a (D1), k2' = n_rho / rho_c. Its sides
+   //   (nSide, up to 2): each the unit direction into that face normal to the edge as (e_rho, z) components sr, sz (the normal-cone rule: it presses where (c - q) . side <= 0 for
+   //   each), and that face's normal toward the open side (nr, nz) for the blend across it. rPoly: the polygon the cut emitted there, its vertices' radius (a tangent polygon's > a):
+   //   the top region's outline is decided by the true circle within it (CurveDecides)
+   // 1 a hole wall: the concave vertical cylinder about c's vertical, radius a, from z0 to z1, the arc's angles; it holds c where c's angle is in the arc and z0 <= c.z <= z1: distance
+   //   a - rho, normal -e_rho, the groove's form r = -rho, t = z, k2' = 0
+   // 4 a rim loop (brief_ring2 L1): the closed loop *loop (RimLoop, below): lines and circle arcs, each segment's sides its own (LoopSeg); read as a ring (LoopSpansOf), its point
+   //   foot the loop's nearest point (sharp, the segment's sides), the top region's outline decided by it (CurveDecides). c, a, a0, da, sr .. nz unused
+   struct RimLoop;
+   struct CurveShape
+   {
+      int kind = 0;
+      V3 c;
+      double a = 0.0, a0 = 0.0, da = 0.0, z0 = 0.0, z1 = 0.0, rPoly = 0.0;
+      double ai = 0.0;   // kind 2 (brief_ring2 K): the cone's inner radius at z0 (a the outer at z1)
+      int nSide = 0;
+      double sr[2] = { 0.0, 0.0 }, sz[2] = { 0.0, 0.0 }, nr[2] = { 0.0, 0.0 }, nz[2] = { 0.0, 0.0 };
+      V3 lo, hi;   // its box (the tree's), with a 0.1 mm margin
+      // part G2: a circle edge's frame: its plane's unit normal u and in-plane axes e1, e2 (angles from e1 toward e2); (e_rho, z) components above are on (e_rho, u). The cuts'
+      // rims: the world's (z up). A border chain's arc (an exact author shape meeting a flat region): the region's plane. regionOut: the region the arc bounds lies outside the
+      // circle (+1, a cut's top) or inside it (-1). bLo > 0: CurveDecides' band in radius is [bLo, bHi] (a chain arc: from its chord, a cos(da / 2), to a); 0: up to rPoly (a cut)
+      V3 u = V3(0.0, 0.0, 1.0), e1 = V3(1.0, 0.0, 0.0), e2 = V3(0.0, 1.0, 0.0);
+      int regionOut = 1;
+      double bLo = 0.0, bHi = 0.0;
+      std::shared_ptr<const RimLoop> loop;   // kind 4 (brief_ring2 L1): its loop (built at load, shared by copies; never changed after)
+   };
+   // a curved feature's foot at c: q its nearest point, f = |c - q| (a wall: a - rho), n (surface -> c), the node's r, t and k2' (BarNode), the surface's principal curvatures for
+   // the Hertz radius (k1s across, k2s along, + convex toward the ball; a sharp edge's across left to the caller's blend over the side normals nf[0 .. nSide)), cone: c inside its
+   // normal cone (an edge: every side's test; a wall: on its open side)
+   struct CurveFoot
+   {
+      V3 q, n, t;
+      double f = 0.0, r = 0.0, k2 = 0.0, k1s = 0.0, k2s = 0.0;
+      bool cone = false, sharp = false;
+      int nSide = 0;
+      V3 nf[2];
+   };
+   inline double CurveAngOff(const double phi, const double a0)   // phi - a0 in [0, 2 pi)
+   {
+      constexpr double k2Pi = 6.283185307179586;
+      double d = std::fmod(phi - a0, k2Pi);
+      return d < 0.0 ? d + k2Pi : d;
+   }
+   // ---- rim loop (brief_ring2 L1, L2; StaticSurfaceDesign 8 R1, R2): a cut's rim as ONE closed loop of segments in the horizontal plane z, counter-clockwise around the hole (the
+   // hole on its left): straight sides (lines) and circle arcs (rounded corners, slot ends, the slot ramp's parabola as a chain of arcs). At each point: tg the direction of travel,
+   // out = (tg.y, -tg.x, 0) the unit plan normal into the top, z up; each segment's sides (up to 2) as (out, z) components (as CurveShape's sr, sz, nr, nz on (e_rho, u))
+   struct LoopSeg
+   {
+      int kind = 0;   // 0 a line from p0 along the unit t, 1 a circle arc: centre cc (z the loop's), radius r, from angle a0 by the signed sweep da (+ counter-clockwise)
+      V3 p0, t, cc;
+      double r = 0.0, a0 = 0.0, da = 0.0, len = 0.0, s0 = 0.0;   // len its length, s0 its start's arc length on the loop
+      int nSide = 0;
+      double sr[2] = { 0.0, 0.0 }, sz[2] = { 0.0, 0.0 }, nr[2] = { 0.0, 0.0 }, nz[2] = { 0.0, 0.0 };
+   };
+   struct RimLoop
+   {
+      std::vector<LoopSeg> seg;
+      double z = 0.0, len = 0.0, band = 0.0;           // its plane, its length, CurveDecides' band (the cut's polygon lies within band of it)
+      double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;   // its plan box
+   };
+   inline V3 LoopOut(const V3 &tg) { return V3(tg.y, -tg.x, 0.0); }
+   // segment g's point at u (0 .. len along it) and its direction of travel
+   inline void LoopSegAt(const LoopSeg &g, const double z, const double u, V3 &q, V3 &tg)
+   {
+      if (g.kind == 0)
+      {
+         q = g.p0 + g.t * u;
+         tg = g.t;
+         return;
+      }
+      const double sg = g.da >= 0.0 ? 1.0 : -1.0, th = g.a0 + sg * u / g.r, ct = std::cos(th), st = std::sin(th);
+      q = V3(g.cc.x + g.r * ct, g.cc.y + g.r * st, z);
+      tg = V3(-st * sg, ct * sg, 0.0);
+   }
+   // the loop's point at arc length s (modulo its length): its segment's index
+   inline int LoopAt(const RimLoop &L, double s, V3 &q, V3 &tg)
+   {
+      s = std::fmod(s, L.len);
+      if (s < 0.0)
+         s += L.len;
+      int i = 0;
+      const int n = (int)L.seg.size();
+      while (i + 1 < n && s >= L.seg[(size_t)i + 1].s0)
+         i++;
+      const LoopSeg &g = L.seg[(size_t)i];
+      LoopSegAt(g, L.z, std::min(std::max(s - g.s0, 0.0), g.len), q, tg);
+      return i;
+   }
+   // segment g's nearest point to c over u in [u0, u1]: its u (closed form: a line's projection, an arc's angle; else the nearer end)
+   inline double LoopSegNearest(const LoopSeg &g, const double z, const V3 &c, const double u0, const double u1)
+   {
+      if (g.kind == 0)
+         return std::min(std::max((c - g.p0).Dot(g.t), u0), u1);
+      const double dx = c.x - g.cc.x, dy = c.y - g.cc.y;
+      if (dx * dx + dy * dy > 1e-24)
+      {
+         const double sg = g.da >= 0.0 ? 1.0 : -1.0, off = CurveAngOff(sg * (std::atan2(dy, dx) - g.a0), 0.0) * g.r;
+         if (off >= u0 && off <= u1)
+            return off;
+      }
+      V3 q0, q1, tg;
+      LoopSegAt(g, z, u0, q0, tg);
+      LoopSegAt(g, z, u1, q1, tg);
+      return (c - q0).Dot(c - q0) <= (c - q1).Dot(c - q1) ? u0 : u1;
+   }
+   // the loop's nearest point to c: segment, u, point, direction
+   inline int LoopNearest(const RimLoop &L, const V3 &c, double &u, V3 &q, V3 &tg)
+   {
+      int best = -1;
+      double bd = INFINITY;
+      for (int i = 0; i < (int)L.seg.size(); i++)
+      {
+         const LoopSeg &g = L.seg[(size_t)i];
+         const double ui = LoopSegNearest(g, L.z, c, 0.0, g.len);
+         V3 qi, ti;
+         LoopSegAt(g, L.z, ui, qi, ti);
+         if (const double d2 = (c - qi).Dot(c - qi); d2 < bd)
+         {
+            bd = d2;
+            best = i;
+            u = ui;
+            q = qi;
+            tg = ti;
+         }
+      }
+      return best;
+   }
+   constexpr double kRingAxis = 1e-9;   // (brief_ring2 S1) m: below it the azimuth slope e_phi / rho is replaced by its limit at the axis (brief_axis: CurveFootOf's foot at e1)
+   // c's foot on the shape (false: none: a wall not holding c, or with ends false an edge's foot off its arc). ends: an edge's foot off its arc taken at the arc's
+   // nearer end (the nearest point: PieceGeo and FeatureNearest). brief_axis: c within kRingAxis of the axis: the foot at the frame's e1 (azimuth 0), as the ring read's axis
+   // limit (every azimuth at one distance there, so the choice does not change f)
+   inline bool CurveFootOf(const CurveShape &s, const V3 &c, CurveFoot &o, const bool ends = false)
+   {
+      constexpr double k2Pi = 6.283185307179586;
+      o = CurveFoot();
+      if (s.kind == 4)   // brief_ring2 L1: a rim loop: its nearest point, sharp, the segment's sides (the normal-cone rule at the foot)
+      {
+         const RimLoop &L = *s.loop;
+         double u = 0.0;
+         V3 tg;
+         const int i = LoopNearest(L, c, u, o.q, tg);
+         if (i < 0)
+            return false;
+         const LoopSeg &g = L.seg[(size_t)i];
+         const V3 dv = c - o.q;
+         o.f = dv.Length();
+         if (!(o.f > 1e-12))
+            return false;
+         o.n = dv / o.f;
+         o.t = tg;
+         o.r = o.f;
+         o.sharp = true;
+         if (g.kind == 1)   // (an arc: the curvature along it, as kind 0's)
+         {
+            const V3 er = V3(o.q.x - g.cc.x, o.q.y - g.cc.y, 0.0) / g.r;
+            const double nRho = o.n.Dot(er), rhoC = g.r + o.f * nRho;
+            o.k2s = nRho / g.r;
+            o.k2 = std::abs(rhoC) > 1e-12 ? nRho / rhoC : o.k2s / (1.0 + o.f * o.k2s);
+         }
+         const V3 out = LoopOut(tg), ez(0.0, 0.0, 1.0);
+         o.cone = true;
+         o.nSide = g.nSide;
+         for (int k = 0; k < g.nSide; k++)
+         {
+            o.cone = o.cone && dv.Dot(out * g.sr[k] + ez * g.sz[k]) <= 0.0;
+            o.nf[k] = out * g.nr[k] + ez * g.nz[k];
+         }
+         return true;
+      }
+      const V3 dc = c - s.c;
+      const double dx = dc.Dot(s.e1), dy = dc.Dot(s.e2), rho = std::sqrt(dx * dx + dy * dy);   // (part G2: in its frame; the world's for a cut)
+      double phi = rho > kRingAxis ? std::atan2(dy, dx) : 0.0;   // (brief_axis: on the axis every azimuth at one distance: e1's)
+      if (s.da < k2Pi - 1e-12 && CurveAngOff(phi, s.a0) > s.da)
+      {
+         if (!ends || s.kind != 0)
+            return false;
+         const double off = CurveAngOff(phi, s.a0);
+         phi = off - s.da < k2Pi - off ? s.a0 + s.da : s.a0;   // (the nearer end)
+      }
+      const V3 er = s.e1 * std::cos(phi) + s.e2 * std::sin(phi), ep = s.e2 * std::cos(phi) - s.e1 * std::sin(phi), ez = s.u;
+      if (s.kind == 0)
+      {
+         o.q = V3(s.c.x, s.c.y, s.c.z) + er * s.a;
+         const V3 dv = c - o.q;
+         o.f = dv.Length();
+         if (!(o.f > 1e-12))
+            return false;
+         o.n = dv / o.f;
+         o.t = ep;
+         o.r = o.f;
+         o.sharp = true;
+         const double nRho = o.n.Dot(er), rhoC = s.a + o.f * nRho;
+         o.k2s = nRho / s.a;
+         o.k2 = std::abs(rhoC) > 1e-12 ? nRho / rhoC : o.k2s / (1.0 + o.f * o.k2s);
+         o.cone = true;
+         o.nSide = s.nSide;
+         for (int k = 0; k < s.nSide; k++)
+         {
+            o.cone = o.cone && dv.Dot(er * s.sr[k] + ez * s.sz[k]) <= 0.0;
+            o.nf[k] = er * s.nr[k] + ez * s.nz[k];
+         }
+         return true;
+      }
+      if (s.kind == 2)   // brief_ring2 K: a cone: the foot on its generator in c's half-plane (holds where it lies on the segment, c on the open side); r 0 across, along it k2s = m_rho / rq
+      {
+         const double gr = s.a - s.ai, gz = s.z1 - s.z0, gl = std::sqrt(gr * gr + gz * gz), tr = (rho - s.ai) * gr + (c.z - s.z0) * gz, spf = tr / (gl * gl);
+         if (!(gl > 0.0) || spf < 0.0 || spf > 1.0)
+            return false;
+         const double rq = s.ai + spf * gr, zq = s.z0 + spf * gz, mr = -gz / gl, mz = gr / gl;
+         o.q = V3(s.c.x, s.c.y, 0.0) + er * rq + V3(0.0, 0.0, zq);
+         o.f = (rho - rq) * mr + (c.z - zq) * mz;
+         o.n = er * mr + V3(0.0, 0.0, mz);
+         o.t = ep;
+         o.r = 0.0;
+         o.k2s = mr / rq;
+         o.k2 = mr / rho;
+         o.cone = o.f > 1e-12;
+         return true;
+      }
+      if (c.z < s.z0 || c.z > s.z1)   // kind 1, a wall
+         return false;
+      o.q = V3(s.c.x, s.c.y, c.z) + er * s.a;
+      o.f = s.a - rho;
+      o.n = er * -1.0;
+      o.t = ez;
+      o.r = -rho;
+      o.k1s = -1.0 / s.a;
+      o.cone = o.f > 1e-12;
+      return true;
+   }
+   inline V3 CurveNearest(const CurveShape &s, const V3 &c)   // the nearest point (PieceGeo kind 6): its foot, an edge's off its arc at the nearer end; none: the shape's centre
+   {
+      CurveFoot f;
+      if (CurveFootOf(s, c, f, true))
+         return f.q;
+      if (s.kind == 4)   // (c on the loop)
+      {
+         double u;
+         V3 q, tg;
+         return LoopNearest(*s.loop, c, u, q, tg) >= 0 ? q : c;
+      }
+      if (s.kind == 0)   // ring contact: c on a circle edge's axis: every point of the circle at one distance (its arc's start taken)
+         return s.c + (s.e1 * std::cos(s.a0) + s.e2 * std::sin(s.a0)) * s.a;
+      return s.c;
+   }
+   // the one copy of the top outline's curve rule (lead 24's circle rule, D3; RegionHoldsEval and RegionNearest): within a top rim's band, a circle edge's arc angles inside its
+   // polygon's vertex radius, the true circle and not the cut's polygon decides: holds where |p - centre| >= a; true: c lies in the band (holds set)
+   inline bool CurveDecides(const CurveShape &s, const V3 &c, bool &holds)
+   {
+      if (s.kind == 4)   // brief_ring2 L1: a rim loop: within its band (plan distance) the loop decides: the top holds outside it (the side of every segment's out; at a corner any)
+      {
+         const RimLoop &L = *s.loop;
+         if (c.x < L.x0 - L.band || c.x > L.x1 + L.band || c.y < L.y0 - L.band || c.y > L.y1 + L.band)
+            return false;
+         const V3 p(c.x, c.y, L.z);
+         double bd = INFINITY, dot = -INFINITY;
+         for (const LoopSeg &g : L.seg)
+         {
+            V3 q, tg;
+            LoopSegAt(g, L.z, LoopSegNearest(g, L.z, p, 0.0, g.len), q, tg);
+            const double d = (p - q).Length(), dt = (p - q).Dot(LoopOut(tg));
+            if (d < bd - 1e-15)
+            {
+               bd = d;
+               dot = dt;
+            }
+            else if (d <= bd + 1e-15)
+               dot = std::max(dot, dt);
+         }
+         if (bd > L.band)
+            return false;
+         holds = dot >= 0.0;
+         return true;
+      }
+      const V3 dc = c - s.c;
+      const double dx = dc.Dot(s.e1), dy = dc.Dot(s.e2), rho = std::sqrt(dx * dx + dy * dy);   // (part G2: in its frame)
+      if (s.kind != 0 || (s.bLo > 0.0 ? rho < s.bLo || rho > s.bHi : rho > s.rPoly) || (s.da < 6.283185307179586 - 1e-12 && CurveAngOff(std::atan2(dy, dx), s.a0) > s.da))
+         return false;
+      holds = s.regionOut > 0 ? rho >= s.a : rho <= s.a;   // (part G2: a region inside the arc holds within it)
+      return true;
+   }
+   // ---- ring contact (StaticSurfaceDesign 8 R1, R2; P6Design 2 out of hold; paper runs/2026-12-05-ring/ring_core.py Ring.nodes): a circle edge (CurveShape kind 0) read as a
+   // line, not a point. Its touching span in closed form: |c - q(phi)|^2 = rho^2 + a^2 + dz^2 - 2 a rho cos(phi - phi_c) < R^2 where cos(phi - phi_c) > cm = (rho^2 + a^2 + dz^2 - R^2)
+   // / (2 a rho) (cm <= -1 or rho 0 with the whole circle within R: every azimuth), cut to the edge's arc (a whole circle: one span; an arc: its part of the span, two pieces when
+   // the span wraps past the arc's gap). Each connected span is one contact with 3 Gauss nodes over each half of its arc length (below; q its point, n = (c - q) / |c - q|, W its length, delta =
+   // R - |c - q|). The ring presses only while c is inside the edge's normal cone at c's own azimuth (the point read's rule at the foot (CurveFootOf); on the axis every azimuth
+   // is the foot): the top region holds c beyond the circle (CurveDecides), the ring inside it, the wall below it, so each pressing direction is read once
+   struct RingNode
+   {
+      V3 q, n;
+      double W = 0.0, f = 0.0, delta = 0.0;   // its arc length (m), |c - q|, R - |c - q|
+      double th = 0.0;   // its parameter: a circle's angle, a loop's arc length (brief_ring2 S: its slope)
+      int seg = -1;      // a loop's segment (its sides), -1 a circle
+      V3 o;              // a loop's out at it (the unit plan normal into the top)
+      V3 gen;            // a cone's (brief_ring2 K): the unit generator at it (the foot slides along it: n turns by (I - n n^T - gen gen^T) / f); 0 a circle or a loop
+      // its place in its interval [A, B] (the parameter's: a circle's or cone's angle, a loop segment's u): th = (A + B) / 2 + hw g_q, W = hw w_q J (gq the Gauss node 0 .. 2;
+      // J the length per parameter: a circle's radius, a loop's 1, a cone's rq); dA, dB the ends' slopes on the centre and hA, hB their second derivatives (3 x 3, symmetric;
+      // brief_ringgrad: 0 a fixed end)
+      double hw = 0.0, u = 0.0;   // (u: a loop node's parameter on its segment)
+      int gq = 0;
+      V3 dA, dB;
+      double hA[9] = {}, hB[9] = {};
+   };
+   struct RingSpan
+   {
+      static constexpr int kN = 6;            // (a circle's and a cone's nodes per span: 3 on each side of the ball's azimuth)
+      int n0 = 0, nn = 0;                     // its nodes in the read's node list (RingSpansOf's nodes)
+      double lo = 0.0, mid = 0.0, hi = 0.0;   // (brief_ring2 S) its parameter's ends and the split between its halves (the ball's azimuth, a loop's deepest point)
+      bool closed = false;                    // the whole loop or circle touching
+   };
+   constexpr int kRingSpans = 4;   // a read's spans of one ring at most (a circle or an arc: 2; a loop: its separate spans, the first 4 in loop order)
+   // brief_ringgrad: a ring node's local function at its parameter th (a circle's or cone's angle, a loop segment's u) and the centre c: h = |c - q(th)|^2 (a cone: c's squared
+   // distance to its generator line at th) and the length per parameter J, with their first and second partials in (th, c) (J's second in c is 0 for every kind)
+   struct RingLoc
+   {
+      double h = 0.0, hT = 0.0, hTT = 0.0, J = 1.0, JT = 0.0, JTT = 0.0;
+      V3 hC, hCT, JC, JCT;
+      double hCC[9] = {};
+   };
+   inline double V3c(const V3 &v, const int i) { return i == 0 ? v.x : i == 1 ? v.y : v.z; }
+   inline void RingLocAt(const CurveShape &s, const int seg, const double th, const V3 &c, RingLoc &L)
+   {
+      const double ct = std::cos(th), st = std::sin(th);
+      const V3 er = s.e1 * ct + s.e2 * st, ep = s.e2 * ct - s.e1 * st;
+      for (int e = 0; e < 9; e++)
+         L.hCC[e] = e % 4 == 0 ? 2.0 : 0.0;
+      if (s.kind == 2)   // a cone: d = c - P0(th) (P0 its generator's start), g its unit generator, p = d . g; h = d . d - p^2, J = rq = ai + p gr / gl
+      {
+         const double gr = s.a - s.ai, gz = s.z1 - s.z0, gl = std::sqrt(gr * gr + gz * gz), k = gr / gl;
+         const V3 ez(0.0, 0.0, 1.0), d = c - (V3(s.c.x, s.c.y, s.z0) + er * s.ai), g = (er * gr + ez * gz) / gl;
+         const V3 dT = ep * -s.ai, dTT = er * s.ai, gT = ep * k, gTT = er * -k;
+         const double p = d.Dot(g), pT = dT.Dot(g) + d.Dot(gT), pTT = dTT.Dot(g) + 2.0 * dT.Dot(gT) + d.Dot(gTT);
+         L.h = d.Dot(d) - p * p;
+         L.hC = (d - g * p) * 2.0;
+         for (int a = 0; a < 3; a++)
+            for (int b = 0; b < 3; b++)
+               L.hCC[3 * a + b] -= 2.0 * V3c(g, a) * V3c(g, b);
+         L.hT = 2.0 * d.Dot(dT) - 2.0 * p * pT;
+         L.hCT = (dT - g * pT - gT * p) * 2.0;
+         L.hTT = 2.0 * (dT.Dot(dT) + d.Dot(dTT)) - 2.0 * (pT * pT + p * pTT);
+         L.J = s.ai + p * k;
+         L.JC = g * k;
+         L.JT = pT * k;
+         L.JCT = gT * k;
+         L.JTT = pTT * k;
+         return;
+      }
+      V3 q, qt, qtt;
+      L.J = 1.0;
+      if (s.kind == 4)
+      {
+         const LoopSeg &g = s.loop->seg[(size_t)seg];
+         LoopSegAt(g, s.loop->z, th, q, qt);
+         if (g.kind == 1)
+            qtt = V3(g.cc.x - q.x, g.cc.y - q.y, 0.0) / (g.r * g.r);
+      }
+      else
+      {
+         q = s.c + er * s.a;
+         qt = ep * s.a;
+         qtt = er * -s.a;
+         L.J = s.a;
+      }
+      const V3 d = c - q;
+      L.h = d.Dot(d);
+      L.hC = d * 2.0;
+      L.hT = -2.0 * d.Dot(qt);
+      L.hCT = qt * -2.0;
+      L.hTT = 2.0 * qt.Dot(qt) - 2.0 * d.Dot(qtt);
+      L.JT = L.JTT = 0.0;
+      L.JC = L.JCT = V3();
+   }
+   // brief_ringgrad: a span end's slope D and second derivative D2 on the ball's centre (0 a fixed end). Free (where phi(th, c) = 0: the depth's zero, h = R^2, or a cone's foot
+   // limit, J = ai): implicit, D = -phi_c / phi_t, D2 = -(phi_cc + phi_ct D^T + D phi_ct^T + phi_tt D D^T) / phi_t. The ball's azimuth: D = e_phi / rho, D2 = -(e_r e_phi^T +
+   // e_phi e_r^T) / rho^2
+   struct RingEnd
+   {
+      V3 D;
+      double D2[9] = {};
+   };
+   inline RingEnd RingEndFree(const CurveShape &s, const int seg, const double th, const V3 &c, const bool foot)
+   {
+      RingEnd e;
+      RingLoc L;
+      RingLocAt(s, seg, th, c, L);
+      const double fT = foot ? L.JT : L.hT, fTT = foot ? L.JTT : L.hTT;
+      const V3 fC = foot ? L.JC : L.hC, fCT = foot ? L.JCT : L.hCT;
+      if (!(std::abs(fT) > 1e-300))
+         return e;
+      e.D = fC * (-1.0 / fT);
+      for (int a = 0; a < 3; a++)
+         for (int b = 0; b < 3; b++)
+            e.D2[3 * a + b] = -((foot ? 0.0 : L.hCC[3 * a + b]) + V3c(fCT, a) * V3c(e.D, b) + V3c(e.D, a) * V3c(fCT, b) + fTT * V3c(e.D, a) * V3c(e.D, b)) / fT;
+      return e;
+   }
+   inline RingEnd RingEndAzimuth(const V3 &e1, const V3 &e2, const V3 &dc)
+   {
+      RingEnd e;
+      const double x = dc.Dot(e1), y = dc.Dot(e2), rho = std::sqrt(x * x + y * y);
+      if (!(rho > 1e-12))
+         return e;
+      const V3 er = (e1 * x + e2 * y) / rho, ep = (e2 * x - e1 * y) / rho;
+      e.D = ep / rho;
+      for (int a = 0; a < 3; a++)
+         for (int b = 0; b < 3; b++)
+            e.D2[3 * a + b] = -(V3c(er, a) * V3c(ep, b) + V3c(ep, a) * V3c(er, b)) / (rho * rho);
+      return e;
+   }
+   inline RingEnd RingEndMean(const RingEnd &a, const RingEnd &b)
+   {
+      RingEnd e;
+      e.D = (a.D + b.D) * 0.5;
+      for (int k = 0; k < 9; k++)
+         e.D2[k] = 0.5 * (a.D2[k] + b.D2[k]);
+      return e;
+   }
+   inline void RingNodeEnds(RingNode &nd, const RingEnd &A, const RingEnd &B)
+   {
+      nd.dA = A.D;
+      nd.dB = B.D;
+      for (int k = 0; k < 9; k++)
+      {
+         nd.hA[k] = A.D2[k];
+         nd.hB[k] = B.D2[k];
+      }
+   }
+   inline int LoopSpansOf(const CurveShape &s, const V3 &c, const double R, RingSpan *sp, std::vector<RingNode> &nds);
+   inline int ConeSpansOf(const CurveShape &s, const V3 &c, const double R, RingSpan *sp, std::vector<RingNode> &nds, bool &fail);
+   // each span's nodes appended to nds (RingSpan n0, nn); fail: a cone's guard (ConeSpansOf)
+   inline int RingSpansOf(const CurveShape &s, const V3 &c, const double R, RingSpan *sp, std::vector<RingNode> &nds, bool &fail)
+   {
+      constexpr double k2Pi = 6.283185307179586, kPi = 3.141592653589793;
+      fail = false;
+      if (s.kind == 4)
+         return LoopSpansOf(s, c, R, sp, nds);
+      if (s.kind == 2)
+         return ConeSpansOf(s, c, R, sp, nds, fail);
+      if (s.kind != 0)
+         return 0;
+      const V3 dc = c - s.c;
+      const double dx = dc.Dot(s.e1), dy = dc.Dot(s.e2), dz = dc.Dot(s.u), rho = std::sqrt(dx * dx + dy * dy);   // (part G2: in its frame)
+      const bool axis = !(rho > 1e-12);
+      const double phiC = axis ? s.a0 : std::atan2(dy, dx);
+      const bool whole = s.da >= k2Pi - 1e-12;
+      if (!whole && CurveAngOff(phiC, s.a0) > s.da && !axis)
+         return 0;   // (c's azimuth off the arc: as the point read, the arc's neighbours read it)
+      {
+         const V3 er = s.e1 * std::cos(phiC) + s.e2 * std::sin(phiC), ez = s.u, dv = c - (V3(s.c.x, s.c.y, s.c.z) + er * s.a);
+         for (int k = 0; k < s.nSide; k++)   // the normal cone at c's own azimuth
+            if (dv.Dot(er * s.sr[k] + ez * s.sz[k]) > 0.0)
+               return 0;
+      }
+      const double A = rho * rho + s.a * s.a + dz * dz, B = 2.0 * s.a * rho;
+      double half;   // the span's half angle about phi_c
+      if (axis || A - R * R <= -B)
+         half = kPi;
+      else
+      {
+         const double cm = (A - R * R) / B;
+         if (cm >= 1.0)
+            return 0;
+         half = std::acos(cm);
+      }
+      double lo[2], hi[2];   // spans in angle off a0 (an arc) or about phi_c (a whole circle)
+      int ns = 0;
+      if (whole)
+      {
+         lo[0] = phiC - half;
+         hi[0] = phiC + half;
+         ns = 1;
+      }
+      else if (half >= kPi)
+      {
+         lo[0] = s.a0;
+         hi[0] = s.a0 + s.da;
+         ns = 1;
+      }
+      else
+      {
+         const double oc = axis ? 0.0 : CurveAngOff(phiC, s.a0);
+         const double l0 = std::max(0.0, oc - half), h0 = std::min(s.da, oc + half);
+         if (h0 > l0)
+         {
+            lo[ns] = s.a0 + l0;
+            hi[ns] = s.a0 + h0;
+            ns++;
+         }
+         // the span's part past the arc's gap, wrapped by 2 pi (below 0 or above 2 pi; never both, the span being shorter than 2 pi): a second, separate span
+         double l1 = 0.0, h1 = 0.0;
+         if (oc - half < 0.0)
+         {
+            l1 = oc - half + k2Pi;
+            h1 = s.da;
+         }
+         else if (oc + half > k2Pi)
+         {
+            l1 = 0.0;
+            h1 = std::min(s.da, oc + half - k2Pi);
+         }
+         if (h1 > l1)
+         {
+            lo[ns] = s.a0 + l1;
+            hi[ns] = s.a0 + h1;
+            ns++;
+         }
+      }
+      // brief_ringgrad: the ends' slopes and second derivatives (RingEnd): phi_c's (0 on the axis); a span's own end (the depth's zero, inside the arc) by its implicit form; an
+      // arc's end fixed
+      const RingEnd eAz = axis ? RingEnd() : RingEndAzimuth(s.e1, s.e2, dc);
+      // the nodes: ring_core's form (Ring.nodes: 3 Gauss nodes over the half span on each side of the ball's azimuth, its mirror twins), so the node set of a whole ring is the
+      // same for phi_c and phi_c + pi (no jump of the sum as c crosses the axis; a 3-node rule over the whole span jumped there: coder's check of these formulas against central
+      // differences, 5 % of the push sideways at the centre) and a cos(phi - phi_c) term integrates exactly. A span cut by its arc: each side its own length; a wrapped span (not
+      // holding phi_c): split at its middle
+      static const double gt[3] = { -0.7745966692414834, 0.0, 0.7745966692414834 }, gw[3] = { 5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0 };
+      for (int j = 0; j < ns; j++)
+      {
+         double sp0 = 0.5 * (lo[j] + hi[j]);
+         if (whole)
+            sp0 = phiC;
+         else if (!axis)
+         {
+            const double oc = CurveAngOff(phiC, s.a0), l = lo[j] - s.a0, h = hi[j] - s.a0;
+            if (oc >= l && oc <= h)
+               sp0 = s.a0 + oc;
+         }
+         sp[j].lo = lo[j];
+         sp[j].mid = sp0;
+         sp[j].hi = hi[j];
+         sp[j].closed = whole && half >= kPi;
+         RingEnd eLo, eMid, eHi;
+         {   // (the ends: a whole circle's phi_c -+ half; an arc's end where the span's own (inside the arc), else fixed; the split phi_c where it holds it)
+            const double oc = axis ? 0.0 : CurveAngOff(phiC, s.a0), l = lo[j] - s.a0, h = hi[j] - s.a0;
+            if (whole)
+            {
+               eLo = half < kPi ? RingEndFree(s, -1, lo[j], c, false) : eAz;
+               eHi = half < kPi ? RingEndFree(s, -1, hi[j], c, false) : eAz;
+               eMid = eAz;
+            }
+            else
+            {
+               if (half < kPi && l > 0.0)
+                  eLo = RingEndFree(s, -1, lo[j], c, false);
+               if (half < kPi && h < s.da)
+                  eHi = RingEndFree(s, -1, hi[j], c, false);
+               eMid = !axis && oc >= l && oc <= h ? eAz : RingEndMean(eLo, eHi);
+            }
+         }
+         sp[j].n0 = (int)nds.size();
+         sp[j].nn = RingSpan::kN;
+         for (int k = 0; k < RingSpan::kN; k++)
+         {
+            nds.emplace_back();
+            RingNode &nd = nds.back();
+            const double a = k < 3 ? lo[j] : sp0, b = k < 3 ? sp0 : hi[j], hw = 0.5 * (b - a);   // (its half: lo .. split, split .. hi)
+            const double ph = 0.5 * (a + b) + hw * gt[k % 3];
+            nd.hw = hw;
+            nd.gq = k % 3;
+            RingNodeEnds(nd, k < 3 ? eLo : eMid, k < 3 ? eMid : eHi);
+            nd.q = s.c + (s.e1 * std::cos(ph) + s.e2 * std::sin(ph)) * s.a;
+            const V3 dv = c - nd.q;
+            const double f2 = dv.Dot(dv);
+            nd.f = std::sqrt(f2);
+            nd.delta = (R * R - f2) / (R + nd.f);   // (no cancellation)
+            nd.n = nd.f > 1e-300 ? dv / nd.f : V3(0.0, 0.0, 1.0);
+            nd.W = hw * gw[k % 3] * s.a;
+            nd.th = ph;
+            nd.seg = -1;
+         }
+      }
+      return ns;
+   }
+   // brief_ring2 L2: a rim loop's touching spans (CurveShape kind 4). Per segment in closed form (a line: the quadratic |c - p0 - t u|^2 < R^2; an arc: cos(phi - phi_c) > cm, as
+   // the circle's), each piece flagged where the depth is positive at the segment's start or end; pieces joined across a segment end where both are (and across the loop's start).
+   // Each connected span one contact: the normal-cone rule at its deepest point (the nearest point of its pieces, closed form per piece; the point read's rule at the foot).
+   // Its nodes (lead 12-08, the composite rule): each piece (a segment's touched interval: its ends where the depth is 0 by the closed form, or the segment's own ends) carries
+   // 3 Gauss nodes of its own; an interval end moves continuously (ds/dc = n / (n . tg) where the depth is 0; a segment's end is fixed), a piece appearing has zero length; a
+   // closed span (the whole loop touching) needs no anchor
+   inline int LoopSpansOf(const CurveShape &s, const V3 &c, const double R, RingSpan *sp, std::vector<RingNode> &nds)
+   {
+      constexpr double k2Pi = 6.283185307179586;
+      const RimLoop &L = *s.loop;
+      const int n = (int)L.seg.size();
+      if (n == 0 || !(L.len > 0.0))
+         return 0;
+      struct Piece
+      {
+         int seg;
+         double u0, u1;
+         bool atS, atE;
+      };
+      thread_local std::vector<Piece> pc;
+      pc.clear();
+      for (int i = 0; i < n; i++)
+      {
+         const LoopSeg &g = L.seg[(size_t)i];
+         if (g.kind == 0)
+         {
+            const V3 w = c - g.p0;
+            const double b = w.Dot(g.t), disc = b * b - (w.Dot(w) - R * R);
+            if (!(disc > 0.0))
+               continue;
+            const double sq = std::sqrt(disc), lo = b - sq, hi = b + sq, u0 = std::max(0.0, lo), u1 = std::min(g.len, hi);
+            if (u1 > u0)
+               pc.push_back({ i, u0, u1, lo < 0.0, hi > g.len });
+            continue;
+         }
+         const double dx = c.x - g.cc.x, dy = c.y - g.cc.y, dz = c.z - L.z, rho = std::sqrt(dx * dx + dy * dy), A = rho * rho + g.r * g.r + dz * dz, B = 2.0 * g.r * rho;
+         const double D = std::abs(g.da);
+         if (!(rho > 1e-12) || A - R * R <= -B)
+         {
+            if (A - R * R < B)   // (every point of the arc within R)
+               pc.push_back({ i, 0.0, g.len, true, true });
+            continue;
+         }
+         const double cm = (A - R * R) / B;
+         if (cm >= 1.0)
+            continue;
+         const double h = std::acos(cm), sg = g.da >= 0.0 ? 1.0 : -1.0, oc = CurveAngOff(sg * (std::atan2(dy, dx) - g.a0), 0.0);
+         const double l0 = std::max(0.0, oc - h), h0 = std::min(D, oc + h);
+         double l1 = 0.0, h1 = 0.0;
+         if (oc - h < 0.0)
+         {
+            l1 = oc - h + k2Pi;
+            h1 = D;
+         }
+         else if (oc + h > k2Pi)
+         {
+            l1 = 0.0;
+            h1 = std::min(D, oc + h - k2Pi);
+         }
+         // (pieces in order along the arc; the two never meet, the span being shorter than 2 pi: the wrapped one starts the arc (its start touching) or ends it (its end touching))
+         if (h1 > l1 && l1 <= 0.0)
+            pc.push_back({ i, 0.0, h1 >= D ? g.len : h1 * g.r, true, oc + h - k2Pi > D });
+         if (h0 > l0)
+            pc.push_back({ i, l0 * g.r, h0 >= D ? g.len : h0 * g.r, oc - h < 0.0, oc + h > D });
+         if (h1 > l1 && l1 > 0.0)
+            pc.push_back({ i, l1 * g.r, g.len, false, true });
+      }
+      if (pc.empty())
+         return 0;
+      // spans: runs of pieces joined across segment ends (piece index ranges, the last wrapping to the first)
+      thread_local std::vector<std::pair<int, int>> run;
+      run.clear();
+      for (int k = 0; k < (int)pc.size(); k++)
+      {
+         if (!run.empty())
+         {
+            const Piece &p = pc[(size_t)run.back().second];
+            if (p.atE && pc[(size_t)k].atS && pc[(size_t)k].seg == p.seg + 1 && p.u1 >= L.seg[(size_t)p.seg].len && pc[(size_t)k].u0 <= 0.0)
+            {
+               run.back().second = k;
+               continue;
+            }
+         }
+         run.emplace_back(k, k);
+      }
+      const Piece &pf = pc.front(), &pl = pc.back();
+      const bool wrap = pf.seg == 0 && pf.atS && pf.u0 <= 0.0 && pl.seg == n - 1 && pl.atE && pl.u1 >= L.seg[(size_t)n - 1].len;
+      bool closed = false;
+      if (wrap && run.size() == 1)
+         closed = true;
+      else if (wrap)   // (the last run continues into the first across the loop's start: one span)
+      {
+         run.front().first = run.back().first;
+         run.pop_back();
+      }
+      int ns = 0;
+      static const double gt[3] = { -0.7745966692414834, 0.0, 0.7745966692414834 }, gw[3] = { 5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0 };
+      for (const std::pair<int, int> &rr : run)
+      {
+         if (ns >= kRingSpans)
+            break;
+         const int k0 = rr.first, k1 = rr.second;
+         // its pieces k0 .. k1 (wrapping past the end): arc lengths, those before the loop's start shifted down by its length
+         const bool wrapped = k0 > k1;
+         const auto sOf = [&](const int k, const double u) { return L.seg[(size_t)pc[(size_t)k].seg].s0 + u - (wrapped && k >= k0 ? L.len : 0.0); };
+         double best = INFINITY, sBest = 0.0;
+         for (int k = k0;; k = (k + 1) % (int)pc.size())
+         {
+            const Piece &p = pc[(size_t)k];
+            const LoopSeg &g = L.seg[(size_t)p.seg];
+            const double u = LoopSegNearest(g, L.z, c, p.u0, p.u1);
+            V3 q, tg;
+            LoopSegAt(g, L.z, u, q, tg);
+            if (const double d2 = (c - q).Dot(c - q); d2 < best)
+            {
+               best = d2;
+               sBest = sOf(k, u);
+            }
+            if (k == k1)
+               break;
+         }
+         double lo = sOf(k0, pc[(size_t)k0].u0), hi = sOf(k1, pc[(size_t)k1].u1);
+         if (closed)
+         {
+            lo = sBest - 0.5 * L.len;
+            hi = sBest + 0.5 * L.len;
+         }
+         {   // the normal cone at the deepest point
+            V3 q, tg;
+            const LoopSeg &g = L.seg[(size_t)LoopAt(L, sBest, q, tg)];
+            const V3 dv = c - q, out = LoopOut(tg), ez(0.0, 0.0, 1.0);
+            bool in = true;
+            for (int k = 0; k < g.nSide && in; k++)
+               in = dv.Dot(out * g.sr[k] + ez * g.sz[k]) <= 0.0;
+            if (!in)
+               continue;
+         }
+         RingSpan &S = sp[ns++];
+         S.lo = lo;
+         S.mid = sBest;
+         S.hi = hi;
+         S.closed = closed;
+         S.n0 = (int)nds.size();
+         // an interval end's slope and second derivative (brief_ringgrad, RingEnd): a segment's end fixed (0); where the depth is 0 (inside the segment) its implicit form
+         const auto endOf = [&](const int sg, const double u) { return u <= 0.0 || u >= L.seg[(size_t)sg].len ? RingEnd() : RingEndFree(s, sg, u, c, false); };
+         for (int k = k0;; k = (k + 1) % (int)pc.size())
+         {
+            const Piece &p = pc[(size_t)k];
+            const LoopSeg &g = L.seg[(size_t)p.seg];
+            int pj = 0;   // (its place among its segment's pieces)
+            for (int x = k - 1; x >= 0 && pc[(size_t)x].seg == p.seg; x--)
+               pj++;
+            const RingEnd eA = endOf(p.seg, p.u0), eB = endOf(p.seg, p.u1);
+            const double hw = 0.5 * (p.u1 - p.u0);
+            for (int q = 0; q < 3; q++)
+            {
+               nds.emplace_back();
+               RingNode &nd = nds.back();
+               const double u = 0.5 * (p.u0 + p.u1) + hw * gt[q];
+               V3 tg;
+               LoopSegAt(g, L.z, u, nd.q, tg);
+               nd.seg = p.seg;
+               nd.o = LoopOut(tg);
+               nd.th = g.s0 + u;
+               const V3 dv = c - nd.q;
+               const double f2 = dv.Dot(dv);
+               nd.f = std::sqrt(f2);
+               nd.delta = (R * R - f2) / (R + nd.f);
+               nd.n = nd.f > 1e-300 ? dv / nd.f : V3(0.0, 0.0, 1.0);
+               nd.W = hw * gw[q];
+               nd.u = u;
+               nd.hw = hw;
+               nd.gq = q;
+               RingNodeEnds(nd, eA, eB);
+            }
+            if (k == k1)
+               break;
+         }
+         S.nn = (int)nds.size() - S.n0;
+      }
+      return ns;
+   }
+   // brief_ring2 K (StaticSurfaceDesign 8 R3): a chamfer's cone (CurveShape kind 2: axis u through c, radius ai at z0 to a at z1, the solid outside and below) read as a ring.
+   // Per azimuth phi (Delta = phi - phi_c, x = cos Delta) the nearest point of the generator line: c's distance^2 to it f(x) = dp(x)^2 + rho^2 (1 - x^2), dp(x) = (rho x - ai) mr
+   // + (zc - z0) mz (m = (mr, mz) the cone's unit normal toward the open side), its foot at sp(x) = ((rho x - ai) gr + (zc - z0) gz) / gl^2 along the generator. The cone presses where
+   // the foot lies inside its generator segment (sp in [0, 1]; its rims, part L, outside it) and f < R^2: at c's azimuth (x = 1) the foot inside and c on the open side, then
+   // |Delta| < h with cos h the larger of the foot's limit (sp = 0) and the root of f = R^2 in x (lead 12-08: closed form: f - R^2 = (alpha x + beta)^2 + rho^2 (1 - x^2) - R^2, a
+   // quadratic concave in x (alpha = rho mr, beta = -ai mr + (zc - z0) mz), its larger root; a negative discriminant or a root outside [xL, 1], which should not happen, is a
+   // failure: fail set, the root clamped; FeatureRead counts, logs and shows it once). Nodes: 3 Gauss nodes on each side of c's azimuth (the circle's mirrored form), each at
+   // its azimuth's foot, its length the parallel's there (rq dphi), its generator gen (the line law along the parallels; across the straight generator the point law: c at reff R)
+   inline int ConeSpansOf(const CurveShape &s, const V3 &c, const double R, RingSpan *sp, std::vector<RingNode> &nds, bool &fail)
+   {
+      constexpr double kPi = 3.141592653589793;
+      fail = false;
+      const V3 dc = c - s.c;
+      const double dx = dc.Dot(s.e1), dy = dc.Dot(s.e2), zc = c.z, rho = std::sqrt(dx * dx + dy * dy);
+      const double gr = s.a - s.ai, gz = s.z1 - s.z0, gl = std::sqrt(gr * gr + gz * gz);
+      if (!(gl > 0.0) || !(gr > 0.0))
+         return 0;
+      const double mr = -gz / gl, mz = gr / gl;
+      const auto dp = [&](const double x) { return (rho * x - s.ai) * mr + (zc - s.z0) * mz; };
+      const auto spOf = [&](const double x) { return ((rho * x - s.ai) * gr + (zc - s.z0) * gz) / (gl * gl); };
+      const auto f = [&](const double x) { const double d = dp(x); return d * d + rho * rho * (1.0 - x * x); };
+      const double sp1 = spOf(1.0);
+      if (sp1 < 0.0 || sp1 > 1.0 || !(dp(1.0) > 1e-12) || !(f(1.0) < R * R))
+         return 0;
+      double xL = -1.0;   // the foot's limit (sp falls with x: gr > 0)
+      if (rho > 1e-12)
+         xL = std::max(-1.0, (s.ai * gr - (zc - s.z0) * gz) / (rho * gr));
+      double x0;
+      if (!(rho > 1e-12) || f(xL) < R * R)
+         x0 = xL;
+      else
+      {
+         const double al = rho * mr, be = -s.ai * mr + (zc - s.z0) * mz, qa = al * al - rho * rho, qb = 2.0 * al * be, qc = be * be + rho * rho - R * R, disc = qb * qb - 4.0 * qa * qc;
+         double x = 1.0;
+         if (!(disc >= 0.0) || qa == 0.0)
+            fail = true;
+         else
+         {
+            const double sq = std::sqrt(disc), qq = -0.5 * (qb + (qb >= 0.0 ? sq : -sq));   // (the stable pair of roots: qq / qa, qc / qq)
+            const double r1 = qq / qa, r2 = qq != 0.0 ? qc / qq : r1;
+            x = std::max(r1, r2);
+            if (!(x >= xL && x <= 1.0))
+               fail = true;
+         }
+         x0 = std::min(1.0, std::max(xL, x));
+      }
+      const double half = rho > 1e-12 ? std::acos(std::min(1.0, std::max(-1.0, x0))) : kPi;
+      if (!(half > 0.0))
+         return 0;
+      const double phiC = rho > 1e-12 ? std::atan2(dy, dx) : 0.0;
+      // brief_ring2 S1: the slopes of phi_c (e_phi / rho) and of the half angle (-dx0 / sin(half)): x0 the foot's limit xL (dxL = -(gz / (rho gr)) z - (xL / rho) e_rho) or the
+      // root of f = R^2 (dx0 = -(df/dc) / (df/dx), df/dc = (2 dp x mr + 2 rho (1 - x^2)) e_rho + 2 dp mz z, df/dx = 2 dp rho mr - 2 rho^2 x); 0 where the whole cone touches
+      // brief_ringgrad: the ends (RingEnd): phi_c's; a free end by its implicit form: the root of f = R^2 (h = R^2) or the foot's limit (sp = 0: J = ai); 0 .. where the whole
+      // cone touches (the ends phi_c -+ pi)
+      const RingEnd eAz = rho > 1e-12 ? RingEndAzimuth(s.e1, s.e2, dc) : RingEnd();
+      RingEnd eLo = eAz, eHi = eAz;
+      static const double gt[3] = { -0.7745966692414834, 0.0, 0.7745966692414834 }, gw[3] = { 5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0 };
+      RingSpan &S = sp[0];
+      S.n0 = (int)nds.size();
+      S.nn = RingSpan::kN;
+      S.lo = phiC - half;
+      S.mid = phiC;
+      S.hi = phiC + half;
+      S.closed = half >= kPi;
+      if (rho > 1e-12 && half < kPi && x0 > -1.0)
+      {
+         eLo = RingEndFree(s, -1, S.lo, c, x0 == xL);
+         eHi = RingEndFree(s, -1, S.hi, c, x0 == xL);
+      }
+      for (int k = 0; k < RingSpan::kN; k++)
+      {
+         nds.emplace_back();
+         RingNode &nd = nds.back();
+         const double a = k < 3 ? S.lo : phiC, b = k < 3 ? phiC : S.hi, hw = 0.5 * (b - a), ph = 0.5 * (a + b) + hw * gt[k % 3];
+         nd.hw = hw;
+         nd.gq = k % 3;
+         RingNodeEnds(nd, k < 3 ? eLo : eAz, k < 3 ? eAz : eHi);
+         const double spk = std::min(1.0, std::max(0.0, spOf(std::cos(ph - phiC)))), rq = s.ai + spk * gr, zq = s.z0 + spk * gz;
+         const V3 er = s.e1 * std::cos(ph) + s.e2 * std::sin(ph);
+         nd.q = V3(s.c.x, s.c.y, 0.0) + er * rq + V3(0.0, 0.0, zq);
+         nd.gen = (er * gr + V3(0.0, 0.0, gz)) / gl;
+         const V3 dv = c - nd.q;
+         const double f2 = dv.Dot(dv);
+         nd.f = std::sqrt(f2);
+         nd.delta = (R * R - f2) / (R + nd.f);
+         nd.n = nd.f > 1e-300 ? dv / nd.f : V3(0.0, 0.0, 1.0);
+         nd.W = hw * gw[k % 3] * rq;
+         nd.th = ph;
+         nd.seg = -1;
+      }
+      return 1;
+   }
+   // ---- surface bundle C (static_curves; runs/2026-12-08-surface-bundle/brief.md C, design Q1, D9): an author mesh's curve (coresurfaces.h CurveGroups: faces joined by small folds of
+   // one sign) read as a smooth surface through its vertices and their shared normals: per triangle the PN cubic (Vlachos 2001: the control net from the corners and their normals),
+   // a group edge on a real edge (a region's, or open) straight (its two edge points on the chord: it meets the region's polygon outline and edge feature exactly); an edge inside the
+   // group the PN cubic both patches share (G0). The read: the nearest point over the group's closed surface (each patch's inside by Newton in (u, v) from the flat triangle's foot,
+   // each edge by Newton in one variable, each vertex), patches taken nearest box first. Accepted: tangential residual |(q - c) - n n . (q - c)| below 1 nm (kNewtonTol); a Newton that
+   // neither converges nor leaves the patch is a failed read (counted: SmoothShape::failed)
+   // ---- part G (StaticSurfaceDesign 8 R7; runs/2026-12-08-surface-bundle/brief_ring.md G1): an author curve's exact shape, fitted at load (coresurfaces.h MarkSmoothFaces) and used
+   // where every vertex lies on it within the object's float band. kind 0 none, 1 sphere (centre c, radius r), 2 cylinder (axis through c along unit u, radius r), 3 cone (apex c,
+   // unit axis u into the nappe the vertices lie on, half angle alpha), 4 torus (centre c, unit axis u, major radius Rm, tube radius r)
+   struct ExactShape
+   {
+      int kind = 0;
+      V3 c, u;
+      double r = 0.0, Rm = 0.0, alpha = 0.0;
+   };
+   // part G2: x's signed distance to an exact shape (+ on the side away from the axis or centre; a cone: + outside its nappe; 0 none)
+   inline double ExactDist(const ExactShape &e, const V3 &x)
+   {
+      const V3 v = x - e.c;
+      if (e.kind == 1)
+         return v.Length() - e.r;
+      const double a = v.Dot(e.u), rho = (v - e.u * a).Length();
+      if (e.kind == 2)
+         return rho - e.r;
+      if (e.kind == 3)
+         return -a * std::sin(e.alpha) + rho * std::cos(e.alpha);
+      if (e.kind == 4)
+         return std::sqrt((rho - e.Rm) * (rho - e.Rm) + a * a) - e.r;
+      return 0.0;
+   }
+   struct SmoothShape
+   {
+      ExactShape ex;                              // part G: the exact shape read inside the group in place of its PN patches (kind 0: none; set only where the group has no border, below)
+      std::vector<V3> P, N;                       // the group's vertices (local ids) and their unit normals (oriented to one side)
+      std::vector<std::array<int, 3>> tri;        // per patch: its corners (local vertex ids), in the order the net uses (w: 0, u: 1, v: 2)
+      std::vector<std::array<V3, 10>> cp;         // per patch: the cubic net b300 b030 b003 b210 b120 b201 b102 b021 b012 b111 (w u v exponents)
+      std::vector<std::array<int8_t, 3>> edge;    // per patch edge (0: corners 0-1, v = 0; 1: corners 1-2, w = 0; 2: corners 2-0, u = 0): 0 inside the group (the lower patch owns it, 3 the
+                                                  // higher's copy, not read twice), 1 on a region's edge (the region's edge feature reads it), 2 open (no face across: read here)
+      std::vector<char> vInside;                  // per vertex: 1 every edge at it inside the group (read here), 0 on its boundary (a region's corner or an open end: read as an edge end)
+      std::vector<V3> lo, hi;                     // per patch: its net's box
+      mutable std::atomic<long long> failed { 0 };
+      SmoothShape() = default;
+      SmoothShape(const SmoothShape &x) : ex(x.ex), P(x.P), N(x.N), tri(x.tri), cp(x.cp), edge(x.edge), vInside(x.vInside), lo(x.lo), hi(x.hi), failed(x.failed.load()) { }
+      SmoothShape &operator=(const SmoothShape &x)
+      {
+         ex = x.ex; P = x.P; N = x.N; tri = x.tri; cp = x.cp; edge = x.edge; vInside = x.vInside; lo = x.lo; hi = x.hi; failed = x.failed.load();
+         return *this;
+      }
+   };
+   constexpr double kNewtonTol = 1e-9;   // the smooth read's tangential residual (m) under which a Newton foot is accepted
+   // the net's 10 points' exponents (i on w, j on u, k on v) and multinomial factors, in SmoothShape::cp order
+   inline const int (&SmoothExp())[10][4]
+   {
+      static const int e[10][4] = { { 3, 0, 0, 1 }, { 0, 3, 0, 1 }, { 0, 0, 3, 1 }, { 2, 1, 0, 3 }, { 1, 2, 0, 3 }, { 2, 0, 1, 3 }, { 1, 0, 2, 3 }, { 0, 2, 1, 3 }, { 0, 1, 2, 3 }, { 1, 1, 1, 6 } };
+      return e;
+   }
+   // the PN net's centre b111 from its six edge points (Vlachos: E + (E - V) / 2); part H1: also after a border's shared cubic replaced two of them
+   inline void SmoothNetCentre(const V3 (&p)[3], std::array<V3, 10> &b)
+   {
+      const V3 E = (b[3] + b[4] + b[5] + b[6] + b[7] + b[8]) / 6.0, Vc = (p[0] + p[1] + p[2]) / 3.0;
+      b[9] = E + (E - Vc) * 0.5;      // b111
+   }
+   // the PN net of a triangle (corners p, unit normals n; straight[e]: edge e straight, its points on the chord)
+   inline void SmoothNet(const V3 (&p)[3], const V3 (&n)[3], const bool (&straight)[3], std::array<V3, 10> &b)
+   {
+      const auto ep = [&](const int i, const int j, const bool st) { return st ? (p[i] * 2.0 + p[j]) / 3.0 : (p[i] * 2.0 + p[j] - n[i] * (p[j] - p[i]).Dot(n[i])) / 3.0; };
+      b[0] = p[0];
+      b[1] = p[1];
+      b[2] = p[2];
+      b[3] = ep(0, 1, straight[0]);   // b210
+      b[4] = ep(1, 0, straight[0]);   // b120
+      b[5] = ep(0, 2, straight[2]);   // b201
+      b[6] = ep(2, 0, straight[2]);   // b102
+      b[7] = ep(1, 2, straight[1]);   // b021
+      b[8] = ep(2, 1, straight[1]);   // b012
+      SmoothNetCentre(p, b);
+   }
+   // the patch at (u, v) (w = 1 - u - v): S and its first and second derivatives
+   inline void SmoothEval(const std::array<V3, 10> &b, const double u, const double v, V3 &S, V3 &Su, V3 &Sv, V3 &Suu, V3 &Suv, V3 &Svv)
+   {
+      const double w = 1.0 - u - v;
+      const auto pw = [](const double x, const int e) { return e < 0 ? 0.0 : e == 0 ? 1.0 : e == 1 ? x : e == 2 ? x * x : x * x * x; };
+      S = Su = Sv = Suu = Suv = Svv = V3();
+      for (int m = 0; m < 10; m++)
+      {
+         const int i = SmoothExp()[m][0], j = SmoothExp()[m][1], k = SmoothExp()[m][2];
+         const double c = SmoothExp()[m][3];
+         const double f = c * pw(w, i) * pw(u, j) * pw(v, k);
+         const double fu = c * (j * pw(u, j - 1) * pw(w, i) * pw(v, k) - i * pw(w, i - 1) * pw(u, j) * pw(v, k));
+         const double fv = c * (k * pw(v, k - 1) * pw(w, i) * pw(u, j) - i * pw(w, i - 1) * pw(u, j) * pw(v, k));
+         const double fuu = c * (j * (j - 1) * pw(u, j - 2) * pw(w, i) * pw(v, k) - 2.0 * i * j * pw(w, i - 1) * pw(u, j - 1) * pw(v, k) + i * (i - 1) * pw(w, i - 2) * pw(u, j) * pw(v, k));
+         const double fvv = c * (k * (k - 1) * pw(v, k - 2) * pw(w, i) * pw(u, j) - 2.0 * i * k * pw(w, i - 1) * pw(v, k - 1) * pw(u, j) + i * (i - 1) * pw(w, i - 2) * pw(u, j) * pw(v, k));
+         const double fuv = c * (j * k * pw(u, j - 1) * pw(v, k - 1) * pw(w, i) - i * j * pw(w, i - 1) * pw(u, j - 1) * pw(v, k) - i * k * pw(w, i - 1) * pw(u, j) * pw(v, k - 1)
+                                 + i * (i - 1) * pw(w, i - 2) * pw(u, j) * pw(v, k));
+         S = S + b[m] * f;
+         Su = Su + b[m] * fu;
+         Sv = Sv + b[m] * fv;
+         Suu = Suu + b[m] * fuu;
+         Suv = Suv + b[m] * fuv;
+         Svv = Svv + b[m] * fvv;
+      }
+   }
+   // the smooth read's answer: q the nearest point, f = |c - q|, n (surface -> c), the node's r, t, k2' (D1) and the surface's principal curvatures (k1s across the larger, k2s along t,
+   // + convex toward the ball); where: 0 a patch's inside, 1 an edge (sharp across: r = f), 2 a vertex (r = f, t = 0); onBoundary: the nearest point lies on a region's edge or
+   // corner (that feature reads it; the group does not press); nf the patch normal there (toward c), for the blend
+   struct SmoothFoot
+   {
+      V3 q, n, t, nf;
+      double f = INFINITY, r = 0.0, k2 = 0.0, k1s = 0.0, k2s = 0.0;
+      int where = -1;
+      bool onBoundary = false;
+   };
+   // part G1: c's nearest point on an exact shape (the whole analytic surface; the caller decides that it lies inside the group): q, f = |c - q|, n = (c - q) / f, nf the surface
+   // normal on c's side (= n), the principal curvatures (+ convex toward the ball, k1s the larger |k|, k2s the other along t; an umbilic t = 0), r = f + 1/k1s (0: k1s = 0), k2 =
+   // k2s / (1 + f k2s) (BarNode's forms, as the PN inside's). False: c on the shape's axis or centre (no unique nearest point) or the cone's apex side
+   inline bool ExactFootOf(const ExactShape &e, const V3 &c, SmoothFoot &o)
+   {
+      const double kTiny = 1e-12;
+      V3 q, tA, tB;   // (the foot, the directions of the curvatures kA, kB)
+      double kA = 0.0, kB = 0.0;   // (signed for an outward normal: + where the ball is outside, so convex)
+      bool umb = false;
+      if (e.kind == 1)
+      {
+         const V3 v = c - e.c;
+         const double L = v.Length();
+         if (!(L > kTiny))
+            return false;
+         q = e.c + v * (e.r / L);
+         kA = kB = (L >= e.r ? 1.0 : -1.0) / e.r;
+         umb = true;
+      }
+      else if (e.kind == 2 || e.kind == 4)
+      {
+         const V3 v = c - e.c;
+         const double a = v.Dot(e.u);
+         const V3 w = v - e.u * a;
+         const double rho = w.Length();
+         if (!(rho > kTiny))
+            return false;
+         const V3 wh = w / rho;
+         if (e.kind == 2)
+         {
+            q = e.c + e.u * a + wh * e.r;
+            kA = (rho >= e.r ? 1.0 : -1.0) / e.r;   // (across, about the axis)
+            tA = e.u.Cross(wh);
+            tB = e.u;   // (along the axis: straight)
+         }
+         else
+         {
+            const V3 m = e.c + wh * e.Rm, d = c - m;
+            const double L = d.Length();
+            if (!(L > kTiny))
+               return false;
+            const V3 dh = d / L;
+            q = m + dh * e.r;
+            const double sg = L >= e.r ? 1.0 : -1.0, cth = dh.Dot(wh), rq = e.Rm + e.r * cth;
+            kA = sg / e.r;   // (the tube's meridian)
+            kB = std::abs(rq) > kTiny ? sg * cth / rq : 0.0;   // (the parallel: Meusnier, its circle of radius rq with the normal at cos theta to its plane's)
+            tB = e.u.Cross(wh);
+            tA = dh.Cross(tB);
+         }
+      }
+      else if (e.kind == 3)
+      {
+         const V3 v = c - e.c;
+         const double a = v.Dot(e.u);
+         const V3 w = v - e.u * a;
+         const double rho = w.Length(), ca = std::cos(e.alpha), sa = std::sin(e.alpha), sgen = a * ca + rho * sa;
+         if (!(rho > kTiny) || !(sgen > kTiny))
+            return false;
+         const V3 wh = w / rho, g = e.u * ca + wh * sa;   // (the generator through c's azimuth)
+         q = e.c + g * sgen;
+         const double rq = sgen * sa, sd = -a * sa + rho * ca;   // (the foot's parallel radius; c's signed distance, + outside)
+         kB = rq > kTiny ? (sd >= 0.0 ? 1.0 : -1.0) * ca / rq : 0.0;   // (the parallel)
+         tA = g;   // (along the generator: straight)
+         kA = 0.0;
+         tB = e.u.Cross(wh);
+         std::swap(kA, kB);   // (kA the curved one, across the generator; tA its direction)
+         std::swap(tA, tB);
+      }
+      else
+         return false;
+      const V3 dv = c - q;
+      o = SmoothFoot();
+      o.q = q;
+      o.f = dv.Length();
+      if (!(o.f > kTiny))
+         return false;
+      o.n = dv / o.f;
+      o.nf = o.n;
+      o.where = 0;
+      const bool aFirst = std::abs(kA) >= std::abs(kB);
+      o.k1s = aFirst ? kA : kB;
+      o.k2s = aFirst ? kB : kA;
+      o.r = std::abs(o.k1s) > 0.0 ? o.f + 1.0 / o.k1s : 0.0;
+      if (!umb && std::abs(o.k1s - o.k2s) > 1e-9 * std::max(std::abs(o.k1s), 1e-3))
+      {
+         const V3 t = aFirst ? tB : tA;
+         const double tl = t.Length();
+         if (tl > 0.0)
+         {
+            o.t = t / tl;
+            o.k2 = o.k2s / (1.0 + o.f * o.k2s);
+         }
+      }
+      return true;
+   }
+   // the nearest point of the group's closed surface to c (patches nearest box first; one whose box lies farther than the best so far is skipped). False: no patch
+   inline bool SmoothFootOf(const SmoothShape &s, const V3 &c, SmoothFoot &o)
+   {
+      o = SmoothFoot();
+      const int np = (int)s.tri.size();
+      if (np == 0)
+         return false;
+      thread_local std::vector<std::pair<double, int>> ord;
+      ord.clear();
+      for (int p = 0; p < np; p++)
+      {
+         const V3 &l = s.lo[p], &h = s.hi[p];
+         const double dx = std::max({ l.x - c.x, 0.0, c.x - h.x }), dy = std::max({ l.y - c.y, 0.0, c.y - h.y }), dz = std::max({ l.z - c.z, 0.0, c.z - h.z });
+         ord.emplace_back(dx * dx + dy * dy + dz * dz, p);
+      }
+      std::sort(ord.begin(), ord.end());
+      double best2 = INFINITY;
+      int bp = -1, bwhere = -1, bedge = -1, bvert = -1;
+      double bu = 0.0, bv = 0.0;
+      const auto take = [&](const V3 &q, const int p, const int where, const int e, const int vtx, const double u, const double v) {
+         const double d2 = (q - c).Dot(q - c);
+         if (d2 < best2)
+         {
+            best2 = d2;
+            bp = p;
+            bwhere = where;
+            bedge = e;
+            bvert = vtx;
+            bu = u;
+            bv = v;
+         }
+      };
+      for (const auto &[bd2, p] : ord)
+      {
+         if (bd2 >= best2)
+            break;
+         const std::array<V3, 10> &b = s.cp[p];
+         V3 S, Su, Sv, Suu, Suv, Svv;
+         // its inside: Newton on 1/2 |S - c|^2 from the flat triangle's foot
+         {
+            const V3 &A = b[0], e1 = b[1] - A, e2 = b[2] - A;
+            const double d11 = e1.Dot(e1), d12 = e1.Dot(e2), d22 = e2.Dot(e2), r1 = (c - A).Dot(e1), r2 = (c - A).Dot(e2), det = d11 * d22 - d12 * d12;
+            double u = det != 0.0 ? (r1 * d22 - r2 * d12) / det : 1.0 / 3.0, v = det != 0.0 ? (r2 * d11 - r1 * d12) / det : 1.0 / 3.0;
+            bool ok = false, out = false;
+            for (int it = 0; it < 16 && !ok && !out; it++)
+            {
+               SmoothEval(b, u, v, S, Su, Sv, Suu, Suv, Svv);
+               const V3 dq = S - c;
+               V3 nn = Su.Cross(Sv);
+               const double nl = nn.Length();
+               if (nl > 0.0 && (dq - nn * (dq.Dot(nn) / (nl * nl))).Length() < kNewtonTol)
+               {
+                  ok = true;
+                  break;
+               }
+               const double g1 = dq.Dot(Su), g2 = dq.Dot(Sv), h11 = Su.Dot(Su) + dq.Dot(Suu), h12 = Su.Dot(Sv) + dq.Dot(Suv), h22 = Sv.Dot(Sv) + dq.Dot(Svv), hd = h11 * h22 - h12 * h12;
+               if (!(std::abs(hd) > 0.0))
+                  break;
+               u -= (g1 * h22 - g2 * h12) / hd;
+               v -= (g2 * h11 - g1 * h12) / hd;
+               out = u < -0.5 || v < -0.5 || u + v > 1.5;   // (left the patch far: its foot lies on another piece)
+            }
+            if (ok)
+            {
+               if (u >= 0.0 && v >= 0.0 && u + v <= 1.0)
+                  take(S, p, 0, -1, -1, u, v);
+            }
+            else if (!out)
+               s.failed.fetch_add(1);
+         }
+         // its edges (each once: a shared inside edge by its lower patch), by Newton in one variable; then its corners
+         for (int e = 0; e < 3; e++)
+         {
+            if (s.edge[p][e] == 3)
+               continue;
+            const auto uvOf = [e](const double t, double &u, double &v) { if (e == 0) { u = t; v = 0.0; } else if (e == 1) { u = 1.0 - t; v = t; } else { u = 0.0; v = 1.0 - t; } };
+            double t = 0.5;
+            bool ok = false;
+            for (int it = 0; it < 16 && !ok; it++)
+            {
+               double u, v;
+               uvOf(t, u, v);
+               SmoothEval(b, u, v, S, Su, Sv, Suu, Suv, Svv);
+               const V3 C1 = e == 0 ? Su : e == 1 ? Sv - Su : Sv * -1.0, C2 = e == 0 ? Suu : e == 1 ? Suu - Suv * 2.0 + Svv : Svv;
+               const V3 dq = S - c;
+               const double g = dq.Dot(C1), h = C1.Dot(C1) + dq.Dot(C2), cl = C1.Length();
+               if (cl > 0.0 && std::abs(g) / cl < kNewtonTol)
+               {
+                  ok = true;
+                  break;
+               }
+               if (!(h > 0.0))
+                  break;   // (no minimum along it from here: its ends decide)
+               t -= g / h;
+               if (t < -0.5 || t > 1.5)
+                  break;
+            }
+            if (ok && t > 0.0 && t < 1.0)
+            {
+               double u, v;
+               uvOf(t, u, v);
+               take(S, p, 1, e, -1, u, v);
+            }
+         }
+         for (int k = 0; k < 3; k++)
+            take(b[k], p, 2, -1, s.tri[p][k], k == 1 ? 1.0 : 0.0, k == 2 ? 1.0 : 0.0);
+      }
+      if (bp < 0)
+         return false;
+      const std::array<V3, 10> &b = s.cp[bp];
+      V3 S, Su, Sv, Suu, Suv, Svv;
+      SmoothEval(b, bu, bv, S, Su, Sv, Suu, Suv, Svv);
+      o.q = bwhere == 2 ? s.P[bvert] : S;
+      const V3 dv = c - o.q;
+      o.f = dv.Length();
+      if (!(o.f > 1e-12))
+         return false;
+      o.n = dv / o.f;
+      V3 nn = Su.Cross(Sv);
+      const double nl = nn.Length();
+      o.nf = nl > 0.0 ? nn / nl : o.n;
+      if (o.nf.Dot(o.n) < 0.0)
+         o.nf = o.nf * -1.0;
+      o.where = bwhere;
+      if (bwhere == 0 && s.ex.kind > 0)   // part G1: the exact shape inside the group (the PN patch only placed the foot inside it); its read fails: the PN's below
+      {
+         SmoothFoot ef;
+         if (ExactFootOf(s.ex, c, ef))
+         {
+            o = ef;
+            return true;
+         }
+      }
+      if (bwhere == 0)   // the inside: the principal curvatures from the shape operator (II against I), + convex toward the ball: k = -kappa(n)
+      {
+         const double E = Su.Dot(Su), F = Su.Dot(Sv), G = Sv.Dot(Sv), L = Suu.Dot(o.n), M = Suv.Dot(o.n), Nn = Svv.Dot(o.n);
+         const double a2 = E * G - F * F, a1 = -(E * Nn + G * L - 2.0 * F * M), a0 = L * Nn - M * M, disc = std::sqrt(std::max(0.0, a1 * a1 - 4.0 * a2 * a0));
+         const double ka = a2 > 0.0 ? (-a1 + disc) / (2.0 * a2) : 0.0, kb = a2 > 0.0 ? (-a1 - disc) / (2.0 * a2) : 0.0;   // (kappa: det(II - kappa I) = 0)
+         // k1 the larger |k| (r = f + 1/k1 across, finite), k2 the other along t (its direction: the kernel (x, y) of [[L - kE, M - kF], [M - kF, N - kG]] at its kappa, the
+         // tangent x Su + y Sv; (M - kF, -(L - kE)) or (N - kG, -(M - kF)), the longer). An umbilic (k1 = k2, a sphere's): t = 0, (I - n n) / r takes every direction
+         const bool aFirst = std::abs(ka) >= std::abs(kb);
+         const double k1 = aFirst ? -ka : -kb, k2 = aFirst ? -kb : -ka, kap2 = aFirst ? kb : ka;
+         o.k1s = k1;
+         o.k2s = k2;
+         o.r = std::abs(k1) > 0.0 ? o.f + 1.0 / k1 : 0.0;
+         if (std::abs(k1 - k2) > 1e-9 * std::max(std::abs(k1), 1e-3))
+         {
+            const double x1 = M - kap2 * F, y1 = -(L - kap2 * E), x2 = Nn - kap2 * G, y2 = -(M - kap2 * F);
+            const V3 t = std::abs(x1) + std::abs(y1) >= std::abs(x2) + std::abs(y2) ? Su * x1 + Sv * y1 : Su * x2 + Sv * y2;
+            const double tl = t.Length();
+            if (tl > 0.0)
+            {
+               o.t = t / tl;
+               o.k2 = k2 / (1.0 + o.f * k2);
+            }
+         }
+      }
+      else if (bwhere == 1)   // an edge: sharp across (r = f), along it the curve's curvature (D1): k2 = -kappa (n . N), k2' = k2 / (1 + f k2)
+      {
+         const int e = bedge;
+         const V3 C1 = e == 0 ? Su : e == 1 ? Sv - Su : Sv * -1.0, C2 = e == 0 ? Suu : e == 1 ? Suu - Suv * 2.0 + Svv : Svv;
+         const double cl = C1.Length();
+         o.r = o.f;
+         if (cl > 0.0)
+         {
+            o.t = C1 / cl;
+            const V3 acc = (C2 - o.t * C2.Dot(o.t)) / (cl * cl);   // (kappa N)
+            o.k2s = -acc.Dot(o.n);
+            o.k2 = o.k2s / (1.0 + o.f * o.k2s);
+         }
+         o.onBoundary = s.edge[bp][e] == 1;
+      }
+      else
+      {
+         o.r = o.f;
+         o.onBoundary = !s.vInside[bvert];
+         const V3 &vn = s.N[bvert];
+         o.nf = vn.Dot(o.n) < 0.0 ? vn * -1.0 : vn;
+      }
+      return true;
+   }
+   inline V3 SmoothNearest(const SmoothShape &s, const V3 &c)   // the nearest point (PieceGeo kind 7); none: the first vertex
+   {
+      SmoothFoot f;
+      return SmoothFootOf(s, c, f) ? f.q : (s.P.empty() ? c : s.P[0]);
+   }
    struct RegionShape;
    struct PieceGeo
    {
@@ -1259,6 +2543,8 @@ namespace RubberContact
       V3 c;   // level_stiffness (fault B2): kind 3, a mesh face's own triangle a-b-c (PieceData only; its depth elsewhere from its closest point, ClosestOnTriangle)
       const RegionShape *reg = nullptr;   // static features piece 4: kind 4, a flat region (PieceData only): its nearest point RegionNearest (the plane's foot inside the outline, else the outline's nearest point)
                                           // piece 5a: kind 5, a groove's cylinder (piece and patch): a its axis point, b its unit axis times its radius; nearest point GrooveNearest
+      const CurveShape *cur = nullptr;    // surface bundle B: kind 6, a curved feature (piece and patch): its nearest point CurveNearest
+      const SmoothShape *smooth = nullptr;   // surface bundle C: kind 7, an author curve's smooth surface (piece and patch): its nearest point SmoothNearest
    };
    // level_stiffness (B-lin, plan 2.4b): one pressed piece beside its id: its depth (as a probe's delta), its normal (the depth's gradient direction), its own
    // signed geometry (PieceGeo, as above for the piece itself; a mesh face: kind 3, its triangle) and its two neighbours in the merge tree (static from the ids: a mesh edge -(1 + 3 t + e) joins faces t and
@@ -1454,6 +2740,8 @@ namespace RubberContact
       passR.assign(m, 0.0);
       thread_local std::vector<V3> passT;   // its line axis (C4)
       passT.assign(m, V3());
+      thread_local std::vector<double> passK2;   // static_curves: its curvature along the axis
+      passK2.assign(m, 0.0);
       std::vector<PeakTerm> &terms = PeakTerms();
       terms.clear();
       const auto deeper = [&](const int pa, const int pb) { return nodes[pa].d != nodes[pb].d ? nodes[pa].d > nodes[pb].d : pa < pb; };
@@ -1476,6 +2764,7 @@ namespace RubberContact
             passN[pl] = nodes[x].n;
             passR[pl] = nodes[x].r;
             passT[pl] = nodes[x].t;
+            passK2[pl] = nodes[x].k2;
             passed[pl] = 1;
             parent[lose] = keep;
          }
@@ -1493,16 +2782,17 @@ namespace RubberContact
             continue;   // not a peak (every node starts as its own peak; one that joins at its own depth adds nothing)
          if (!passed[i] && find(i) != i)
             continue;
-         const double d = nodes[i].d, d15 = d * std::sqrt(d);
-         sum.s25 += d * d15;
+         const double d = nodes[i].d, d15 = nodes[i].own >= 0 ? d * std::sqrt(d) * OwnTerms()[nodes[i].own].g : d * std::sqrt(d);   // (ring contact: its gradient's length)
+         sum.s25 += nodes[i].own >= 0 ? d * d * std::sqrt(d) : d * d15;
          sum.g = sum.g + nodes[i].n * d15;
-         terms.push_back({ 1.0, d, nodes[i].r, nodes[i].n, nodes[i].t });
+         terms.push_back({ 1.0, d, nodes[i].r, nodes[i].n, nodes[i].t, nodes[i].k2 });
+         terms.back().own = nodes[i].own;   // (ring contact: its index into OwnTerms(); -1 every other node)
          if (passed[i] && pass[i] > 0.0)
          {
             const double p = pass[i], p15 = p * std::sqrt(p);
             sum.s25 -= p * p15;
             sum.g = sum.g - passN[i] * p15;
-            terms.push_back({ -1.0, p, passR[i], passN[i], passT[i] });
+            terms.push_back({ -1.0, p, passR[i], passN[i], passT[i], passK2[i] });
          }
          if (patches != nullptr)   // the same terms into the peak's own patch (a root is its group's deepest node: the deeper group always keeps its root)
          {
@@ -1514,7 +2804,7 @@ namespace RubberContact
                patches->back().deep = r;
             }
             FoldSum &ps = (*patches)[slot[r]].sum;
-            ps.s25 += d * d15;
+            ps.s25 += nodes[i].own >= 0 ? d * d * std::sqrt(d) : d * d15;
             ps.g = ps.g + nodes[i].n * d15;
             if (passed[i] && pass[i] > 0.0)
             {
@@ -1532,7 +2822,7 @@ namespace RubberContact
          for (int x = 0; x < m; x++)
             np[x] = slot[find(x)];
       }
-      OnePeak() = peaks == 1 && terms.size() == 1 ? terms[0] : PeakTerm { 0.0, 0.0, 0.0, V3(), V3() };   // (push_average: the one peak's geometry)
+      OnePeak() = peaks == 1 && terms.size() == 1 ? terms[0] : PeakTerm { 0.0, 0.0, 0.0, V3(), V3(), 0.0 };   // (push_average: the one peak's geometry)
       if (peaks <= 1)
          terms.clear();   // one peak: today's slope, no list
       return peaks;
@@ -1664,6 +2954,7 @@ namespace RubberContact
       V3 n, e1, e2;
       double d = 0.0;
       const Outline2D *out = nullptr;
+      const std::vector<const CurveShape *> *over = nullptr;   // surface bundle B: the cut's top rims on its outline (coresurfaces.h Region::over; CurveDecides): within one's band the true circle decides
    };
    // piece 5a: a groove's cylinder (PieceGeo kind 5: a0 a point of its axis, uR its unit axis times its radius Rg): the surface point toward c, f + (c - f) Rg / rho (f c's foot on
    // the axis, rho = |c - f|; on the axis: f + Rg along any normal, none chosen: f itself). Its held range is the read's (CoreSurf::GrooveFeat), not tested here
@@ -1681,6 +2972,10 @@ namespace RubberContact
    inline V3 RegionNearest(const RegionShape &r, const V3 &c)
    {
       const double qx = c.Dot(r.e1), qy = c.Dot(r.e2), h = r.n.Dot(c) - r.d;
+      if (r.over != nullptr)   // surface bundle B: within a top rim's band the true circle decides (CurveDecides, the read's rule): its foot, else the circle's nearest point in the plane
+         for (const CurveShape *s : *r.over)
+            if (bool holds; CurveDecides(*s, c, holds))
+               return holds ? c - r.n * h : CurveNearest(*s, c);
       if (r.out->Holds(qx, qy))
          return c - r.n * h;
       double x, y;

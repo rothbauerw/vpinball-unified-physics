@@ -54,11 +54,14 @@ namespace DropSimple
       double speed = 0.0;                            // the drop speed (m/s): VPX DropSpeed, read live by the adapter
       std::vector<ContactMovingPart::Event> *events = nullptr;   // the engine's queue (Dropped, Raised)
       SlideMesh mesh;                                // its probe along world z (contactmovingpart.h: the per-patch path)
+      double sCyc = 0.0;                             // step 2b: z at the cycle's start (CycleTurn), the rest frame of the cycle's per-ball lists (GroupCycleNear)
+      void CycleTurn(double, double) override { sCyc = z; }
 
       void Build(const std::vector<RubberContact::SurfaceTri> &faces, const std::vector<std::array<int, 3>> &vid, const double zDownM, const double edgeRhoM, const bool startDown)
       {
          tris = faces;
          mesh.Build(faces, vid, V3(0.0, 0.0, 1.0), V3(0.0, 0.0, 1.0), edgeRhoM);
+         mesh.kind = 1;   // (step 2b: drop target)
          zDown = zDownM;
          edgeRho = edgeRhoM;
          V3 lo(INFINITY, INFINITY, INFINITY), hi(-INFINITY, -INFINITY, -INFINITY);
@@ -139,7 +142,7 @@ namespace DropSimple
       // it is. One column: the depth's slope along z is n_contact . ez, the point's speed ez per unit rate, no spin (as StandupFace::Part::ProbeAt along its travel)
       void ProbeAt(const V3 &c, const double R, const double dz, Hit &h) const
       {
-         mesh.Probe(c, R, z + dz, h);
+         mesh.Probe(c, R, z + dz, h, nearNow);   // (step 2b: this attempt's per-ball list, GroupCycleNear; null: the tree)
       }
 
       // ---- the group's interface: one coordinate, no unknown, a given move ----
@@ -290,7 +293,7 @@ namespace DropSimple
             return pr;
          }
          GroupStep::Hit h;
-         gp.mesh.Nearest(c - gp.mesh.a * gp.z, R, h);
+         gp.mesh.Nearest(c - gp.mesh.a * gp.z, R, h, gp.nearNow);   // (step 2b: the push-out is outside an attempt: null, the tree, counted)
          pr.seg = 0;
          pr.normal = h.n;
          pr.dist = R - h.delta;
@@ -372,6 +375,18 @@ namespace DropSimple
          return true;
       }
       void GroupLinkWindows(int, const V3 &c0r, const V3 &c1r, const double R, std::vector<RubberContact::LinkWindow> &out) const override { gp.mesh.LinkWindows(c0r, c1r, R, out); }
+      // step 2b (runs/2026-12-08-surface-split/brief_step2b.md): the per-ball per-cycle list (GroupStep::Shape::CycleNear): the rest-frame centre cr0 = c0 - a s (s at the cycle's start),
+      // r = R + reach as passed + move (the part's surface move bound this cycle, SurfaceContact::lbMove), the features by the one list query on the mesh's own object. No feature object: none
+      bool GroupCycleNear(int, const V3 &c, const double R, const double reach, const double move, GroupStep::NearList &list, int &n) const override
+      {
+         if (gp.mesh.feat == nullptr)
+            return false;
+         list.c0 = c - gp.mesh.a * gp.sCyc;
+         list.r = R + reach + move;
+         CoreSurf::FeatureList(*gp.mesh.feat, list.c0, list.r, list.ids);
+         n = gp.mesh.feat->feat.Count();
+         return true;
+      }
       void CycleBegin() override { idle = false; }
       // Hit: a touch begins on the front (the touch's normal, toward the ball, against the back: drop-axis's test) while it is solid; the event carries the ball's own id.
       // The threshold and the drop are the adapter's, after the step

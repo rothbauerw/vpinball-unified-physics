@@ -382,11 +382,11 @@ namespace HingeGroup
          };
          // the pieces: this attempt's list (nearNow, GroupStep::Group::BuildNear) or all, in their order
          const std::vector<Piece> &ps = pieces[(size_t)surface];
-         const int nList = nearNow != nullptr ? (int)nearNow->size() : (int)ps.size();
+         const int nList = nearNow != nullptr ? (int)nearNow->ids.size() : (int)ps.size();
          h.t.Fit(nList);
          for (int li = 0; li < nList; li++)
          {
-            pieceId = nearNow != nullptr ? (*nearNow)[(size_t)li] : li;
+            pieceId = nearNow != nullptr ? nearNow->ids[(size_t)li] : li;
             const Piece &pc = ps[(size_t)pieceId];
             if (pc.kind == 0)
             {
@@ -1008,11 +1008,12 @@ namespace HingeGroup
          out = owner->BodyCentre(c, move != nullptr ? move[0] : 0.0);
          return true;
       }
-      bool CycleNear(const V3 &c, const double R, const double reach, std::vector<int> &list, int &n) const override
+      bool CycleNear(const V3 &c, const double R, const double reach, GroupStep::NearList &list, int &n) const override
       {
          if (!owner->pieceSum)
             return false;
-         owner->CycleNear(surface, c, R, reach, list, n);
+         list.r = -1.0;   // (step 2b: exact pieces, no centre)
+         owner->CycleNear(surface, c, R, reach, list.ids, n);
          return true;
       }
       int CycleMisses(const V3 &c, const double R, const double dq, const std::vector<int> &list) const override { return owner->CycleMisses(surface, c, R, dq, list); }
