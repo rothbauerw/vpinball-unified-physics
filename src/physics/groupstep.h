@@ -946,8 +946,8 @@ namespace GroupStep
       // false = the end depth's coefficients Kt(d1), Ktw(d1), Kr(d1) and their dampers for the whole step, with their slopes at d1.
       bool patchPath = true;
       // partGuessAccel ([Contact] part_guess_accel): a part's first guess of its coordinate's move carries its last step's acceleration, (rate + a h / 2) h, a the force of the
-      // move taken over its mass, as a ball's guess does. Newton's start only: the law and the solved step are unchanged. false (default) = rate h.
-      bool partGuessAccel = false;
+      // move taken over its mass, as a ball's guess does. Newton's start only: the law and the solved step are unchanged. true (default since 2026-12-10); false = rate h.
+      bool partGuessAccel = true;
       double arrivalShare = 0.5;               // a contact or a term closing at a steady rate is reached in about two steps, not overshot: a step is at most this share of the time to get there (rule 3; StepFactList::Arrival)
       double turnMaxRad = 2.0 * kPi / 180.0;   // a ball rolling round a post or another ball turns at most this per step
       double tauShare = 0.25, fieldShare = 0.25;   // a part's own time constant is resolved to this share of it; a body moves at most this share of a distance over which its force changes (StepFactList; no part uses them yet; the bat's values)
