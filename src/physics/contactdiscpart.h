@@ -94,7 +94,7 @@ namespace DiscModel
 
       // ---- the group's calls ----
       GroupStep::Part *GroupPart() override { return &gp; }
-      void GroupProbe(int, const V3 &c, const double R, const double *, GroupStep::Hit &h) const override { gp.ProbeSurface(c, R, h); }
+      void GroupProbe(int, const V3 &c, const double R, const double *, GroupStep::Hit &h, bool /*startPressed*/) const override { gp.ProbeSurface(c, R, h); }
       double GroupPathCoverSag(int, int &kind) const override   // (the self-check, VPX_FINDER_CHECK)
       {
          kind = 2;

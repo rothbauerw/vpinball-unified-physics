@@ -904,6 +904,7 @@ namespace
    // the ball's feature list of the object (piece 3: filled by the query that gave the item its faces), else null (the read then takes the feature tree or every feature, counted)
    std::atomic<long long> g_featNoList { 0 }, g_featGap { 0 };   // reads with no list; reads with no feature pressed whose nearest point lies within R (a gap between the features' cones)
    std::atomic<long long> g_nearTree { 0 };   // brief_radius: nearest reads given a list that was not complete for their radius (read by the object's tree; logged with the finder totals)
+   std::atomic<long long> g_room2[5] = { { 0 }, { 0 }, { 0 }, { 0 }, { 0 } };   // room2 (brief_room2.md): FeatureProbe's unpressed reads: (b) exact in the room, (c) searched again, (c) dL kept, none listed (the tree: searched), room3: none listed, not there (logged with the finder totals)
    // (brief_radius: c0, r: the ball's query the list came from, its centre and radius, set with a list)
    const std::vector<int> *FeatListOf(const SurfaceContact &it, const int k, RubberContact::V3 *const c0 = nullptr, double *const r = nullptr)
    {
@@ -1074,7 +1075,8 @@ namespace
    // distance and normal (approach, arrival, the touch prediction read it). brief_radius: that nearest read is exact within rho_n: with a list, rho_n = r - |c - c0| (the ball's query
    // c0, r: the list is complete there), none found: clear by at least rho_n (dist rho_n, delta R - rho_n, seg -1); no list (or c outside the query's volume): the tree within bs.R
    RubberContact::TubeProbe FeatureProbe(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const double rho, const std::vector<int> *const list,
-                                         const RubberContact::V3 &c0, const double qr, std::vector<RubberContact::TubeProbe> *const out)
+                                         const RubberContact::V3 &c0, const double qr, std::vector<RubberContact::TubeProbe> *const out,
+                                         const bool startPressed)   // (StaticSurfaceDesign 11.3 rule c: the end read of a contact pressing at its step's start, d0 > 0; every other read false)
    {
       using RubberContact::V3;
       using RubberContact::TubeProbe;
@@ -1090,12 +1092,51 @@ namespace
          V3 q, n;
          int id;
          bool fellBack;
-         const double lr = list != nullptr ? RubberContact::ListReach { c0, qr }.Room(c) : 0.0;   // (the list's room at c: ListReach, FeatureNearest's rule)
+         const double lr = list != nullptr ? RubberContact::ListReach { c0, qr }.Room(c) : 0.0;   // (the list's room at c: ListReach, FeatureNearest's rule; no list: room 0)
          const double rhoN = lr > 0.0 ? lr : bs.R;
-         const bool any = CoreSurf::FeatureNearest(o, c, rhoN, list, c0, qr, dist, q, n, id, fellBack);
-         if (fellBack)
-            g_nearTree.fetch_add(1, std::memory_order_relaxed);
-         if (!any)
+         // room2 (runs/2026-12-09-author-curves/brief_room2.md; StaticSurfaceDesign 11.3): (a) every listed feature at its true distance, however far: dL, the nearest listed;
+         // (b) dL <= room: exact (an unlisted feature lies at least the room away). (c) else an unlisted one could be nearer, at >= room: the tree within dL (strictly nearer)
+         // only when that could change the push: the end read of a contact pressing at its step's start (startPressed: its chord force takes d1) or room < R (an unlisted feature
+         // could press); otherwise dL stands (the true gap >= room - R >= 0 and <= dL - R: no push either way). (d) the room's bound is never written as a depth
+         double dL = INFINITY;
+         id = -1;
+         if (list != nullptr)
+            for (const int i : *list)
+               CoreSurf::NearestOne(o, i, c, dL, q, n, id);
+         bool any = id >= 0;
+         dist = dL;
+         if (any && dL <= lr)
+            g_room2[0].fetch_add(1, std::memory_order_relaxed);
+         else if (!any && list != nullptr && !startPressed && lr >= bs.R)   // room3 (brief_room3.md): none listed = the nearest listed infinitely far, so (c) as written:
+         {                                                                             // no piece can press (an unlisted one is >= room >= R away); 'not there' (dist 0, delta -1, seg -1:
+            g_room2[4].fetch_add(1, std::memory_order_relaxed);                        // ProbeSeg / NearestOf write h.delta -1, as a far contact's end), never the room's bound
+            pr.delta = -1.0;
+            if (out != nullptr)
+            {
+               out->clear();
+               out->push_back(pr);
+               RubberContact::PatchPieces().One(PatchPieceList::kNoPiece, pr.delta, pr.normal);
+            }
+            return pr;
+         }
+         else if (!any || startPressed || lr < bs.R)   // (none listed: searched only for an end-pressing read or room < R, (c); no list: room 0, the tree)
+         {
+            g_room2[any ? 1 : 3].fetch_add(1, std::memory_order_relaxed);
+            double dT;
+            V3 qT, nT;
+            int idT;
+            if (CoreSurf::FeatureNearest(o, c, dL, nullptr, V3(), 0.0, dT, qT, nT, idT, fellBack))   // (the object's tree within dL; none listed: every feature)
+            {
+               any = true;
+               dist = dT;
+               q = qT;
+               n = nT;
+               id = idT;
+            }
+         }
+         else
+            g_room2[2].fetch_add(1, std::memory_order_relaxed);
+         if (!any)   // (an object with no live feature)
          {
             NearCheck(o, c, rhoN, false, 0.0, V3(), -1);   // (VPX_FEATURE_NEAREST_CHECK=1 only)
             pr.dist = rhoN;   // clear by at least rho_n
@@ -1249,12 +1290,12 @@ namespace
    }
    // brief_radius: the read over the ball's feature list of object k with its query's centre and radius (FeatListOf)
    RubberContact::TubeProbe FeatureProbeOf(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const double rho, const SurfaceContact &it, const int k,
-                                           std::vector<RubberContact::TubeProbe> *const out)
+                                           std::vector<RubberContact::TubeProbe> *const out, const bool startPressed)   // (StaticSurfaceDesign 11.3 rule c: FeatureProbe's)
    {
       RubberContact::V3 c0;
       double r = 0.0;
       const std::vector<int> *const list = FeatListOf(it, k, &c0, &r);
-      return FeatureProbe(o, bs, c, rho, list, c0, r, out);
+      return FeatureProbe(o, bs, c, rho, list, c0, r, out, startPressed);
    }
    // the step-start entries: each listed feature not pressed (not in the probe's patches, not its seg) with its nearest point's gap and normal where that point is its own (a region
    // holds c's foot; an edge's foot on its segment and c in its normal cone; a corner with c in its cone, no incident region holding the foot: piece 2b's test); a pressed feature
@@ -1711,10 +1752,10 @@ namespace
 }
 
 // surface bundle E (piece 6): the feature read's adapter for a translating mesh's own object (coresurfaces.h; SlideMesh): the static path's one copy, read by the object's own tree
-RubberContact::TubeProbe CoreSurf::FeatureProbeShared(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const double rho, std::vector<RubberContact::TubeProbe> *const out,
+RubberContact::TubeProbe CoreSurf::FeatureProbeShared(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const double rho, std::vector<RubberContact::TubeProbe> *const out, const bool startPressed,
                                                       const std::vector<int> *const list, const RubberContact::V3 &c0, const double r)
 {
-   return FeatureProbe(o, bs, c, rho, list, c0, r, out);
+   return FeatureProbe(o, bs, c, rho, list, c0, r, out, startPressed);
 }
 // surface split (runs/2026-12-08-surface-split/brief_near.md): the nearest point of an object's features to the ball's centre c as a probe answer (FeatureNearest: distance and
 // normal; delta R - dist; reff by FeatReff), one copy for the fixed mesh's push-out read (ContactSurfaceHost::ProbeNearest, the ball's list) and the target's (SlideMesh::Nearest,
@@ -2813,7 +2854,7 @@ RubberContact::TubeProbe ContactSurfaceHost::Probe(const RubberContact::BallSI &
       const bool otKept = !RubberContact::OwnTerms().empty();
       if (otKept)
          keepOT = RubberContact::OwnTerms();
-      const RubberContact::TubeProbe r = FeatureProbeOf(CoreSurf::TheWorld().objs[m_coreObj], bs, c, m_set.edgeRadiusMm * 1e-3, it, FinderObjIndex(), nullptr);
+      const RubberContact::TubeProbe r = FeatureProbeOf(CoreSurf::TheWorld().objs[m_coreObj], bs, c, m_set.edgeRadiusMm * 1e-3, it, FinderObjIndex(), nullptr, false);
       RubberContact::PeakTerms() = keepPT;
       RubberContact::OnePeak() = keepOP;
       if (otKept)
@@ -2866,28 +2907,28 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeNearest(const RubberContact::B
 RubberContact::TubeProbe ContactSurfaceHost::ProbePatch(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const
 {
    if (!PatchCheckOn())
-      return ProbeList(bs, it, c, nullptr);
+      return ProbeList(bs, it, c, nullptr, false);
    thread_local std::vector<RubberContact::TubeProbe> list;   // check mode (VPX_PATCH_CHECK=1): the patch list beside today's answer, which is returned unchanged
-   const RubberContact::TubeProbe pr = ProbeList(bs, it, c, &list);
+   const RubberContact::TubeProbe pr = ProbeList(bs, it, c, &list, false);
    PatchCompare(Name(), pr, list);
    return pr;
 }
 
-RubberContact::TubeProbe ContactSurfaceHost::ProbePatches(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> &out) const
+RubberContact::TubeProbe ContactSurfaceHost::ProbePatches(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> &out, const bool startPressed) const
 {
    RubberContact::PatchPieces().Clear();   // (patch_friction: a path that writes no pieces leaves the list short of out; the caller checks)
-   return ProbeList(bs, it, c, &out);
+   return ProbeList(bs, it, c, &out, startPressed);
 }
 
-RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> *out) const
+RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> *out, const bool startPressed) const
 {
    if (m_surface != nullptr && !g_nearCmp && it.qObj >= 0 && FinderCheckOn())   // P3b check mode: as Probe
    {
       g_nearCmp = true;
       g_nearOff = true;
-      const RubberContact::TubeProbe r0 = ProbeList(bs, it, c, nullptr);
+      const RubberContact::TubeProbe r0 = ProbeList(bs, it, c, nullptr, startPressed);
       g_nearOff = false;
-      const RubberContact::TubeProbe r1 = ProbeList(bs, it, c, out);
+      const RubberContact::TubeProbe r1 = ProbeList(bs, it, c, out, startPressed);
       g_nearCmp = false;
       if (!SameProbe(r0, r1))
       {
@@ -2906,7 +2947,7 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::Ball
       FinderCheck(it, c, bs.R, 1);
    const FinderGuard finderGuard(finderCheck);
    if (m_surface != nullptr && FeatOn(m_coreObj) && !FeatureCompareOn())   // static features piece 4: the read by features (the compare mode reads today's beside it, below)
-      return FeatureProbeOf(CoreSurf::TheWorld().objs[m_coreObj], bs, c, m_set.edgeRadiusMm * 1e-3, it, FinderObjIndex(), out);
+      return FeatureProbeOf(CoreSurf::TheWorld().objs[m_coreObj], bs, c, m_set.edgeRadiusMm * 1e-3, it, FinderObjIndex(), out, startPressed);
    RubberContact::FaceTable *const ft = FinderTable(it, c);   // P3a: the ball's measurement table of this object at c (after the inside check, which may re-query)
    checkProf.Tab(ft);
    const TabCheck tabCheck(ft, this, it, c);
@@ -2942,7 +2983,7 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::Ball
       {
          RubberContact::PeakTerms() = featKeepPT;
          RubberContact::OnePeak() = featKeepOP;
-         return FeatureProbeOf(CoreSurf::TheWorld().objs[m_coreObj], bs, c, m_set.edgeRadiusMm * 1e-3, it, FinderObjIndex(), out);
+         return FeatureProbeOf(CoreSurf::TheWorld().objs[m_coreObj], bs, c, m_set.edgeRadiusMm * 1e-3, it, FinderObjIndex(), out, startPressed);
       }
       return r;
    }
@@ -5356,7 +5397,8 @@ void ContactSurfaceHost::FinderTotals(const bool force)
                  << (double)r.triProbes / cyc << ", near passes " << (double)r.nearPasses / cyc << ", face tables " << (double)r.faceTables / cyc << " (totals " << r.triQ << " " << r.faceLists << " "
                  << r.triProbes << " " << r.nearPasses << " " << r.faceTables << "); feature read: feature queries " << (double)r.featQ / cyc << ", feature lists " << (double)r.featLists / cyc
                  << ", feature reads " << (double)r.featReads / cyc << " (totals " << r.featQ << " " << r.featLists << " " << r.featReads << ")"
-                 << "; nearest reads by the tree (list not complete for the radius) " << g_nearTree.load()
+                 << "; nearest reads by the tree (list not complete for the radius) " << g_nearTree.load() << "; room2 unpressed reads: exact in room " << g_room2[0].load()
+                 << ", searched again " << g_room2[1].load() << ", dL kept " << g_room2[2].load() << ", none listed: searched (tree) " << g_room2[3].load() << ", not there " << g_room2[4].load()
                  << "; translating-mesh reads with no list (by the tree): stand-up " << CoreSurf::g_slideNoList[0].load() << ", drop target " << CoreSurf::g_slideNoList[1].load();
                if (CoreSurf::g_curves)   // surface bundle A: each object's reads whose curvature sum took the guard (CurvReff), the total and the objects with any
                {

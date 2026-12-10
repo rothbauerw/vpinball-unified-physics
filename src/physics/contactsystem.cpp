@@ -2467,10 +2467,10 @@ struct ContactSystemImpl
       double PathMotion(const V3 &P, const double dLen) const override { return mp != nullptr ? mp->GroupPathMotion(surface, P, dLen, trial) : -1.0; }   // (group A)
       double PathSlope() const override { return mp != nullptr ? mp->GroupPathSlope(surface) : 1.0; }
       double PathCoverSag(int &kind) const override { return mp != nullptr ? mp->GroupPathCoverSag(surface, kind) : -1.0; }   // (the self-check, VPX_FINDER_CHECK)   // (the path test; a part's surface: its own answer, -1 for one that moves: build 3)
-      void Probe(const V3 &c, double R, GroupStep::Hit &h) const override
+      void Probe(const V3 &c, double R, GroupStep::Hit &h, const bool startPressed) const override
       {
          int seg;
-         ProbeSeg(c, R, h, seg);
+         ProbeSeg(c, R, h, seg, startPressed);
          h.seg = seg;   // (reads piece 1: the step-start entries from a written result, StartEntries)
       }
       // step pieces (runs/2026-11-22-ringcap design 2.3-2.7): the step-start probe: Probe, then a static surface's other convex pieces and its ridges, each with its gap and
@@ -2478,7 +2478,7 @@ struct ContactSystemImpl
       void ProbeStart(const V3 &c, const double R, GroupStep::Hit &h) const override
       {
          int seg;
-         ProbeSeg(c, R, h, seg);
+         ProbeSeg(c, R, h, seg, false);
          h.seg = seg;
          StartEntries(c, R, h);
       }
@@ -2512,7 +2512,7 @@ struct ContactSystemImpl
             h.en[j] = GroupStep::HitEntry { ent[j].d, ent[j].n };
       }
       // Probe's body; seg: the face or segment its answer comes from (-1 none, or a moving part's surface)
-      void ProbeSeg(const V3 &c, const double R, GroupStep::Hit &h, int &seg) const
+      void ProbeSeg(const V3 &c, const double R, GroupStep::Hit &h, int &seg, const bool startPressed) const   // (startPressed: the end read of a contact pressing at its step's start, StaticSurfaceDesign 11.3 rule c)
       {
          const ContactProf::Stage profStage(ContactProf::StGroupShape);   // P3a profile: the calling stage of the checks here (diagnostics only)
          seg = -1;
@@ -2520,7 +2520,7 @@ struct ContactSystemImpl
          {
             h.np = 0;   // (the per-peak slope: static surfaces only)
             h.one.s = 0.0;
-            mp->GroupProbe(surface, c, R, trial, h);
+            mp->GroupProbe(surface, c, R, trial, h, startPressed);
             h.rawReff = h.reff;
             h.rawKb = h.kb;
             h.rawKtb = h.ktb;
@@ -2530,7 +2530,7 @@ struct ContactSystemImpl
          RubberContact::PeakTerms().clear();   // the level form's peaks and passes (the per-peak slope; the ridge arrival's passes), written by MergeBars at 2 or more peaks
          RubberContact::OnePeak().s = 0.0;     // (push_average: the single peak, written by MergeBars at exactly 1)
          thread_local std::vector<TubeProbe> plist;   // the patch list and each patch's pieces beside the merged answer (ProbePatches)
-         const TubeProbe pr = r->ProbePatches(bs, *it, c, plist);
+         const TubeProbe pr = r->ProbePatches(bs, *it, c, plist, startPressed);
          RubberContact::EpProbeLap(RubberContact::kEpHit);   // (VPX_EVAL_PROF: the probe's tail)
          seg = pr.seg;
          h.delta = pr.overlap ? pr.delta : (pr.dist > 0.0 ? R + pr.rho - pr.dist : -1.0);
@@ -2934,7 +2934,7 @@ struct ContactSystemImpl
                   if (it.NoFaces(x[(size_t)q]))
                      continue;
                   const double al = allowed[(size_t)q][k];
-                  it.r->ProbePatches(w.bs, it, x[(size_t)q], plist);
+                  it.r->ProbePatches(w.bs, it, x[(size_t)q], plist, false);
                   bool any = false;
                   for (const TubeProbe &p : plist)
                      if (p.overlap && p.delta > 0.0)
@@ -3790,7 +3790,7 @@ struct ContactSystemImpl
                const GroupStep::Hit *hw = g.Written(k, GroupStep::ReadStats::kRing);   // reads piece 1 (ReadsDesign 4): the last Accept's written result, probed only with none
                if (hw == nullptr)
                {
-                  sh->Probe(g.ball[gi.a].c, g.ball[gi.a].R, hq);
+                  sh->Probe(g.ball[gi.a].c, g.ball[gi.a].R, hq, false);
                   hw = &hq;
                }
                const GroupStep::Hit &hp = *hw;
@@ -4657,7 +4657,7 @@ struct ContactSystemImpl
          else if (gi.touching && !it.touching)
          {
             GroupStep::Hit hp;
-            sh->Probe(g.ball[gi.a].c, g.ball[gi.a].R, hp);
+            sh->Probe(g.ball[gi.a].c, g.ball[gi.a].R, hp, false);
             const float vn = (float)(-v0[gi.a].Dot(hp.n) / VS);
             const HitObject *const ho = it.r->HitEventObject();
             if ((vn >= cy.hitFloor || (ho != nullptr && ho->m_fe && vn >= ho->m_threshold)) && it.r->HitEventWanted(hp.n))

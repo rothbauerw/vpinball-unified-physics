@@ -1000,7 +1000,7 @@ namespace HingeGroup
    public:
       const Part *owner = nullptr;
       int surface = 0;
-      void Probe(const V3 &c, const double R, Hit &h) const override { owner->ProbeSurface(surface, c, R, trial != nullptr ? trial[0] : 0.0, h); }
+      void Probe(const V3 &c, const double R, Hit &h, bool /*startPressed*/) const override { owner->ProbeSurface(surface, c, R, trial != nullptr ? trial[0] : 0.0, h); }
       bool RestCentre(const V3 &c, const double *const move, V3 &out) const override   // (patch_friction, P3: the body frame, as the engine's GroupRestCentre)
       {
          if (!owner->pieceSum)

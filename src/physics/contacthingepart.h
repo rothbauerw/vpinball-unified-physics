@@ -174,7 +174,7 @@ namespace HingeModel
       // ---- the group's calls ----
       GroupStep::Part *GroupPart() override { return &gp; }
       int GroupSurfaces() const override { return gp.Surfaces(); }
-      void GroupProbe(const int surface, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h) const override
+      void GroupProbe(const int surface, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, bool /*startPressed*/) const override
       {
          gp.ProbeSurface(surface, c, R, trial != nullptr ? trial[0] : 0.0, h);
          if (!collidable)

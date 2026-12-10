@@ -120,7 +120,7 @@ namespace BatPart
 
       // ---- the group's calls ----
       GroupStep::Part *GroupPart() override { return &gp; }
-      void GroupProbe(int, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h) const override { gp.ProbeRubber(c, R, trial, h); }
+      void GroupProbe(int, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, bool /*startPressed*/) const override { gp.ProbeRubber(c, R, trial, h); }
       int GroupSurfaceKind(int) const override { return 3; }   // (local_hit build 5 counters: a flipper's rubber)
       double GroupPathMotion(int, const V3 &P, const double dLen, const double *const trial) const override { return gp.PathMotion(P, dLen, trial); }
       double RegionDist(const V3 &c) const override { return gp.RegionDist(c); }   // (group A: its bounding radius about the pivot)

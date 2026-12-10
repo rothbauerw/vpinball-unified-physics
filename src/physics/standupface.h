@@ -93,9 +93,9 @@ namespace StandupFace
 
       // The probe at travel x + dx (design section 4, as the gate's ProbeSurface): the ball's centre moved by -(x + dx) n into the rest frame, the fixed mesh probed there; a pure
       // translation leaves the normal as it is. One column: the depth's slope along x is n_contact . n (d/dx of R - dist(c - x n)), the point's speed n per unit rate, no spin
-      void ProbeAt(const V3 &c, const double R, const double dx, Hit &h) const
+      void ProbeAt(const V3 &c, const double R, const double dx, Hit &h, const bool startPressed) const   // (startPressed: the end read of a contact pressing at its step's start, StaticSurfaceDesign 11.3 rule c)
       {
-         mesh.Probe(c, R, x + dx, h, nearNow);   // (step 2b: this attempt's per-ball list, GroupCycleNear; null: the tree)
+         mesh.Probe(c, R, x + dx, h, startPressed, nearNow);   // (step 2b: this attempt's per-ball list, GroupCycleNear; null: the tree)
       }
 
       // ---- the group's interface ----
@@ -263,7 +263,7 @@ namespace StandupFace
             return pr;
          }
          GroupStep::Hit h;
-         gp.ProbeAt(c, ball.R, 0.0, h);
+         gp.ProbeAt(c, ball.R, 0.0, h, false);
          pr.seg = 0;
          pr.normal = h.n;
          pr.dist = ball.R - h.delta;
@@ -352,9 +352,9 @@ namespace StandupFace
       // ---- the group's calls ----
       GroupStep::Part *GroupPart() override { return &gp; }
       int GroupSurfaces() const override { return 1; }
-      void GroupProbe(int, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h) const override
+      void GroupProbe(int, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, const bool startPressed) const override
       {
-         gp.ProbeAt(c, R, trial != nullptr ? trial[0] : 0.0, h);
+         gp.ProbeAt(c, R, trial != nullptr ? trial[0] : 0.0, h, startPressed);
          if (!collidable)
          {
             h.delta = -1.0;

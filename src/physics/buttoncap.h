@@ -358,7 +358,7 @@ namespace ButtonCap
       // ---- the group's calls ----
       GroupStep::Part *GroupPart() override { return &part; }
       int GroupSurfaces() const override { return 1; }
-      void GroupProbe(int, const V3 &c, const double R, const double *const trial, Hit &h) const override { part.ProbeSurface(c, R, trial != nullptr ? trial[0] : 0.0, h); }
+      void GroupProbe(int, const V3 &c, const double R, const double *const trial, Hit &h, bool /*startPressed*/) const override { part.ProbeSurface(c, R, trial != nullptr ? trial[0] : 0.0, h); }
       // the part finder, the path test's motion term (group A): the cap moves along its axis only, |dq|; its probe (ProbeSurface: JetBumper::Revolve::Closest) is the profile's distance at any range
       double GroupPathMotion(int, const V3 &, double, const double *const trial) const override { return trial != nullptr ? std::fabs(trial[0]) : 0.0; }
       double RegionDist(const V3 &c) const override { return part.RegionDist(c); }

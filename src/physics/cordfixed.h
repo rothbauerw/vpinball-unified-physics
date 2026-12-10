@@ -1050,7 +1050,7 @@ public:
    public:
       const Part *pt = nullptr;
       int j = 0;
-      void Probe(const V3 &c, const double R, GroupStep::Hit &h) const override
+      void Probe(const V3 &c, const double R, GroupStep::Hit &h, bool /*startPressed*/) const override
       {
          const Circle &q = pt->circles[j];
          if (q.twin)
@@ -1176,7 +1176,7 @@ public:
       for (size_t k = 0; k < circles.size(); k++)
       {
          GroupStep::Hit hp;
-         postShape.empty() ? (void)0 : postShape[k].Probe(lastC[i], lastR[i], hp);
+         postShape.empty() ? (void)0 : postShape[k].Probe(lastC[i], lastR[i], hp, false);
          if (!postShape.empty())
             gap = std::min(gap, keep[(size_t)i * nShapes + k].touching ? 0.0 : -hp.delta);
       }
@@ -3105,7 +3105,7 @@ class PlateTube : public GroupStep::Shape
 {
 public:
    const Part *pt = nullptr;
-   void Probe(const V3 &c, const double R, GroupStep::Hit &h) const override
+   void Probe(const V3 &c, const double R, GroupStep::Hit &h, bool /*startPressed*/) const override
    {
       const Span &sp = pt->span[pt->pl.span];
       double yl, dy;

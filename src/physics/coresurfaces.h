@@ -4674,7 +4674,7 @@ namespace CoreSurf
    }
    // surface bundle E: the static feature read's adapter (contactsurfacehost.cpp FeatureProbe, FeatureLinkWindows: one copy) for a translating mesh's object at its rest-frame
    // centre, the object's own tree (no ball list)
-   RubberContact::TubeProbe FeatureProbeShared(const Object &o, const RubberContact::BallSI &bs, const V3 &c, double rho, std::vector<RubberContact::TubeProbe> *out,
+   RubberContact::TubeProbe FeatureProbeShared(const Object &o, const RubberContact::BallSI &bs, const V3 &c, double rho, std::vector<RubberContact::TubeProbe> *out, bool startPressed,   // (startPressed: FeatureProbe's, StaticSurfaceDesign 11.3 rule c)
                                                const std::vector<int> *list = nullptr, const V3 &c0 = V3(), double r = 0.0);   // (step 2b: the ball's per-cycle list, complete within r of c0; nullptr: the tree)
    // step 2b: a translating mesh's reads with no per-ball list (the push-out, a probe outside a group attempt), by the object's tree: [0] stand-up, [1] drop target (logged with the finder totals)
    inline std::atomic<long long> g_slideNoList[2] { { 0 }, { 0 } };

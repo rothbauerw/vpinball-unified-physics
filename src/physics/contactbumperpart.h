@@ -330,7 +330,7 @@ namespace JetBumper
          for (int sf = 0; sf < kSurfaces; sf++)
          {
             GroupStep::Hit h;
-            GroupProbe(sf, c, R, nullptr, h);
+            GroupProbe(sf, c, R, nullptr, h, false);
             if (surf < 0 || h.delta > best.delta)
             {
                best = h;
@@ -356,7 +356,7 @@ namespace JetBumper
          for (int sf = 0; sf < kSurfaces; sf++)
          {
             GroupStep::Hit h;
-            GroupProbe(sf, point, 0.0, nullptr, h);
+            GroupProbe(sf, point, 0.0, nullptr, h, false);
             if (std::fabs(h.delta) < dBest)
             {
                dBest = std::fabs(h.delta);
@@ -380,7 +380,7 @@ namespace JetBumper
       int GroupSurfaces() const override { return kSurfaces; }
       int GroupSurfaceKind(const int surface) const override { return surface == 1 ? 1 : surface == 0 ? 2 : 0; }   // (local_hit build 5 counters: the ring, the skirt; the centre body other)
       // 0 the skirt, 1 the ring, 2 the centre body (fixed: no columns). Not there: no depth, the same columns
-      void GroupProbe(const int surface, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h) const override
+      void GroupProbe(const int surface, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, bool /*startPressed*/) const override
       {
          const V3 rel = c - origin;
          h.nc = 0;
@@ -389,10 +389,10 @@ namespace JetBumper
          else if (surface == 1)
          {
             ringShape.trial = trial;
-            ringShape.Probe(rel, R, h);
+            ringShape.Probe(rel, R, h, false);
          }
          else if (bodyRead)
-            bodyShape.Probe(rel, R, h);
+            bodyShape.Probe(rel, R, h, false);
          else
             h.delta = -1.0;   // (surface bundle D: the centre body is the drawn base mesh's static host)
          if (!collidable)

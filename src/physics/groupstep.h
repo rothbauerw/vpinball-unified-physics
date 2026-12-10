@@ -658,9 +658,9 @@ namespace GroupStep
       int part = -1;           // the part that carries it, its place among the group's parts; -1 = fixed. Its Probe fills the same columns, in the same order, every time
       mutable const double *trial = nullptr;   // a carried surface: each of its part's coordinates moved by this for the probe; null = where they are now
       virtual ~Shape() = default;
-      virtual void Probe(const V3 &c, double R, Hit &h) const = 0;
+      virtual void Probe(const V3 &c, double R, Hit &h, bool startPressed) const = 0;   // startPressed: the end read of a contact pressing at its step's start (d0 > 0; StaticSurfaceDesign 11.3 rule c: a feature read's); every other read false
       // the step-start probe (ChooseStep's, only): Probe, and a static surface also lists its other convex pieces and ridges in reach as entries (Hit::en; shared_step_only)
-      virtual void ProbeStart(const V3 &c, const double R, Hit &h) const { Probe(c, R, h); }
+      virtual void ProbeStart(const V3 &c, const double R, Hit &h) const { Probe(c, R, h, false); }
       // ProbeStart's entries from a probe already made at c (h: Probe's answer there, its seg kept): the step-start read from a written result (reads piece 1); none here
       virtual void StartEntries(const V3 &, const double, Hit &) const {}
       virtual std::string Name() const { return std::string(); }   // diagnostics (VPX_GROUP_CLAMP_TRACE): its owner's name
@@ -751,7 +751,7 @@ namespace GroupStep
    {
    public:
       V3 p, n;
-      void Probe(const V3 &c, double R, Hit &h) const override
+      void Probe(const V3 &c, double R, Hit &h, bool /*startPressed*/) const override
       {
          h.delta = R - (c - p).Dot(n);
          h.n = n;
@@ -3476,7 +3476,7 @@ namespace GroupStep
                continue;
             }
             Hit hp;
-            Probe(item[k], ball, hp);
+            Probe(item[k], ball, hp, false);
             if (hp.delta > 0.0)
             {
                TakeLaw(item[k], hp);
@@ -3502,7 +3502,7 @@ namespace GroupStep
          {
             const Item &it = item[k];
             Hit hp;
-            Probe(it, ball, hp);
+            Probe(it, ball, hp, false);
             const double vn = it.touching ? it.Energy(hp, set.termEnergy) : 0.0, vs = it.touching ? it.ShearE(hp.delta) : 0.0;
             const double vr = it.touching && set.rollModel == 1 ? it.RollE(hp.delta) : 0.0;
             snprintf(t, sizeof(t), "|i%d a%d b%d s%d t%d d=%.6g Vn=%.6g Vs=%.6g Vr=%.6g", k, it.a, it.b, it.s, it.touching ? 1 : 0, hp.delta * 1e6, vn * 1e6, vs * 1e6, vr * 1e6);
@@ -3535,7 +3535,7 @@ namespace GroupStep
                const Hit *w = !written ? nullptr : caller == ReadStats::kPartEnergy ? StartRead(k, caller) : Written(k, caller);
                if (w == nullptr)
                {
-                  Probe(item[k], ball, hq);
+                  Probe(item[k], ball, hq, false);
                   w = &hq;
                }
                const Hit &hp = *w;
@@ -3582,7 +3582,7 @@ namespace GroupStep
          Hit hq;
          if (w == nullptr)
          {
-            Probe(item[k], ball, hq);
+            Probe(item[k], ball, hq, false);
             w = &hq;
          }
          const Hit &hp = *w;
@@ -3612,7 +3612,7 @@ namespace GroupStep
          return e;
       }
       bool Touching(int k) const { return item[k].touching; }
-      void ProbeItem(const int k, Hit &hp) const { Probe(item[k], ball, hp); }
+      void ProbeItem(const int k, Hit &hp) const { Probe(item[k], ball, hp, false); }
       bool islandRing = false;   // (diagnostics: this use is a ring island, else a cord island; set by the caller)
       const Hit *StartHit(const int k) const { return nowStamp == stamp && k >= 0 && k < ni ? &hNow[k] : nullptr; }   // patch_friction (ridge arrival): item k's probe at the positions now (ChooseStep's), null when stale
       // hit_event (design 3.11 F2): item k's law (taken if it is not touching; with a carried surface's body in the mass it meets) and closing speed along its normal at the
@@ -3702,7 +3702,7 @@ namespace GroupStep
          if (eventMode && k < (int)evFz.size() && evFz[(size_t)k].on)
             h = evFz[(size_t)k].H;
          else
-            Probe(item[k], ball, h);
+            Probe(item[k], ball, h, false);
       }
       // hit_event F2: freeze member k at the state now (a point's start), only while it presses (an open contact's probe has no pressed patches or pieces: it is probed live
       // until it presses). live: item k's probe at the state now (EvJudge's SlowForces, the same positions: one geometry read per contact per point), its step-start entries
@@ -3745,8 +3745,8 @@ namespace GroupStep
             bp[(size_t)it.a].c = ball[it.a].c + u;
             bmn[(size_t)it.a].c = ball[it.a].c - u;
             Hit hp, hm;
-            Probe(it, bp.data(), hp);
-            Probe(it, bmn.data(), hm);
+            Probe(it, bp.data(), hp, false);
+            Probe(it, bmn.data(), hm, false);
             bp[(size_t)it.a].c = ball[it.a].c;
             bmn[(size_t)it.a].c = ball[it.a].c;
             const double nI = i == 0 ? fz.H.n.x : i == 1 ? fz.H.n.y : fz.H.n.z;
@@ -3766,9 +3766,9 @@ namespace GroupStep
                const size_t cj = (size_t)(c0 + fz.H.c[j].coord);
                qp[cj] = e;
                sh->trial = qp.data() + c0;
-               Probe(it, ball, hp);
+               Probe(it, ball, hp, false);
                qp[cj] = -e;
-               Probe(it, ball, hm);
+               Probe(it, ball, hm, false);
                sh->trial = nullptr;
                qp[cj] = 0.0;
                cmp(hp, hm, fz.H.grad * fz.H.c[j].slope, -1);
@@ -3798,7 +3798,7 @@ namespace GroupStep
       {
          Item &it = item[k];
          Hit hz;
-         Probe(it, ball, hz);   // (as Energy reads it)
+         Probe(it, ball, hz, false);   // (as Energy reads it)
          books.normalLossJ += it.Energy(hz, set.termEnergy);
          books.slipJ += it.ShearE(hz.delta);
          if (set.rollModel == 1)
@@ -3903,7 +3903,7 @@ namespace GroupStep
                if (carried && hitNow)
                {
                   Hit hp;
-                  Probe(item[k], ball, hp);
+                  Probe(item[k], ball, hp, false);
                   Item L;
                   int nq = 0;
                   double dDot = 0.0;
@@ -4030,7 +4030,7 @@ namespace GroupStep
                if (!it.touching)
                {
                   Hit hp;
-                  Probe(it, ball, hp);
+                  Probe(it, ball, hp, false);
                   TakeLaw(it, hp);
                   it.lasting = false;
                }
@@ -4141,7 +4141,7 @@ namespace GroupStep
             {
                const Item &it = item[k];
                Hit hp;
-               Probe(it, ball, hp);
+               Probe(it, ball, hp, false);
                if (!it.touching && !lhNew[(size_t)k])
                {
                   if (LhFlat(it, hp))
@@ -4175,7 +4175,7 @@ namespace GroupStep
                if (S.nc >= kC)
                   return leave(ts.lhLeftMany);
                Hit hp;
-               Probe(item[lhNearK[j]], ball, hp);
+               Probe(item[lhNearK[j]], ball, hp, false);
                if (!add(lhNearK[j], hp, false))
                   return leave(ts.lhLeftLaw);
             }
@@ -4568,7 +4568,7 @@ namespace GroupStep
                   if (held)
                      continue;
                   Hit hp;
-                  Probe(item[k], ball, hp);
+                  Probe(item[k], ball, hp, false);
                   if (hp.delta > -reach)
                      back = &ts.lhBackNear;
                }
@@ -4720,7 +4720,7 @@ namespace GroupStep
                if (!it.touching)
                {
                   Hit hp;
-                  Probe(it, ball, hp);
+                  Probe(it, ball, hp, false);
                   TakeLaw(it, hp);
                   it.lasting = false;
                }
@@ -4871,7 +4871,7 @@ namespace GroupStep
             {
                const Item &it = item[k];
                Hit hp;
-               Probe(it, ball, hp);
+               Probe(it, ball, hp, false);
                if (it.b >= 0)   // (the pair: always in the problem, with its gap when open)
                {
                   if (k != kp)
@@ -4920,7 +4920,7 @@ namespace GroupStep
                if (P.nc >= kC)
                   return leave(ts.lhLeftMany);
                Hit hp;
-               Probe(item[k], ball, hp);
+               Probe(item[k], ball, hp, false);
                if (!add(k, hp, false))
                   return leave(ts.lhLeftLaw);
             }
@@ -5363,7 +5363,7 @@ namespace GroupStep
                      continue;
                   const Ball &B = ball[item[k].a];
                   Hit hp;
-                  Probe(item[k], ball, hp);
+                  Probe(item[k], ball, hp, false);
                   if (hp.delta > -(B.v.Length() + set.g.Length() * tR) * tR)
                      back = &ts.lhBackNear;
                }
@@ -5696,7 +5696,7 @@ namespace GroupStep
             ;
          else
          {
-            Probe(it, ball, hp);
+            Probe(it, ball, hp, false);
             readStats.probed[ReadStats::kSetShape]++;
          }
          it.touching = hp.delta > 0.0;
@@ -6172,7 +6172,7 @@ namespace GroupStep
                                                 "compact reads checked, class corner" };
          static const char *const clsMiss[4] = { "check misses, class region", "check misses, class open", "check misses, class edge", "check misses, class corner" };
          Hit l;
-         Probe(it, bs, l);
+         Probe(it, bs, l, false);
          const double dd = std::fabs(l.delta - hc.delta), dn = (l.n - hc.n).Length();
          CpCount(nChk, 1, "compact reads checked against today's read", pfMs);
          CpCount(nCls[cls], 1, clsChk[cls], pfMs);
@@ -6579,7 +6579,7 @@ namespace GroupStep
                   shape[it.s]->StartEntries(ball[it.a].c, ball[it.a].R, hp);
             }
             else
-               Probe(it, ball, hp, true);   // (the step-start probe: a static surface's entries, step pieces)
+               Probe(it, ball, hp, false, true);   // (the step-start probe: a static surface's entries, step pieces)
             if (it.touching && hp.delta > 0.0)
             {
                const V3 f = hp.n * it.F(hp.delta) - it.xi * it.Kt(hp.delta);
@@ -7920,7 +7920,7 @@ namespace GroupStep
             if (item[k].touching)
             {
                Hit hp;
-               Probe(item[k], ball, hp);
+               Probe(item[k], ball, hp, false);
                s.con += item[k].Energy(hp, set.termEnergy) + item[k].ShearE(hp.delta);
                if (set.rollModel == 1)
                   s.con += item[k].RollE(hp.delta);   // (as Energy)
@@ -8004,7 +8004,7 @@ namespace GroupStep
             if (!it.touching && !e.active)
                continue;
             Hit hp;
-            Probe(it, ball, hp);
+            Probe(it, ball, hp, false);
             const double vn = it.touching ? it.Energy(hp, set.termEnergy) : 0.0, vs = it.touching ? it.ShearE(hp.delta) : 0.0;
             const double vr = it.touching && set.rollModel == 1 ? it.RollE(hp.delta) : 0.0;
             const bool cd = e.active && (int)cDiag.size() >= ni;
@@ -8203,7 +8203,7 @@ namespace GroupStep
             readStats.taken[caller]++;
             return true;
          }
-         Probe(it, ball, hL[k]);
+         Probe(it, ball, hL[k], false);
          lSt[k] = stamp;
          lVer[k] = nearVer;
          lawSt[k] = 0;   // (its law is taken again from this read)
@@ -8760,7 +8760,7 @@ namespace GroupStep
                   Hit l1;
                   if (sh != nullptr && sh->part >= 0)
                      sh->trial = (const double *)qEnd + coordOff[sh->part];
-                  Probe(it, b1, l1);
+                  Probe(it, b1, l1, false);
                   if (sh != nullptr)
                      sh->trial = nullptr;
                   if (std::max(l1.delta, h1.delta) > 0.0 && std::fabs(l1.delta - h1.delta) > evWorstLive)
@@ -8796,7 +8796,7 @@ namespace GroupStep
                   else
                   {
                      const EpRead epr(false, 1);   // (VPX_EVAL_PROF: the end read)
-                     Probe(it, b1, h1);   // (touch prediction reads this end gap's value: a real read, pressing nothing here)
+                     Probe(it, b1, h1, d0s[k] > 0.0);   // (room2: pressing at the step's start, StaticSurfaceDesign 11.3 rule c; touch prediction reads this end gap's value: a real read, pressing nothing here)
                   }
                   CpCount(nOpenR, 1, "open read pairs (mid open; end open or read for touch prediction)", pfMs);
                   if (CompactCheckOn())
@@ -8837,14 +8837,14 @@ namespace GroupStep
             sh->trial = (const double *)qEnd + coordOff[sh->part];
             {
                const EpRead epr(false, 2);   // (VPX_EVAL_PROF: the end read)
-               Probe(it, b1, h1);
+               Probe(it, b1, h1, kRd >= 0 && kRd < ni && d0s[kRd] > 0.0);   // (room2: pressing at the step's start, StaticSurfaceDesign 11.3 rule c)
             }
             if (RoundTraceOn())   // diagnostics: each probe's pieces, for the round trace (Eval clears it)
                probeTrace += "    probe p" + std::to_string(sh->part) + " ball " + std::to_string(it.a) + " s" + std::to_string(it.s) + " end: " + part[sh->part]->LastProbeNote() + "\n";
             sh->trial = (const double *)qMid + coordOff[sh->part];
             {
                const EpRead epr(true, 2);   // (VPX_EVAL_PROF: the mid read)
-               Probe(it, bm, hm);
+               Probe(it, bm, hm, false);
             }
             if (RoundTraceOn())
                probeTrace += "    probe p" + std::to_string(sh->part) + " ball " + std::to_string(it.a) + " s" + std::to_string(it.s) + " mid: " + part[sh->part]->LastProbeNote() + "\n";
@@ -8854,13 +8854,13 @@ namespace GroupStep
          const int epK = it.b >= 0 ? 3 : 1;
          {
             const EpRead epr(false, epK);   // (VPX_EVAL_PROF: the end read)
-            Probe(it, b1, h1);
+            Probe(it, b1, h1, kRd >= 0 && kRd < ni && d0s[kRd] > 0.0);   // (room2: pressing at the step's start, StaticSurfaceDesign 11.3 rule c; d0s set at the attempt's start)
             if (epr.on && epK == 1)
                RubberContact::EpHook().patches += h1.npat;
          }
          {
             const EpRead epr(true, epK);   // (VPX_EVAL_PROF: the mid read)
-            Probe(it, bm, hm);
+            Probe(it, bm, hm, false);
             if (epr.on && epK == 1)
                RubberContact::EpHook().patches += hm.npat;
          }
@@ -8948,7 +8948,7 @@ namespace GroupStep
             return;
          const RubberContact::PathStats save = RubberContact::pathStats;
          Hit h;
-         sh.Probe(e, R, h);
+         sh.Probe(e, R, h, false);
          if (h.delta <= -1.0)   // the probe's "not there" (no face in its reach, or the surface switched off): no gap to compare, as PathSelfCheckSwept
          {
             RubberContact::pathStats = save;
@@ -8990,7 +8990,7 @@ namespace GroupStep
             sh.trial = (const double *)qMid + coordOff[sh.part];
             if (nearOn && it.nearK >= 0)
                pp->nearNow = &nearL[(size_t)it.nearK];
-            sh.Probe(P, Rr, lawHit);
+            sh.Probe(P, Rr, lawHit, false);
             pp->nearNow = nullptr;
             r = lawHit.delta + sh.PathSlope() * (0.5 * dLen + 0.5 * m) > 0.0 ? 1 : 0;
          }
@@ -9012,7 +9012,7 @@ namespace GroupStep
             sh.trial = (const double *)(w == 0 ? qEnd : qMid) + coordOff[sh.part];
             if (nearOn && it.nearK >= 0)
                pp->nearNow = &nearL[(size_t)it.nearK];
-            sh.Probe(e, R, h);
+            sh.Probe(e, R, h, false);
             pp->nearNow = nullptr;
             sh.trial = nullptr;
             if (h.delta <= -1.0)
@@ -9150,7 +9150,7 @@ namespace GroupStep
       }
 
       // start: the step-start probe (ChooseStep): a shape's ProbeStart, which may write entries; every other probe writes none
-      void Probe(const Item &it, const Ball *bs, Hit &hp, const bool start = false) const
+      void Probe(const Item &it, const Ball *bs, Hit &hp, const bool startPressed, const bool start = false) const   // startPressed: the end read of a contact pressing at its step's start (d0 > 0; StaticSurfaceDesign 11.3 rule c); every other read false
       {
          if (EvalCostOn())   // (VPX_EVAL_COST: the row's geometry reads)
             ECost().probes++;
@@ -9171,7 +9171,7 @@ namespace GroupStep
             if (start)
                sh->ProbeStart(A.c, A.R, hp);
             else
-               sh->Probe(A.c, A.R, hp);
+               sh->Probe(A.c, A.R, hp, startPressed);
             if (listed)
                part[sh->part]->nearNow = nullptr;
             return;

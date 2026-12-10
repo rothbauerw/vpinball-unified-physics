@@ -140,9 +140,9 @@ namespace DropSimple
 
       // The probe at shift z + dz: the ball's centre moved by -(z + dz) along world z into the up frame, the fixed mesh probed there; a pure translation leaves the normal as
       // it is. One column: the depth's slope along z is n_contact . ez, the point's speed ez per unit rate, no spin (as StandupFace::Part::ProbeAt along its travel)
-      void ProbeAt(const V3 &c, const double R, const double dz, Hit &h) const
+      void ProbeAt(const V3 &c, const double R, const double dz, Hit &h, const bool startPressed) const   // (startPressed: the end read of a contact pressing at its step's start, StaticSurfaceDesign 11.3 rule c)
       {
-         mesh.Probe(c, R, z + dz, h, nearNow);   // (step 2b: this attempt's per-ball list, GroupCycleNear; null: the tree)
+         mesh.Probe(c, R, z + dz, h, startPressed, nearNow);   // (step 2b: this attempt's per-ball list, GroupCycleNear; null: the tree)
       }
 
       // ---- the group's interface: one coordinate, no unknown, a given move ----
@@ -270,7 +270,7 @@ namespace DropSimple
             return pr;
          }
          GroupStep::Hit h;
-         gp.ProbeAt(c, ball.R, 0.0, h);
+         gp.ProbeAt(c, ball.R, 0.0, h, false);
          pr.seg = 0;
          pr.normal = h.n;
          pr.dist = ball.R - h.delta;
@@ -359,9 +359,9 @@ namespace DropSimple
       // ---- the group's calls ----
       GroupStep::Part *GroupPart() override { return &gp; }
       int GroupSurfaces() const override { return 1; }
-      void GroupProbe(int, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h) const override
+      void GroupProbe(int, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, const bool startPressed) const override
       {
-         gp.ProbeAt(c, R, trial != nullptr ? trial[0] : 0.0, h);
+         gp.ProbeAt(c, R, trial != nullptr ? trial[0] : 0.0, h, startPressed);
          if (!collidable || !gp.Solid())
          {
             h.delta = -1.0;

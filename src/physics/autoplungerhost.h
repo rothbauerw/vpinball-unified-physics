@@ -171,7 +171,7 @@ namespace AutoPlungerHost
       // ---- the group's calls ----
       GroupStep::Part *GroupPart() override { return &part; }
       int GroupSurfaces() const override { return part.head == AutoPlunger::Head::Fork ? 2 : 1; }   // the fork: each tine its own contact
-      void GroupProbe(const int i, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h) const override { HeadProbe(i, c, R, trial != nullptr ? trial[0] : 0.0, h); }
+      void GroupProbe(const int i, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, bool /*startPressed*/) const override { HeadProbe(i, c, R, trial != nullptr ? trial[0] : 0.0, h); }
       double GroupPathMotion(int, const V3 &, double, const double *const trial) const override { return trial != nullptr ? std::fabs(trial[0]) : 0.0; }   // a slide: |dq|
       double RegionDist(const V3 &c) const override { return (c - HeadNow()).Length() - (headR + part.stroke); }
       // the part cull (design part-cull 2R, as the rod): the head's reference point over the whole stroke s in [0, stroke], widened to its place now plus or minus its move this cycle

@@ -248,9 +248,13 @@ STATUS (lead 26, end of 2026-12-08; tree wt-bench-2 = 9f7e2682c + runs/2026-12-0
 11.3 Held set (AGREED with the user 2026-12-09): a step holds the features pressing at its start (the step-start read, which runs today) plus
   those touch prediction says the ball reaches inside the step (the step ends there anyway). A trial that needs a feature not held is caught by
   the existing after-step check and the step is redone; counted, target 0. No completeness radius or other new structure.
-  OPEN FAULT (found 2026-12-10, runs/2026-12-09-author-curves/sleeve.md; on b4b0fff07): a ball leaving a surface past its list's room is not
-  caught: the end read takes the room's bound (R - Room, normal 0, contactsurfacehost.cpp ~1098) as the depth and the step goes on; the
-  chord force runs too long, energy may enter. Fix next after the author-shape commit (user 2026-12-10).
+  Fault found 2026-12-10 (runs/2026-12-09-author-curves/sleeve.md): the read searched the list only within its room, so a ball leaving a
+  listed surface past the room got the room's bound (R - Room, normal 0) as its end depth; the chord force ran too long. Rule (AGREED with
+  the user 2026-12-10; no redo, no threshold): (a) every piece on the list is measured at its true distance, however far; (b) if the nearest
+  listed is within the room, that is exact; (c) else a piece off the list could be nearer (at least the room away): search again on the spot
+  only when that can change the push: the end read of a contact pressing at the step's start (the chord uses d1's value), or a room smaller
+  than the ball's radius (a piece off the list could press); otherwise no piece can press: the listed distance, or no contact when nothing is
+  listed; (d) the room's bound is never a depth. Whether the start presses is passed to the read as an argument.
 11.4 Per round, per held feature, closed form only (AGREED with the user 2026-12-09): a region R - |n.c - d|; an edge the distance to its
   line; a corner the point distance; a ring span today's span sum; a groove today's cylinder. A hand-over inside a step (a ball rolling from a
   region onto its rounded edge: not a touch, so no step end): the held set also takes the held region's edges and corners the ball can reach in

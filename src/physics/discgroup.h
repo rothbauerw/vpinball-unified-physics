@@ -239,6 +239,6 @@ namespace DiscGroup
    {
    public:
       const Part *owner = nullptr;
-      void Probe(const V3 &c, const double R, Hit &h) const override { owner->ProbeSurface(c, R, h); }
+      void Probe(const V3 &c, const double R, Hit &h, bool /*startPressed*/) const override { owner->ProbeSurface(c, R, h); }
    };
 }

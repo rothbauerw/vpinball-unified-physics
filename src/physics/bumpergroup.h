@@ -1059,7 +1059,7 @@ namespace BumperGroup
    {
    public:
       const Part *owner = nullptr;
-      void Probe(const V3 &c, const double R, Hit &h) const override { owner->ProbeSkirt(c, R, trial, h); }
+      void Probe(const V3 &c, const double R, Hit &h, bool /*startPressed*/) const override { owner->ProbeSkirt(c, R, trial, h); }
    };
    // the part finder (group A): the farthest point of a solid of revolution's profile from its frame's origin (each vertex's |(r, z)| plus its sweep radius: along a segment
    // |core| + rr is convex, so its largest is at a vertex), for the overlap check's bounding radius
@@ -1077,7 +1077,7 @@ namespace BumperGroup
       const JB::Revolve *prof = nullptr;
       double edgeMin = 0.0;
       const Part *owner = nullptr;   // null = fixed
-      void Probe(const V3 &c, const double R, Hit &h) const override
+      void Probe(const V3 &c, const double R, Hit &h, bool /*startPressed*/) const override
       {
          const double rho = std::sqrt(c.x * c.x + c.y * c.y);
          const double cphi = rho > 1e-9 ? c.x / rho : 1.0, sphi = rho > 1e-9 ? c.y / rho : 0.0;

@@ -123,7 +123,7 @@ struct SlideMesh
    // The probe at shift s. Near pass: the faces whose box is within R + edgeRho of the shifted centre cr. Exact: BarsTriangles reads only faces within R of the centre (kind 0 and
    // plane distance below R - zero, zero 0 here: the static path passes it only its near pass, contactsurfacehost.cpp ProbePatches); every point of a face lies in its box, so a face
    // left out is farther than R + edgeRho from cr. Pressed: the merged answer, the level form's peaks always (Hit::np, pk: the solver's per-peak slope)
-   void Probe(const V3 &c, const double R, const double s, GroupStep::Hit &h, const GroupStep::NearList *const list = nullptr) const
+   void Probe(const V3 &c, const double R, const double s, GroupStep::Hit &h, const bool startPressed, const GroupStep::NearList *const list = nullptr) const   // (startPressed: the end read of a contact pressing at its step's start, StaticSurfaceDesign 11.3 rule c; FeatureProbe's)
    {
       const V3 cr = c - a * s;
       if (feat != nullptr)   // surface bundle E: the static feature read at cr (FeatureRead / FeatureNearest through the static path's adapter), the object's own tree
@@ -137,7 +137,7 @@ struct SlideMesh
          const bool useList = list != nullptr && list->r >= 0.0 && list->Complete(cr, R);
          if (list == nullptr)
             CoreSurf::g_slideNoList[kind].fetch_add(1, std::memory_order_relaxed);
-         const RubberContact::TubeProbe pr = useList ? CoreSurf::FeatureProbeShared(*feat, b, cr, edgeRho, &fplist, &list->ids, list->c0, list->r) : CoreSurf::FeatureProbeShared(*feat, b, cr, edgeRho, &fplist);
+         const RubberContact::TubeProbe pr = useList ? CoreSurf::FeatureProbeShared(*feat, b, cr, edgeRho, &fplist, startPressed, &list->ids, list->c0, list->r) : CoreSurf::FeatureProbeShared(*feat, b, cr, edgeRho, &fplist, startPressed);
          if (pr.overlap)
          {
             PressedOf(pr, fplist, R, h);
@@ -397,7 +397,7 @@ public:
    // A part on the group step (docs/unified-physics/GroupStepDesign.txt 18): the engine moves it with the balls in one solve and holds its shapes. Null: the part is on the old loop until it moves over. No part implements these yet.
    virtual GroupStep::Part *GroupPart() { return nullptr; }
    virtual int GroupSurfaces() const { return 1; }                                                   // its surfaces a ball can meet: one shape per ball and surface, each with its own contact and state
-   virtual void GroupProbe(int, const V3 &, double, const double *, GroupStep::Hit &) const {}       // a surface for a ball centre and radius, its coordinates moved by trial (null = where they are); fills the hit's columns
+   virtual void GroupProbe(int, const V3 &, double, const double *, GroupStep::Hit &, bool) const {}       // a surface for a ball centre and radius, its coordinates moved by trial (null = where they are); fills the hit's columns. The bool: the end read of a contact pressing at its step's start (StaticSurfaceDesign 11.3 rule c; a feature-read mesh's only)
    virtual int GroupSurfaceKind(int) const { return 0; }                                             // local_hit build 5 (the counters' event kinds): 1 a jet's ring, 2 its skirt, 3 a flipper's rubber, 0 other
    // a translating mesh (P3b pieces 2-3, SlideMesh): the ball's centre c in the surface's rest frame with the part's coordinates moved by move (null = where they are): c - s a; false =
    // no rest frame (the surface turns, or the part has none): its patches and windows stay world. And the link windows on the rest-frame segment c0r -> c1r (SlideMesh::LinkWindows)
