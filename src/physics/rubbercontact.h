@@ -1603,6 +1603,36 @@ namespace RubberContact
       o.cone = o.f > 1e-12;
       return true;
    }
+   // (runs/2026-12-09-author-curves/brief_clamp.md) the distance from c to a bounded curved patch as it exists (kinds 1, 2, 5, 6: a hole wall, a chamfer cone, an author's
+   // cylinder or cone; else -1, none), in CurveFootOf's frame: c's azimuth off the arc clamped to the arc's nearer end (on a circle of radius r at axial place z,
+   // d^2 = rho^2 + r^2 - 2 rho r cos(theta) + dz^2 grows with |theta| on [0, pi]: the nearer end is the nearest at every r, z), then in that end's half-plane the held
+   // segment's nearest point (a cylinder: the axial place clamped to z0 .. z1; a cone: along its generator, clamped to 0 .. 1). Where c's foot is held it equals |f|
+   inline double CurvePatchDist(const CurveShape &s, const V3 &c)
+   {
+      if (s.kind != 1 && s.kind != 2 && s.kind != 5 && s.kind != 6)
+         return -1.0;
+      constexpr double k2Pi = 6.283185307179586;
+      const V3 dc = c - s.c;
+      const double dx = dc.Dot(s.e1), dy = dc.Dot(s.e2), rho = std::sqrt(dx * dx + dy * dy);
+      double th = 0.0;   // c's azimuth off the patch: 0 in its arc, else to the nearer end (<= pi)
+      if (s.da < k2Pi - 1e-12 && rho > kRingAxis)
+         if (const double off = CurveAngOff(std::atan2(dy, dx), s.a0); off > s.da)
+            th = std::min(off - s.da, k2Pi - off);
+      const double rp = rho * std::cos(th), rn = rho * std::sin(th);   // c in the end's frame: along its e_rho, across its half-plane
+      const double tz = s.kind == 1 || s.kind == 2 ? c.z : dc.Dot(s.u);   // (the axial place as CurveFootOf's: world z for a cut's wall and chamfer)
+      double rq = s.a, zq = std::min(std::max(tz, s.z0), s.z1);         // (a cylinder)
+      if (s.kind == 2 || s.kind == 6)
+      {
+         const double gr = s.a - s.ai, gz = s.z1 - s.z0, gl2 = gr * gr + gz * gz;
+         if (!(gl2 > 0.0))
+            return -1.0;
+         const double spf = std::min(std::max(((rp - s.ai) * gr + (tz - s.z0) * gz) / gl2, 0.0), 1.0);
+         rq = s.ai + spf * gr;
+         zq = s.z0 + spf * gz;
+      }
+      const double er = rp - rq, ez = tz - zq;
+      return std::sqrt(er * er + rn * rn + ez * ez);
+   }
    inline V3 CurveNearest(const CurveShape &s, const V3 &c)   // the nearest point (PieceGeo kind 6): its foot, an edge's off its arc at the nearer end; none: the shape's centre
    {
       CurveFoot f;
