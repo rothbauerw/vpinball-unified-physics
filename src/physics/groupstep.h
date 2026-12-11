@@ -1161,6 +1161,8 @@ namespace GroupStep
       double maxMove = 0.0;    // a Newton round moves it at most this; 0 = no limit
       double settle = 0.0;     // 0: its Newton move counts with the balls', as a speed at its reach. > 0: it stays out of theirs, and is solved when its own rate changes by no more than this (the cord's plate)
       int blockedSide = 0;     // with no unknown: it rests on a stop blocking this side (+1: larger q); 0 = held by friction only
+      bool noInertia = false;  // true = its motion has no inertia row (its move a balance of damper, spring and loads); invM may still carry a weight for other uses (the energy
+                               // stop, the closure); PartAccel gives it 0 (no acceleration to predict with)
    };
 
    // What a part says about its step: facts in its own numbers. The factors are the group's (Settings), in this one place. Kept as the shortest so far, so nothing is stored; why: the part's own number, for the trace.
@@ -6528,7 +6530,7 @@ namespace GroupStep
                b[r] = s / Jb(r, r);
             }
             for (int c = 0; ok && c < nc; c++)
-               if (const int d = P.DofOf(c); d >= 0 && P.Coord(c).invM != 0.0)
+               if (const int d = P.DofOf(c); d >= 0 && P.Coord(c).invM != 0.0 && !P.Coord(c).noInertia)
                   acc[c] = 2.0 * b[d] / (h * h);
          }
          P.steadyOnly = false;

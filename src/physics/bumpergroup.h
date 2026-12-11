@@ -357,6 +357,7 @@ namespace BumperGroup
             q.invMFree = q.invM;
             q.reach = c == kThx ? rRim * sB : rRim;
             q.maxMove = c == kThx ? 0.05 / sB : 0.05;
+            q.noInertia = true;   // (the skirt's tilts: no inertia in the motion, JetBumperDesign 2.2R b2-4c/d; invM the weight only; PartAccel gives 0, jetacc.md)
             return q;
          }
          q.rate = c == kZ ? 0.0 : c == kThx ? wx : wy;
@@ -364,6 +365,7 @@ namespace BumperGroup
          q.invMFree = q.invM;
          q.reach = c == kZ ? 1.0 : rRim;
          q.maxMove = c == kZ ? 2e-3 : 0.05;
+         q.noInertia = c != kZ;   // (the skirt's tilts: no inertia in the motion, JetBumperDesign 2.2R b2-4c/d; invM the weight only; PartAccel gives 0, jetacc.md)
          return q;
       }
       // the one-pass bound (ContactMovingPart::EnergyCap, ContactBumperPart, design.md AGREED item 4b): RestJ: the book's Energy at the rest Reset places it in (no tilt, the
