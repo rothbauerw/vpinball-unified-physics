@@ -198,12 +198,12 @@ namespace BatGroup
       }
 
       // the part finder, the path test's motion term (group A; GroupStep::Shape::PathMotion): the bat turns by trial[kPhi] about the vertical axis through its pivot and the pivot
-      // moves by trial[kPivot] along x (null: no move): (rho(P) + dLen / 2) |dphi| + |sP|, rho from the axis at the pivot's middle place. Its probe (ProbeRubber: the outline's nearest
+      // moves by trial[kPivot] along x (null: no move): (rho(P) + dLen / 2 + R) |dphi| + |sP| (R: a point that can touch the ball lies within R of its centre, brief_aftercheck2 rule 6), rho from the axis at the pivot's middle place. Its probe (ProbeRubber: the outline's nearest
       // point, RubberContact::Outline::NearestPoint, height clamped to the rubber's) is the exact distance to the rubber's wall at any range
-      double PathMotion(const V3 &P, const double dLen, const double *const trial) const
+      double PathMotion(const V3 &P, const double dLen, const double R, const double *const trial) const
       {
          const double tPhi = trial != nullptr ? trial[kPhi] : 0.0, sP = trial != nullptr ? trial[kPivot] : 0.0;
-         return (std::hypot(P.x - geo.pivot.x - 0.5 * sP, P.y - geo.pivot.y) + 0.5 * dLen) * std::fabs(tPhi) + std::fabs(sP);
+         return (std::hypot(P.x - geo.pivot.x - 0.5 * sP, P.y - geo.pivot.y) + 0.5 * dLen + R) * std::fabs(tPhi) + std::fabs(sP);
       }
       // the overlap check of free balls (part finder, group A): |c - pivot| less the bat's bounding radius about its pivot (the outline's farthest point, the larger of rb and Lc + re,
       // with the rubber's farther height): a lower bound on the distance at any angle

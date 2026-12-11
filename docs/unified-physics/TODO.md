@@ -46,6 +46,7 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 53. One 'on the stop' rule for the engine (design 1.52 Q7): 35 checks and 5+ nearness constants decide it today (runs/2026-11-21-onstop-read/onstop.md). Paper first.
 64. Static surfaces (StaticSurfaceDesign 7): pieces 4-5 (curves) left; see Now.
 72. P6 contact identity (StaticSurfaceDesign 11.2, step 3b): a ball crossing the join of two author shapes (cup cones) splits its friction in two and loses load (0.22 of 0.72 N, runs/2026-12-09-author-curves/cupgroup.md). Check 3b keeps one contact there. No link patch (user 12-10).
+73. Cycle travel bound beaten (user 12-10): stress set S, 1 accepted ball position outside its cycle search area in 311,254 ball-cycles (runs/2026-12-07-surface-p1/run_dedup3c_S). Find what the bound (contactsystem.cpp ~1701) missed.
 71. Rubber band round a post (cordfixed.h PostShape::Probe ~1052) gives no depth Hessian or normal turning (nh 0): band rows miss up to 2.7 % of their slope (runs/2026-12-09-author-curves/jacdiag.md). Fix: exact torus slopes via NormalSlope; gate: per-contact check on a band.
 69. Author mesh reduction and fold rounding (StaticSurfaceDesign 12.3, 12.5 P2-P3; agreed designs): PARKED by the user 12-09 (modifying meshes too risky).
 66. Contact radius accuracy (runs/2026-12-07-static-paper 5-7): EffectiveRadius lacks Hertz's elliptic correction (7-14 % soft on oval contacts); KappaEff (bumper, cap, rod, autoplunger) is not Hertz (+36-150 %); a touch keeps its start radius across an edge (rule along the ball-centre path).

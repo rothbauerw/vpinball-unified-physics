@@ -255,6 +255,17 @@ STATUS (lead 26, end of 2026-12-08; tree wt-bench-2 = 9f7e2682c + runs/2026-12-0
   only when that can change the push: the end read of a contact pressing at the step's start (the chord uses d1's value), or a room smaller
   than the ball's radius (a piece off the list could press); otherwise no piece can press: the listed distance, or no contact when nothing is
   listed; (d) the room's bound is never a depth. Whether the start presses is passed to the read as an argument.
+  After-step check from saved gaps (AGREED with the user 2026-12-10, point by point; runs/2026-12-09-author-curves/brief_aftercheck.md,
+  brief_aftercheck2.md): no surface is read after the step. (1) A far item keeps the gap measured at its attempt's start. (2) Fixed surface:
+  clear if the ball's move |dA| < every saved gap of its far fixed items (none far: no check); a distance to a fixed surface shrinks no faster
+  than the ball moves. (3) A pair: clear if the closing part of the relative move along the start centre line < the pair's gap. (4) A surface
+  its part carries: clear if |dA| + PathMotion < its gap; a turning part's lever is rho(P) + dLen/2 + R (the touching point lies within R of
+  the ball's centre). (5) Otherwise the travel bound broke: a fault, the step solved again with every item in, its terms logged; a mid-step
+  join is the same fault (gap 0). (6) A saved gap is never above the true one: a list read's gap is at most Room(c) - R (ListReach); a
+  'not there' stand-in is never a gap. (7) The main far test's travel is the step's share of the list margin's TravelBound (the steps add up
+  to the margin; figure far_test_list_range.svg, user: "Why is X smaller than T? I don't think it ever should be."); the own-speed test keeps
+  its step-start inputs, takes the exact distance v0 h + a h^2 / 2, its stored energy from the energy book, and is not used for a ball a
+  part pushes directly (a band cord: Part::PushesBall).
 11.4 Per round, per held feature, closed form only (AGREED with the user 2026-12-09): a region R - |n.c - d|; an edge the distance to its
   line; a corner the point distance; a ring span today's span sum; a groove today's cylinder. A hand-over inside a step (a ball rolling from a
   region onto its rounded edge: not a touch, so no step end): the held set also takes the held region's edges and corners the ball can reach in

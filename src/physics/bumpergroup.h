@@ -297,15 +297,16 @@ namespace BumperGroup
       }
 
       // the part finder, the path test's motion term of the skirt (group A; GroupStep::Shape::PathMotion), P in the bumper's frame: it turns about its pivot (0, 0, zRest + tIn), its
-      // top centre, by at most |dw| (one rotation R(w): two poses differ by one turn of at most that, paper_groupA.txt): (|P - pivot| + dLen / 2) |dw|.
+      // top centre, by at most |dw| (one rotation R(w): two poses differ by one turn of at most that, paper_groupA.txt): (|P - pivot| + dLen / 2 + R) |dw| (a point that can touch the
+      // ball lies within R of its centre: brief_aftercheck2 rule 6).
       // Its probe (ProbeSkirt: JB::Revolve::Closest in its own frame) is the profile's distance at any range
-      double SkirtMotion(const V3 &P, const double dLen, const double *const trial) const
+      double SkirtMotion(const V3 &P, const double dLen, const double R, const double *const trial) const
       {
          if (trial == nullptr)
             return 0.0;
          const double zm = zRest + tIn;   // (the pivot)
          // (on the stop the tilt's path is at most sB |dphi| + |db|, db the size's given move: 0, or the arrival step's, 2.2R d2)
-         return (std::sqrt(P.x * P.x + P.y * P.y + (P.z - zm) * (P.z - zm)) + 0.5 * dLen) * (sStop ? sB * std::fabs(trial[kThx]) + std::fabs(trial[kThy]) : std::hypot(trial[kThx], trial[kThy]));
+         return (std::sqrt(P.x * P.x + P.y * P.y + (P.z - zm) * (P.z - zm)) + 0.5 * dLen + R) * (sStop ? sB * std::fabs(trial[kThx]) + std::fabs(trial[kThy]) : std::hypot(trial[kThx], trial[kThy]));
       }
       // The skirt's top for a ball centre and radius, the coordinates moved by trial (null = where they are): depth, normal, radius, and how its point moves with each coordinate
       // (the tilt one rotation R(w), 2.2R b2-1a, and the depth's Hessian for the turning term, i3 piece 2: ProbeSkirtRv)

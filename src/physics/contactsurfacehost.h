@@ -220,7 +220,6 @@ public:
    RubberContact::TubeProbe ProbePatch(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;
    RubberContact::TubeProbe ProbePatches(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> &out, bool startPressed) const override;   // the patch list (BarsTriangles / BarsTube)
    RubberContact::TubeProbe ProbeList(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> *out, bool startPressed) const;   // ProbePatch's answer; out (optional): the patch list; startPressed: FeatureProbe's (StaticSurfaceDesign 11.3 rule c)
-   int PathReach(const SurfaceContact &it, const RubberContact::V3 &s, const RubberContact::V3 &d, double R) const override;   // the path test: a static mesh (its faces) or a static tube
    double QueryRoom(const SurfaceContact &it, const RubberContact::V3 &c) const;   // local_hit (OnePlane): a static mesh's room in the ball's face query (-1 none)
    double HeldRoom(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, int piece) const override;   // compact_contact step 3a pieces 1, 2b: a held region's, edge's or corner's radius
    bool OnePlane(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, double reach, const RubberContact::V3 &n) const override;   // local_hit build 2: the faces in reach one plane

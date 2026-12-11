@@ -1053,9 +1053,10 @@ public:
       void Probe(const V3 &c, const double R, GroupStep::Hit &h, bool /*startPressed*/) const override
       {
          const Circle &q = pt->circles[j];
+         h.off = q.twin;   // (every read says whether it is off)
          if (q.twin)
          {
-            h.delta = -1.0;
+            h.delta = -1.0;   // (a twin is never met: the far test's infinite gap)
             h.n = V3(0.0, 0.0, 1.0);
             h.reff = R;
             h.curvDist = 0.0;
@@ -1068,28 +1069,6 @@ public:
          const double R1 = 1.0 / (1.0 / R + 1.0 / pt->rc), kLong = RubberContact::TubeAlongCurvature(1.0 / q.r, pt->rc, na);   // the effective radius as ProbeTube (na: the normal's outward in-plane cosine, ProbeTube's -(n . dn))
          h.reff = std::sqrt(R1 / std::max(1.0 / R + kLong, 0.05 / R));
          h.curvDist = D;
-      }
-      // the path test: the circle's chords (postCover, built with the posts at load), reach R + rc, the bound chords - sagitta; a twin is never touched (its probe)
-      int PathReach(const V3 &s, const V3 &d, const double R) const override
-      {
-         const bool prof = ContactProf::CheckOn();
-         if (pt->circles[j].twin || j >= (int)pt->postCover.size())
-            return pt->circles[j].twin ? 0 : -1;
-         bool band = false;
-         const int r = pt->postCover[j].Reach(s, d, R, prof, band);
-         if (prof)
-         {
-            RubberContact::PathStats &ps = RubberContact::pathStats;
-            ps.kTested[0]++;
-            ps.kReached[0] += r > 0;
-            ps.kBand[0] += band;
-         }
-         return r;
-      }
-      double PathCoverSag(int &kind) const override   // (the self-check, VPX_FINDER_CHECK)
-      {
-         kind = 0;
-         return pt->circles[j].twin || j >= (int)pt->postCover.size() ? -1.0 : pt->postCover[j].MaxSag();
       }
    };
    // Into the group, after AddPart, before its Configure
@@ -1506,14 +1485,7 @@ public:
    {
       nShapes = (int)circles.size() + (pl.on ? 1 : 0);
       swClosed.assign(kMaxSwitches, 0);
-      postCover.assign(circles.size(), RubberContact::PathRevolve());   // the path test: each post's circle as chords (once, at load, with the posts)
-      for (size_t k = 0; k < circles.size(); k++)
-      {
-         const double r = circles[k].r, z = 0.0;
-         postCover[k].Build(V3(circles[k].x, circles[k].y, zc), &r, &z, &rc, 1);
-      }
    }
-   std::vector<RubberContact::PathRevolve> postCover;   // the path test: the posts' chords, by circle (PostShape::PathReach)
    int postFirst = 0, nShapes = 0;
    struct Keep { bool touching = false; V3 xi; RubberContact::RollAngle ra; bool lasting = false; RubberContact::SlipMem sm; /* sm: friction_edge's record, kept with the stretch */ };
    std::vector<Keep> keep;
@@ -2032,6 +2004,9 @@ public:
    // GroupStep::Part: the cord's own force on each ball now, added to F (touch_predict's net force; runs/2026-11-22-touch-predict/design.md 2.7). Each span: the stored
    // energy's pull as CordForce has it, and the grip's force at the start state by BeginSpan's own rule at slip 0 (Chord with S = 0: k x0, x0 the start held within f / k),
    // along Eval's axes. No rate term (dashpot, Hunt-Crossley, twist damper): the step's start has no move. Writes no state but phiQ = phi (dVdP is put back)
+   // GroupStep::Part (brief_aftercheck2 rule 3): every ball of the group. Eval pushes a ball through its span's Solve wherever the ball dents the span at the step's end or middle
+   // (Length at bb.c + dc, bb.c + dc / 2), which the step's move decides: not known at the step's start
+   bool PushesBall(const int i) const override { return i >= 0 && i < nb; }
    void BallForceNow(const Ball *b, const int, V3 *F) const override
    {
       phiQ = phi;
@@ -3155,7 +3130,7 @@ public:
    // yl(phi) (Limit) as the plate turns by trial[0] (null: no move), a translation. The most it moves from its middle place over the step is yl's largest change from yl(phi middle) over
    // [phi, phi + dq]: at an end or at yl's one turning point (dyl/dtheta = ((a + rc) sin theta + h) / cos^2 theta = 0, theta = phi + rest); m is twice that. Its probe is the exact
    // distance to the segment less rc at any range
-   double PathMotion(const V3 &, double) const override
+   double PathMotion(const V3 &, double, double) const override
    {
       const double dq = trial ? trial[0] : 0.0, ph0 = pt->phi, ph1 = pt->phi + dq, lo = std::min(ph0, ph1), hi = std::max(ph0, ph1);
       double y0, y1, ym, dy;

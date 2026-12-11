@@ -100,14 +100,6 @@ namespace
          return INFINITY;   // (only if aH^(5/3) underflows to 0 with E0 = 0: the caller's no-bound path)
       return SqrtClosedE((E0 + 0.6 * aH * std::pow(c, 0.4)) / (1.0 - s), aL / (1.0 - s));
    }
-   // a ball's travel bound over T (the part cull's, CullPrepare, and the grouping's, ReachEnergy): EnergyReach(0, E, m, a, T) + hv T = sqrt(0*0 + 2E/m) T + 0.5 a T T + hv T, rounded up by
-   // its own arithmetic's worst case. Every term >= 0 (no cancellation); 0*0, 2E, 0.5a and + 0 are exact; the longest chain of rounded operations is 5 (/m, sqrt, *T, +, + hv T; the a term
-   // has 4: *T, *T, +, +; hv T has 2), so the computed value is at least the exact one times (1 - 5u) (u = eps/2, Higham's gamma_5); times (1 + 5 eps) = (1 + 10u), its own rounding
-   // (1 - u) included, it is not below the exact value of this formula for its inputs E, a, hv as given
-   inline double TravelBound(const double E, const double m, const double a, const double hv, const double T)
-   {
-      return (EnergyReach(0.0, E, m, a, T) + hv * T) * (1.0 + 5.0 * DBL_EPSILON);
-   }
    // the contact table (KeepDesign 2.8): the object tree's build (for this host numbering; again when the cull lists or a band's box change); the cycle count
    bool g_tableTreeDirty = true;
    uint64_t g_tableTreeEpoch = 0, g_tableCycle = 0;
@@ -371,6 +363,7 @@ struct ContactSystemImpl
       bool held = false;           // a ball a kicker holds (parked) or carries (KickerDesign 1h): infinite mass in the pair law, its velocity given (v), no gravity, spin 0
       V3 heldA;                    // its given acceleration, m/s2 (the arm's path's centripetal pull; 0 parked)
       double feedE = -1.0, reachS = -1.0;   // the energy reach (ReachEnergy): its group's feed energy (J) and its travel over the cycle (m); -1 = not set
+      double tbE = -1.0, tbA = 0.0, tbHv = 0.0;   // the travel bound's inputs this cycle (ReachEnergy, the list margin's TravelBound): its group's feed energy (J), forces' acceleration (m/s2), held speed (m/s); tbE -1 = not set
       double vTop = -1.0, eTop = -1.0;      // energy skip test (ReachEnergy): its top speed over the cycle (m/s, EnergyReach's v_max plus a held ball's given speed) and its group's energy at that speed, 1/2 m v_max^2 (J); -1 = not set
       int eGroup = -1;                      // energy skip test: its energy group (ReachEnergy's root)
       double magReach = 0.0;  // the energy reach: |a magnet's pull| on it now, m/s2 (Sources::Begin; on or off the playfield model); reach_max_pull: the magnets' terms over its reach (ReachMagSettle)
@@ -1783,6 +1776,9 @@ struct ContactSystemImpl
          double vm = 0.0;   // energy skip test: the top speed (rubbercontact.h EnergyReach) and the group's energy at it, Etot = feed + the forces' work over the cycle
          EnergyReach(0.0, ef[find(i)], w.bs.m, af[find(i)], T + GroupStep::Group::LhLag(w.pb), &vm);
          w.vTop = vm + hv[find(i)];
+         w.tbE = ef[find(i)];   // (the step's far test: its share of this travel bound, TravelBound over the step's time in the cycle)
+         w.tbA = af[find(i)];
+         w.tbHv = hv[find(i)];
          w.eTop = 0.5 * w.bs.m * vm * vm;
          w.eGroup = find(i);
       }
@@ -2450,7 +2446,7 @@ struct ContactSystemImpl
       bool RestCentre(const V3 &c, const double *move, V3 &out) const override { return mp != nullptr && mp->GroupRestCentre(surface, c, move, out); }
       bool CycleNear(const V3 &c, const double R, const double reach, GroupStep::NearList &list, int &n) const override { return mp != nullptr && mp->GroupCycleNear(surface, c, R, reach, it != nullptr ? it->lbMove : 0.0, list, n); }   // (step 2b: the part's surface move bound this cycle)
       int CycleMisses(const V3 &c, const double R, const double dq, const std::vector<int> &list) const override { return mp != nullptr ? mp->GroupCycleMisses(surface, c, R, dq, list) : 0; }
-      int PathReach(const V3 &s, const V3 &d, const double R) const override { return mp != nullptr ? mp->GroupPathReach(surface, s, d, R) : r->PathReach(*it, s, d, R); }
+      bool FixedSurface() const override { return mp == nullptr || mp->GroupSurfaceFixed(surface); }   // (the after-step check: a static surface, or a part's that never moves)
       double HeldRoom(const V3 &c, const int piece) const override { return mp != nullptr ? -1.0 : r->HeldRoom(bs, *it, c, piece); }   // (compact_contact step 3a pieces 1, 2b: a held region's, edge's or corner's radius)
       double HeldReff() const override { return mp != nullptr ? 0.0 : heldReff; }   // (step 3a piece 2b: a fixed surface's held radius)
       bool OnePlane(const V3 &c, const double R, const double reach, const V3 &n) const override   // (local_hit build 2: a static surface's faces in reach one plane)
@@ -2464,9 +2460,8 @@ struct ContactSystemImpl
       bool Floor() const override { return r != nullptr && r->IsFloor(); }
       int PartSurfaceKind() const override { return mp != nullptr ? mp->GroupSurfaceKind(surface) : 0; }   // (local_hit build 5: the counters' event kinds)
       const void *Key() const override { return mp == nullptr ? static_cast<const void *>(r) : nullptr; }   // (local_hit build 4: a static surface, the same each cycle; a part's: none)
-      double PathMotion(const V3 &P, const double dLen) const override { return mp != nullptr ? mp->GroupPathMotion(surface, P, dLen, trial) : -1.0; }   // (group A)
+      double PathMotion(const V3 &P, const double dLen, const double R) const override { return mp != nullptr ? mp->GroupPathMotion(surface, P, dLen, R, trial) : -1.0; }   // (group A)
       double PathSlope() const override { return mp != nullptr ? mp->GroupPathSlope(surface) : 1.0; }
-      double PathCoverSag(int &kind) const override { return mp != nullptr ? mp->GroupPathCoverSag(surface, kind) : -1.0; }   // (the self-check, VPX_FINDER_CHECK)   // (the path test; a part's surface: its own answer, -1 for one that moves: build 3)
       void Probe(const V3 &c, double R, GroupStep::Hit &h, const bool startPressed) const override
       {
          int seg;
@@ -2534,6 +2529,7 @@ struct ContactSystemImpl
          RubberContact::EpProbeLap(RubberContact::kEpHit);   // (VPX_EVAL_PROF: the probe's tail)
          seg = pr.seg;
          h.delta = pr.overlap ? pr.delta : (pr.dist > 0.0 ? R + pr.rho - pr.dist : -1.0);
+         h.gapFloor = pr.gapFloor;   // (a feature read's 'not there': its gap's floor, for the far tests)
          h.n = pr.normal;
          h.grad = pr.grad;
          h.np = 0;
@@ -3459,6 +3455,10 @@ struct ContactSystemImpl
          b.feedE = w.feedE;   // (the energy reach: -1 when not set)
          b.reachS = w.reachS;
          b.vTop = w.vTop;   // (energy skip test: -1 when not set)
+         b.tbE = w.vTop >= 0.0 ? w.tbE : -1.0;   // (the far test's travel share: the cycle's travel bound inputs and the ball's lag; -1 when ReachEnergy did not set them)
+         b.tbA = w.tbA;
+         b.tbHv = w.tbHv;
+         b.tbLag = GroupStep::Group::LhLag(w.pb);
          b.eTop = w.eTop;
          b.eGroup = w.eGroup;
          b.aOwn = w.vTop >= 0.0 ? w.gravAcc + w.magReach : -1.0;   // (energy skip test: its own bound's acceleration; -1 when ReachEnergy did not set it)

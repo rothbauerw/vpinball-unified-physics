@@ -29,6 +29,7 @@
 #include <chrono>
 #include <intrin.h>
 #include <cmath>
+#include <iomanip>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -454,6 +455,8 @@ namespace GroupStep
       int ne = 0;              // step pieces: the step-start probe's entries (en): the object's other convex pieces and ridges for the step rule; 0 from every other probe
       InList<HitEntry, 8> en;
       int seg = -1;            // a static surface's probe: the face or segment its answer comes from (-1 none), so its step-start entries can be built from a written result (Shape::StartEntries)
+      double gapFloor = -1.0;  // >= 0: a read whose true gap is known to be at least this (a list's room: TubeProbe::gapFloor, a part's list); read by the far tests only (FarGap); -1 none
+      bool off = false;        // the surface is switched off (not collidable, a drop target down, a body not read here, a twin): no gap to close (FarGap: infinite); a 'not there' read that is neither off nor floored is a fault
       Hit() {}
       Hit(const Hit &o) { *this = o; }
       Hit &operator=(const Hit &o)
@@ -486,6 +489,8 @@ namespace GroupStep
             pk.own[(size_t)j] = o.pk.own[(size_t)j];
          one = o.one;
          delta = o.delta;
+         gapFloor = o.gapFloor;   // (the far tests' saved gap: every copy of a read keeps its floor and its off state)
+         off = o.off;
          n = o.n;
          reff = o.reff;
          curvDist = o.curvDist;
@@ -647,6 +652,8 @@ namespace GroupStep
    struct NearList : RubberContact::ListReach
    {
       std::vector<int> ids;
+      V3 floorC0;                 // a hinge's cycle list (brief_aftercheck2 rule 5): the ball's centre at the list's build (world, m) and its reach there (m), for its reads' Hit::gapFloor;
+      double floorReach = -1.0;   // -1: none
       NearList() { r = -1.0; }
    };
    class Shape
@@ -669,10 +676,8 @@ namespace GroupStep
       // P3b pieces 2-3: a surface its part translates (SlideMesh): the ball's centre c in the surface's rest frame, its part's coordinates moved by move (the part's own, from its first;
       // null = where they are). Its patch geometry is in that frame, so FrictionGroups, BLinGroup and LinkWindows take the centres there (LinkWindows: the relative segment). False: none
       virtual bool RestCentre(const V3 & /*c*/, const double * /*move*/, V3 & /*out*/) const { return false; }
-      // the path test: does the ball's centre moving straight from s to s + d come within reach of a piece (depth above 0 anywhere on the path)?
-      // 1 = yes, 0 = no (exact, the path kit in rubbercontact.h; a curved piece by its cover, PathRevolve), -1 = no exact test for this shape: FarStillFar probes the middle and the end as before.
-      // (A surface its part carries: PathMotion below, the rigid-body law in FarStillFar.)
-      virtual int PathReach(const V3 & /*s*/, const V3 & /*d*/, double /*R*/) const { return -1; }
+      // a part's surface that never moves (a bumper's body, a disc turning about its own axis): the after-step check takes it as a fixed surface (brief_aftercheck rule 2); a static shape is fixed by its part < 0
+      virtual bool FixedSurface() const { return false; }
       // compact_contact, step 3a piece 1: a static mesh read by its features whose read at c presses the region of piece id piece alone: how far the ball's centre may move from c
       // with that region still its read alone, its foot inside it (ContactSurface::HeldRoom); <= 0 none
       virtual double HeldRoom(const V3 & /*c*/, int /*piece*/) const { return -1.0; }
@@ -687,14 +692,12 @@ namespace GroupStep
       // local_hit build 4: the surface's own identity across cycles (a carried hit finds its contacts in the next cycle's group by it); nullptr: none (never carried)
       virtual const void *Key() const { return nullptr; }
       // the part finder, a surface its part carries (group A, runs/2026-11-13-finder-P6/brief_groupA.md): trial = its part's move over the step (the end trial). The most m (m) any
-      // point of the surface moves relative to the point P over the step (the ball's centre moving dLen): a turn about an axis (rho(P) + dLen / 2) |dq|, a turn about a pivot point
-      // (|P - pivot| + dLen / 2) |dtilt|, a translation |dx|, sums for combined motions (paper: runs/2026-11-13-finder-P6/paper_groupA.txt). -1 = none: the two probes
-      virtual double PathMotion(const V3 & /*P*/, double /*dLen*/) const { return -1.0; }
+      // point of the surface that can touch the ball (radius R) moves over the step (the ball's centre moving dLen, P its middle): such a point lies within R of the centre, so within
+      // dLen / 2 + R of P: a turn about an axis (rho(P) + dLen / 2 + R) |dq|, a turn about a pivot point (|P - pivot| + dLen / 2 + R) |dtilt|, a translation |dx|, sums for combined
+      // motions (paper: runs/2026-11-13-finder-P6/paper_groupA.txt; R: brief_aftercheck2 rule 6). -1 = none: the after-step check's fault
+      virtual double PathMotion(const V3 & /*P*/, double /*dLen*/, double /*R*/) const { return -1.0; }
       // the largest slope of its probe's distance (1 for a true distance, every JetBumper::Revolve profile included: its Closest is the exact sweep), built at load; the law multiplies the moves by it
       virtual double PathSlope() const { return 1.0; }
-      // the self-check of a cover (VPX_FINDER_CHECK=1, diagnostics only): its largest sagitta (m) and kind (0 post, 1 bumper body, 2 disc);
-      // -1 = not a cover
-      virtual double PathCoverSag(int & /*kind*/) const { return -1.0; }
       // the part finder, a surface of pieces: the cycle's list (in the pieces' own order) for a ball whose centre was c0 at the cycle's start and can move reach (m) in the cycle,
       // its part turning within the range its CycleTurn set; pieces: how many the surface has. False: not a surface of pieces (its probe takes no list)
       virtual bool CycleNear(const V3 &, double, double, NearList &, int &) const { return false; }
@@ -708,20 +711,19 @@ namespace GroupStep
       long long requeries = 0, rangeRuns = 0;   // re-queries (a ball outside its query volume), range re-runs (group A)
       long long checks = 0, misses = 0;              // check mode: positions checked (start, middle, end of each solve), pieces within R off the list
       long long ovCalls = 0, ovProbes = 0, ovSkips = 0, ovMismatch = 0;   // CheckOverlaps: calls (each part counted once per call), probes, parts skipped by their region, skipped parts overlapping (check mode)
-      // FarStillFar's skipped contacts on this kind's surfaces (P6a2): tested on the path by the swept region, cleared, reached; left to the two probes (no region: -1); fixed surfaces
-      // of the part with their own test (a bumper's body, a disc: counted also in "Path test totals"); check mode: swept-region self-checks (path end and middle) and disagreements
-      long long pathTested = 0, pathClear = 0, pathReached = 0, pathTwo = 0, pathFixed = 0, pathChecks = 0, pathBad = 0;
    };
    inline std::map<std::string, PartFinderCount> partFinderCount;
    // energy skip test: static items of an own ball (all its ball-pair and moving-part items skipped in the attempt) not skipped by its cycle speed, tested on its own bound; skipped by it (diagnostics only)
    inline long long skipOwnTested = 0, skipOwnSkipped = 0;
+   // the after-step check (brief_aftercheck): its faults, each a re-solve all-in: a travel bound broken (a ball moved past the travel its far decisions used, or a ball pair closed its saved gap),
+   // a contact joined in the middle of a step (no start read: gap 0), a 'not there' read with no floor and not off (gap 0, never far); the re-solves; the first 3 of each logged per table use
+   inline long long farFaultBound = 0, farFaultJoin = 0, farFaultNoFloor = 0, farResolves = 0;
    // energy skip test: own balls whose stored static-contact energy E_static was summed (at most once per ball per attempt, only when an own test needs it; diagnostics only)
    inline long long skipEsComputed = 0;
    // energy skip test: in one-trip attempts (BeginAttempt), the items looked at, the static items left past the cycle's speed for the own test after the trip (deferred), and the attempts (diagnostics only)
    inline long long skipTripItems = 0, skipDeferred = 0, skipTripAttempts = 0;
    inline bool partFinderProf = false;
    inline std::string partFinderFirstMiss;   // check mode: the first miss, for the owner's report
-   inline std::string partFinderFirstPathBad;   // check mode: the swept region's first disagreement with its probe (P6a2)
    inline bool FinderCheckEnv() { static const bool on = []() { const char *const e = getenv("VPX_FINDER_CHECK"); return e != nullptr && atoi(e) != 0; }(); return on; }
    inline std::string PartFinderReport()
    {
@@ -730,20 +732,18 @@ namespace GroupStep
       for (const auto &e : partFinderCount)
       {
          const PartFinderCount &c = e.second;
-         snprintf(b, sizeof b, " | %s: lists %lld, pieces per list %.3f, pieces per surface %.3f, re-queries %lld, range re-runs %lld, checks %lld, misses %lld; overlap check calls %lld, probes %lld (%.3f per call), skipped %lld, mismatches %lld"
-                  "; path: swept tested %lld, cleared %lld, reached %lld, two probes %lld, fixed surface %lld, self-checks %lld, disagreements %lld",
+         snprintf(b, sizeof b, " | %s: lists %lld, pieces per list %.3f, pieces per surface %.3f, re-queries %lld, range re-runs %lld, checks %lld, misses %lld; overlap check calls %lld, probes %lld (%.3f per call), skipped %lld, mismatches %lld",
                   e.first.c_str(), c.lists, c.lists > 0 ? (double)c.listLen / (double)c.lists : 0.0, c.lists > 0 ? (double)c.pieces / (double)c.lists : 0.0, c.requeries, c.rangeRuns, c.checks, c.misses,
-                  c.ovCalls, c.ovProbes, c.ovCalls > 0 ? (double)c.ovProbes / (double)c.ovCalls : 0.0, c.ovSkips, c.ovMismatch, c.pathTested, c.pathClear, c.pathReached, c.pathTwo, c.pathFixed,
-                  c.pathChecks, c.pathBad);
+                  c.ovCalls, c.ovProbes, c.ovCalls > 0 ? (double)c.ovProbes / (double)c.ovCalls : 0.0, c.ovSkips, c.ovMismatch);
          s += b;
       }
       snprintf(b, sizeof b, " | energy_skip own bound: static items tested %lld, skipped by it %lld, E_static sums %lld; one trip: attempts %lld, items %lld, deferred %lld", skipOwnTested, skipOwnSkipped,
                skipEsComputed, skipTripAttempts, skipTripItems, skipDeferred);
       s += b;
+      snprintf(b, sizeof b, " | after-step check: re-solves %lld; faults: bound broken %lld, mid-step joins %lld, no-floor reads %lld", farResolves, farFaultBound, farFaultJoin, farFaultNoFloor);
+      s += b;
       if (!partFinderFirstMiss.empty())
          s += " | first miss: " + partFinderFirstMiss;
-      if (!partFinderFirstPathBad.empty())
-         s += " | first swept-region disagreement: " + partFinderFirstPathBad;
       return s;
    }
    // A flat face through p with unit normal n (the ball's side); unbounded
@@ -757,11 +757,6 @@ namespace GroupStep
          h.n = n;
          h.reff = R;
          h.curvDist = 0.0;
-      }
-      int PathReach(const V3 &s, const V3 &d, const double R) const override   // the height over the plane is linear along the path: its least is at an end
-      {
-         const double hs = (s - p).Dot(n), he = (s + d - p).Dot(n);
-         return R - std::min(hs, he) > 0.0 ? 1 : 0;
       }
    };
    struct Ball
@@ -790,6 +785,9 @@ namespace GroupStep
       // energy skip test: the bound on its acceleration by forces other than its contacts (m/s2): |gravity + nudge| + |a magnet's pull| now (ContactSystem Sources::Begin; 0 held);
       // -1 = not given (no own bound: the cycle's vTop)
       double aOwn = -1.0;
+      // the far test's travel share (rule 8, brief_aftercheck): the cycle's travel bound's inputs, TravelBound(tbE, m, tbA, tbHv, T) as the cycle's list margin takes them, and the ball's carried lag
+      // (LhLag, s); tbE -1 = not given
+      double tbE = -1.0, tbA = 0.0, tbHv = 0.0, tbLag = 0.0;
       double I() const { return 0.4 * m * R * R; }
       double InvM() const { return held ? 0.0 : 1.0 / m; }      // inverse mass (0: held)
       V3 Given(const double h) const { return v * h + heldA * (0.5 * h * h); }   // a held ball's move over h
@@ -1381,6 +1379,8 @@ namespace GroupStep
       // the part's own force on each ball at the balls' positions b and its state now, added to F[i] (one per group ball): only a force its Eval puts on a ball directly, not
       // through an item, and no rate term (touch_predict's net force, ChooseStep; runs/2026-11-22-touch-predict/design.md 2.7). Writes no state. None: nothing
       virtual void BallForceNow(const Ball * /*b*/, int /*nb*/, V3 * /*F*/) const {}
+      // true: its Eval can push ball i directly (not through an item) in the step from its state now (the far test's own-ball rule: brief_aftercheck2 rule 3). None: false
+      virtual bool PushesBall(int /*i*/) const { return false; }
       // a step of h from the state b: its start values, and the first guess of its own unknowns into x[off..]
       virtual bool BeginStep(const Ball *b, int nb, double h, double *x, int off) = 0;
       // the step's forces at x (see above); with J its entries of the residual's Jacobian (the balls' rows and columns in the group's layout). The group adds the balls' reaction on its own rows
@@ -2946,7 +2946,7 @@ namespace GroupStep
          for (Buf<double> *b : { &d0s, &x, &resS, &stpS, &xPrevS, &stpPrevS, &trialS, &zeroS, &esRes, &xpS, &rpS, &rmS, &qEnd, &qMid, &qF, &fieldE0, &mlJii, &mlWork, &mlGm, &mlDq, &mlIm, &mlOut, &mlWg, &mlSnap, &mlDmis, &evX })
             WipeEachUse(b);
          WipeEachUse(&mlCt);
-         for (Buf<Ball> *b : { &b1r, &bmr, &evB1, &evBm, &farB1, &farBm, &esB0 })
+         for (Buf<Ball> *b : { &b1r, &bmr, &evB1, &evBm, &esB0 })
             WipeEachUse(b);
          for (Buf<V3> *b : { &aLast, &alphaLast, &fNetS, &evF, &evM, &evDc, &evDw, &evWm, &esA0, &esAl0, &warmA, &warmAl, &loadF })
             WipeEachUse(b);
@@ -3222,8 +3222,6 @@ namespace GroupStep
          evWm.Grow(n);
          evB1.Grow(n);
          evBm.Grow(n);
-         farB1.Grow(n);
-         farBm.Grow(n);
          esB0.Grow(n);
          esA0.Grow(n);
          esAl0.Grow(n);
@@ -3304,7 +3302,7 @@ namespace GroupStep
             for (size_t k = (size_t)ni; k < n; k++)
                b[k] = std::decay_t<decltype(b[0])>();
          };
-         grow(item); grow(law); grow(hNow); grow(h1c); grow(hmc); grow(d0s); grow(h0s); grow(ie); grow(farNow); grow(prevSlipS); grow(prevOnS); grow(szRec); grow(esI0);
+         grow(item); grow(law); grow(hNow); grow(h1c); grow(hmc); grow(d0s); grow(h0s); grow(ie); grow(farNow); grow(farGap); grow(prevSlipS); grow(prevOnS); grow(szRec); grow(esI0);
          edg.Grow(n * kEG);   // (friction_edge: the items' group slots)
          for (size_t q = (size_t)ni * kEG; q < n * kEG; q++)
             edg[q] = EdgeG();
@@ -3316,7 +3314,8 @@ namespace GroupStep
          {
             if (s->onlyBall >= 0 && s->onlyBall != a)
                continue;
-            farNow[ni] = 1;   // (a skipped contact until the next attempt's start classifies it: FarStillFar tests it)
+            farNow[ni] = 1;   // (a skipped contact until the next attempt's start classifies it)
+            farGap[ni] = 0.0;   // (no start read: gap 0, the check reports it reached, a join fault: brief_aftercheck rule 6)
             ie[ni].d1 = -1.0;   // (its end as a skipped contact's: Eval's far branch)
             Item &it = item[ni++];
             it = Item();
@@ -3367,6 +3366,7 @@ namespace GroupStep
             h0s.Grow(n);
             ie.Grow(n);
             farNow.Grow(n);
+            farGap.Grow(n);
             lastStart.Grow(n);   // (lasting_rule: each item's flag at the step's start)
             prevSlipS.Grow(n);
             prevOnS.Grow(n);
@@ -3953,6 +3953,7 @@ namespace GroupStep
             diag.item = newK;
             const double h = capStep(std::min(hp, dt - done));
             evLanded.clear();
+            cycDone = done;   // (the far test's t_s)
             const double taken = Step(h);
             if (books.failed || taken <= 0.0 || ++guard > 3000)
             {
@@ -5619,6 +5620,7 @@ namespace GroupStep
                tStep = std::chrono::steady_clock::now();
             }
             const long epR0 = books.rounds;
+            cycDone = done;   // (the far test's t_s)
             const double taken = Step(h);
             if (stopInside)   // (a joined row found inside: the cycle's steps end at the last accepted state)
                return true;
@@ -8384,7 +8386,7 @@ namespace GroupStep
          }
          warmOn = true;
       }
-      Buf<Ball> evB1, evBm, farB1, farBm, esB0;
+      Buf<Ball> evB1, evBm, esB0;
       Buf<Item> esI0;
       Buf<double> resS, stpS, xPrevS, stpPrevS, trialS, zeroS, esRes, xpS, rpS, rmS, jStore, jacAnaS, jacFdS;
       Buf<double> jacFd10S, jacFd100S;   // VPX_GROUP_JAC_FILE: the central-difference Jacobian at 10 and 100 times JacFd's step (JacFd10, JacFd100; sized with jacFdS, only with the file on)
@@ -8450,6 +8452,11 @@ namespace GroupStep
       double edAttJump = 0.0;        // this attempt's largest |Ft_after - Ft_before| / mu N at a switch
       std::vector<double> szCand;
       Buf<char> farNow;          // not touching and out of reach in this attempt
+      Buf<double> farGap;        // a far item's gap saved at this attempt's start (FarGap; m): the after-step check compares against it (0: a mid-step join)
+      std::vector<double> farTrMain, farTrOwn;   // per ball, this attempt: the main far test's travel share (m), OwnFar's travel (m; -1 none marked): the check's travel is OwnFar's if it marked any
+      std::vector<double> farOwnV0, farOwnA;     // per ball: OwnFar's v0 (m/s) and a (m/s2), for a fault's log
+      double farH = 0.0;          // this attempt's step (s)
+      double cycDone = 0.0;       // the time done in the cycle at this step's start (s; set by the two Step callers): the far test's t_s = cycDone + the ball's lag
       // [Contact] hinge_piece_sum: per contact, the pieces of its surface the ball can reach in this cycle (its cycle's list, Shape::CycleNear); every probe
       // of the attempt (start, middle, end, every Newton try) takes the same list. A piece off it has depth <= 0 at every place of the step (checked after the
       // solve: NearStillNear), so the union's sum, forces and energy are those of all its pieces. Outside an attempt (the step's choice, events) a probe takes all
@@ -8688,10 +8695,38 @@ namespace GroupStep
       std::vector<int> skDef;      // the attempt's deferred items: static, not touching, not skipped by the cycle's speed (index only; own test and law after the trip)
       std::vector<Hit> skDefH;     // their start probes, for the law (as the trip took them)
       std::vector<double> skEs;    // per ball: what its touching static items hold at the attempt's start, J (-1: not summed yet; summed on the first own test that needs it)
-      bool OwnFar(const Item &it, const double d0, const double h)
+      // the gap a far test takes from a start read of depth d0 (brief_aftercheck rule 7): never larger than the true gap. A switched-off surface: no gap to close (infinite); a read whose list
+      // knows a floor (Hit::gapFloor: Room(c) - R, ListReach): min(-d0, floor), a 'not there' read (d0 <= -1) the floor alone (the -1 stand-in is never a gap); a 'not there' read with neither:
+      // a fault, gap 0 (never far)
+      double FarGap(const int k, const double d0, const Hit &h0) const
+      {
+         if (h0.off)
+            return INFINITY;
+         if (d0 <= -1.0)
+         {
+            if (h0.gapFloor >= 0.0)
+               return h0.gapFloor;
+            farFaultNoFloor++;
+            if (farFaultNoFloor <= 3)
+               PLOGW << std::setprecision(17) << "after-step check FAULT (no-floor read): ball " << item[k].a << ", item " << k << " shape " << (item[k].s >= 0 && shape[item[k].s] != nullptr ? shape[item[k].s]->Name() : std::string("?"))
+                     << ", depth " << d0 << " m with no floor and not off: gap 0";
+            return 0.0;
+         }
+         return h0.gapFloor >= 0.0 ? std::min(-d0, h0.gapFloor) : -d0;
+      }
+      // the far test's travel share of ball i over a step of h (rule 8): TravelBound over the cycle's time to the step's end less that to its start, t_s = time done in the cycle + its lag,
+      // the same inputs as the cycle's list margin (ContactSystem ReachEnergy): the steps' shares sum to the margin
+      double TravShare(const int i, const double h) const
+      {
+         const Ball &A = ball[i];
+         const double ts = cycDone + A.tbLag;
+         const double cE = std::sqrt(2.0 * std::max(A.tbE, 0.0) / A.m);   // (TravelBound's terms over [ts, ts + h], computed directly, its (1 + 5 eps) margin: rule 2, brief_aftercheck2)
+         return ((cE + A.tbHv + A.tbA * ts) * h + 0.5 * A.tbA * h * h) * (1.0 + 5.0 * DBL_EPSILON);
+      }
+      bool OwnFar(const int k, const Item &it, const double d0, const Hit &h0, const double h)
       {
          const Ball &A = ball[it.a];
-         const double g = -d0;
+         const double g = FarGap(k, d0, h0);
          if (g <= 0.0 || A.aOwn < 0.0)
             return false;
          skipOwnTested++;
@@ -8699,27 +8734,31 @@ namespace GroupStep
          {
             skipEsComputed++;
             double es = 0.0;
-            for (int k = 0; k < ni; k++)
+            for (int q2 = 0; q2 < ni; q2++)
             {
-               const Item &q = item[k];
+               const Item &q = item[q2];
                if (q.a != it.a || q.b >= 0 || q.s < 0 || shape[q.s] == nullptr || shape[q.s]->part >= 0 || !q.touching)
                   continue;
-               const double d = d0s[k];
-               double e = q.V(d) + 0.5 * q.Kt(d) * q.xi.Dot(q.xi);
-               if (set.rollModel == 1)
-                  e += q.RollE(d);   // (as Energy)
-               es += std::max(e, 0.0);
+               es += ItemHeldJ(q2);   // (the energy book's per-item energy: rule 4, brief_aftercheck2)
             }
             skEs[(size_t)it.a] = es;
          }
-         const double vo = A.held ? A.v.Length() + A.heldA.Length() * h
-                                  : std::sqrt(A.v.Dot(A.v) + A.I() / A.m * A.w.Dot(A.w) + 2.0 * skEs[(size_t)it.a] / A.m) + (A.aOwn + A.fExt.Length() / A.m) * h;
-         const bool beyond = g > vo * h;
+         // the exact distance at most v0 h + 1/2 a h^2 (rule 8; paper_stage3: state at the step's start), a held ball its given |v| h + 1/2 |heldA| h^2
+         const double v0 = A.held ? A.v.Length() : std::sqrt(A.v.Dot(A.v) + A.I() / A.m * A.w.Dot(A.w) + 2.0 * skEs[(size_t)it.a] / A.m);
+         const double a = A.held ? A.heldA.Length() : A.aOwn + A.fExt.Length() / A.m;
+         const double tr = (v0 * h + 0.5 * a * h * h) * (1.0 + 5.0 * DBL_EPSILON);   // (TravelBound's margin: rule 2, brief_aftercheck2)
+         const bool beyond = g > tr;
          if (beyond)
+         {
             skipOwnSkipped++;
+            farTrOwn[(size_t)it.a] = tr;   // (per ball: the same travel for each of its items)
+            farOwnV0[(size_t)it.a] = v0;
+            farOwnA[(size_t)it.a] = a;
+            farGap[k] = g;
+         }
          return beyond;
       }
-      bool OutOfReach(const Item &it, const double d0, const double h, const Hit &h0) const
+      bool OutOfReach(const int k, const Item &it, const double d0, const double h, const Hit &h0)
       {
          if (it.touching || d0 > 0.0)
             return false;
@@ -8727,9 +8766,10 @@ namespace GroupStep
          if (skNb != nb || it.a >= skNb || (it.b >= skNb))
             return false;
          const Ball &A = ball[it.a];
-         const double g = -d0;
+         const double g = FarGap(k, d0, h0);
          if (g <= 0.0)
             return false;
+         farGap[k] = g;
          if (it.b >= 0)
          {
             const Ball &B = ball[it.b];
@@ -8737,13 +8777,13 @@ namespace GroupStep
                return g * g > 2.0 * std::max(A.eTop, B.eTop) * (1.0 / A.m + 1.0 / B.m) * h * h;
             return g > (A.vTop + B.vTop) * h;
          }
-         double sp = A.vTop;
+         double sp = 0.0;
          if (h0.nc > 0)
          {
             const int p = shape[it.s]->part;
             sp += nb == 1 ? skPOwn[(size_t)p] : skPAll[(size_t)p];
          }
-         return g > sp * h;
+         return g > farTrMain[(size_t)it.a] + sp * h;   // (rule 8: the ball's travel share, the part's speed term as before)
       }
       // where the coordinates are at the end and the middle of the move xv, for the probes of a carried surface
       void SetTrials(const double *xv)
@@ -8934,7 +8974,7 @@ namespace GroupStep
          return r;
       }
       // After the solve: did a skipped contact get reached after all? Then the attempt runs again with none skipped.
-      // the path test: a static shape (straight, or curved by its cover) and a ball pair are tested over the whole move (PathReach, the path kit); a moving shape at the move's middle and end
+      // the after-step check (FarStillFarRun below)
       bool FarStillFar(const double *xv)
       {
          if (!ContactProf::CheckOn())
@@ -8954,186 +8994,70 @@ namespace GroupStep
          }
          return r;
       }
-      // VPX_FINDER_CHECK=1 (diagnostics only: the counters are put back, nothing else changes): a cover against its shape's own probe at the path's end e. The probe's gap there g = -delta
-      // (R + g: the distance from the surface the probe measures). A zero-length path at e must reach with a ball of R + g + 1 um (the cover lies within its sagitta of the curve, and its
-      // test adds the sagitta) and must not with R + g - 2 sagitta - 1 um (the cover can lie a sagitta nearer than the curve, and the test adds one more)
-      void PathSelfCheck(const Shape &sh, const V3 &e, const double R, const int ia) const
+      // the after-step check (brief_aftercheck, brief_aftercheck2): every far item against the gap saved at the attempt's start (farGap). A fixed surface (static, or a part's that never
+      // moves): clear if the ball moved |dA| below its gap (a distance to a fixed surface shrinks no faster than the ball moves); a ball pair: closing = -(dA - dB) . u0, u0 the unit vector
+      // from B's centre to A's at the start, below the pair's gap (on a straight relative path |r(t)| >= r(t) . u0 = |r0| - closing t); a surface its part carries: |dA| + m below its gap
+      // (m its PathMotion). A gap reached or a mid-step join (gap 0): a fault, the attempt again all-in (false), logged
+      void FarFaultLog(const char *const what, const int k, const double dLen, const double tr, const double extra) const
       {
-         int kind = -1;
-         const double sag = sh.PathCoverSag(kind);
-         if (sag < 0.0 || kind < 0 || kind > 2)
-            return;
-         const RubberContact::PathStats save = RubberContact::pathStats;
-         Hit h;
-         sh.Probe(e, R, h, false);
-         if (h.delta <= -1.0)   // the probe's "not there" (no face in its reach, or the surface switched off): no gap to compare, as PathSelfCheckSwept
-         {
-            RubberContact::pathStats = save;
-            return;
-         }
-         const double g = -h.delta, rIn = R + g + 1e-6, rOut = R + g - 2.0 * sag - 1e-6;
-         const int a = sh.PathReach(e, V3(), rIn);
-         const int b = rOut > 0.0 ? sh.PathReach(e, V3(), rOut) : 0;
-         RubberContact::pathStats = save;
-         RubberContact::PathCheck &pc = RubberContact::pathCheck;
-         pc.n[kind]++;
-         if (a == 1 && b == 0)
-            return;
-         pc.bad[kind]++;
-         if (!pc.warned[kind])
-         {
-            pc.warned[kind] = true;
-            char buf[400];
-            snprintf(buf, sizeof(buf), "shape %s, ball %d at (%.9f, %.9f, %.9f) m, probe gap %.9g m, sagitta %.3g m: radius R + g + 1 um -> %d (want 1), R + g - 2 sag - 1 um -> %d (want 0)", sh.Name().c_str(), ia,
-                     e.x, e.y, e.z, g, sag, a, b);
-            pc.first[kind] = buf;
-         }
-      }
-      // the part finder, the path test of a skipped contact on a surface its part carries (group A; paper: runs/2026-11-13-finder-P6/paper_groupA.txt). The ball's centre moves
-      // straight over the step, its middle P; the part moves from where it is to its end trial, its middle pose the middle trial. Every point of the part moves relative to P by at most
-      // m(P) over the step (Shape::PathMotion) and the ball's centre at most dLen / 2 from P; a distance changes no faster than its two points move (1-Lipschitz), so over the whole step
-      // the depth is at most the probe's depth at P with the part at its middle pose (the exact point probe, this attempt's list) plus L (dLen / 2 + m / 2), L the
-      // probe's largest slope (PathSlope: 1 for a true distance).
-      // 1 = reached (that bound above 0: the attempt again with it in), 0 = clear, -1 = no motion term for this surface (the two probes)
-      mutable Hit lawHit;
-      int SweptLaw(const Item &it, const Shape &sh, const V3 &P, const double dLen, const double Rr) const
-      {
-         Part *const pp = part[sh.part];
-         sh.trial = (const double *)qEnd + coordOff[sh.part];
-         const double m = sh.PathMotion(P, dLen);
-         int r = -1;
-         if (m >= 0.0)
-         {
-            sh.trial = (const double *)qMid + coordOff[sh.part];
-            if (nearOn && it.nearK >= 0)
-               pp->nearNow = &nearL[(size_t)it.nearK];
-            sh.Probe(P, Rr, lawHit, false);
-            pp->nearNow = nullptr;
-            r = lawHit.delta + sh.PathSlope() * (0.5 * dLen + 0.5 * m) > 0.0 ? 1 : 0;
-         }
-         sh.trial = nullptr;
-         return r;
-      }
-      // VPX_FINDER_CHECK=1 (diagnostics only: the counters are put back, nothing else changes), the law above against the probe: at the path's end with the part at its end trial, and at
-      // the path's middle with the part at its middle trial, the probe's gap g there (R + g: its distance from the surface, this attempt's list). Both places are in the step, so the law
-      // at a zero-length path there must reach with a ball of R + g + 1 um (g from the probe, as the law reads it; a one-way bound). A probe that answers "not there" (-1 or less: a part switched off) or a
-      // centre inside the surface (R + g + 1 um <= 0) is not checked
-      void PathSelfCheckSwept(const Item &it, const Shape &sh, const V3 &c, const V3 &d, const double R, PartFinderCount &pc) const
-      {
-         const RubberContact::PathStats save = RubberContact::pathStats;
-         Part *const pp = part[sh.part];
-         for (int w = 0; w < 2; w++)
-         {
-            const V3 e = w == 0 ? c + d : c + d * 0.5;
-            Hit h;
-            sh.trial = (const double *)(w == 0 ? qEnd : qMid) + coordOff[sh.part];
-            if (nearOn && it.nearK >= 0)
-               pp->nearNow = &nearL[(size_t)it.nearK];
-            sh.Probe(e, R, h, false);
-            pp->nearNow = nullptr;
-            sh.trial = nullptr;
-            if (h.delta <= -1.0)
-               continue;
-            const double g = -h.delta, rIn = R + g + 1e-6;
-            if (rIn <= 0.0)
-               continue;
-            const int a = SweptLaw(it, sh, e, 0.0, rIn);
-            pc.pathChecks++;
-            if (a == 1)
-               continue;
-            pc.pathBad++;
-            if (partFinderFirstPathBad.empty())
-            {
-               char buf[400];
-               snprintf(buf, sizeof(buf), "shape %s, ball %d at the path's %s (%.9f, %.9f, %.9f) m, probe gap %.9g m: radius R + g + 1 um -> %d (want 1)", sh.Name().c_str(), it.a,
-                        w == 0 ? "end" : "middle", e.x, e.y, e.z, g, a);
-               partFinderFirstPathBad = buf;
-            }
-         }
-         RubberContact::pathStats = save;
+         const Item &it = item[k];
+         const Ball &A = ball[it.a];
+         PLOGW << std::setprecision(17)   // (every term to 17 digits: a bound met to rounding shows as such)
+                << "after-step check FAULT (" << what << "): ball " << it.a << ", item " << k << (it.b >= 0 ? " (pair with ball " + std::to_string(it.b) + ")" : std::string(" shape ") + (shape[it.s] != nullptr ? shape[it.s]->Name() : std::string("?")))
+               << ", saved gap " << farGap[k] << " m, |dA| " << dLen << " m, travel " << tr << " m (" << (farTrOwn[(size_t)it.a] >= 0.0 ? "OwnFar" : "main") << "), closing/extra " << extra
+               << " m; ef " << A.tbE << " J, m " << A.m << " kg, af " << A.tbA << " m/s2, hv " << A.tbHv << " m/s, t_s " << cycDone + A.tbLag << " s, h " << farH << " s; OwnFar v0 "
+               << farOwnV0[(size_t)it.a] << " m/s, a " << farOwnA[(size_t)it.a] << " m/s2, Es " << (it.a < (int)skEs.size() ? skEs[(size_t)it.a] : -1.0) << " J";
       }
       bool FarStillFarRun(const double *xv)
       {
          if (carried)
-            SetTrials(xv);
-         Ball *const b1 = farB1, *const bm = farBm;
-         for (int i = 0; i < nb; i++)
-         {
-            const V3 dc(xv[6 * i], xv[6 * i + 1], xv[6 * i + 2]);
-            b1[i] = bm[i] = ball[i];
-            b1[i].c = ball[i].c + dc;
-            bm[i].c = ball[i].c + dc * 0.5;
-         }
-         const bool prof = ContactProf::CheckOn();
+            SetTrials(xv);   // (the solved trial: a carried surface's motion term, rule 6 brief_aftercheck2)
          for (int k = 0; k < ni; k++)
             if (farNow[k])
             {
+               const Item &it = item[k];
+               const Ball &A = ball[it.a];
+               const V3 dA(xv[6 * it.a], xv[6 * it.a + 1], xv[6 * it.a + 2]);
+               if (!(farGap[k] > 0.0))   // a mid-step join: no start read (rule 6)
                {
-                  const Item &it = item[k];
-                  const Ball &A = ball[it.a];
-                  const V3 dA(xv[6 * it.a], xv[6 * it.a + 1], xv[6 * it.a + 2]);
-                  int r;
-                  if (it.b >= 0)   // a ball pair: the other centre is fixed in the relative move (both move straight over the step)
-                  {
-                     const Ball &B = ball[it.b];
-                     const V3 dB(xv[6 * it.b], xv[6 * it.b + 1], xv[6 * it.b + 2]);
-                     r = RubberContact::PathWithin(RubberContact::PathPointD2(A.c - B.c, dA - dB, V3()), A.R + B.R) ? 1 : 0;
-                     if (prof)
-                        RubberContact::pathStats.kit++;
-                  }
-                  else if (shape[it.s]->part >= 0)   // a part's surface: a fixed one (a bumper's body, a disc) its own test; one that moves with it the rigid-body law (group A)
-                  {
-                     const Shape &sh = *shape[it.s];
-                     r = sh.PathReach(A.c, dA, A.R);
-                     const bool fixedS = r >= 0;
-                     if (!fixedS)
-                        r = SweptLaw(it, sh, A.c + dA * 0.5, dA.Length(), A.R);
-                     if (partFinderProf || RubberContact::PathCheckOn())
-                     {
-                        PartFinderCount &pc = partFinderCount[typeid(*part[sh.part]).name()];
-                        if (fixedS)
-                           pc.pathFixed++;
-                        else if (r < 0)
-                           pc.pathTwo++;
-                        else
-                        {
-                           pc.pathTested++;
-                           (r > 0 ? pc.pathReached : pc.pathClear)++;
-                           if (RubberContact::PathCheckOn())
-                              PathSelfCheckSwept(it, sh, A.c, dA, A.R, pc);
-                        }
-                     }
-                  }
-                  else
-                     r = shape[it.s]->PathReach(A.c, dA, A.R);
-                  if (r >= 0 && it.b < 0 && RubberContact::PathCheckOn())
-                     PathSelfCheck(*shape[it.s], A.c + dA, A.R, it.a);
-                  if (r >= 0)
-                  {
-                     if (prof)
-                     {
-                        RubberContact::PathStats &ps = RubberContact::pathStats;
-                        ps.tested++;
-                        if (r > 0)
-                           ps.reached++;
-                        else if (it.b >= 0)
-                           ps.clearC++;   // (a surface host counts its clears where it decided: a, b or c)
-                     }
-                     if (r > 0)
-                        return false;
-                     continue;
-                  }
-               }
-               Hit h1, hm;
-               ProbeMove(item[k], b1, bm, h1, hm);
-               if (prof)
-                  RubberContact::pathStats.twoPoint++;
-               if (h1.delta > 0.0 || hm.delta > 0.0)
-               {
-                  if (prof)
-                     RubberContact::pathStats.reachedTwo++;
+                  if (++farFaultJoin <= 3)
+                     FarFaultLog("mid-step join", k, dA.Length(), -1.0, 0.0);
                   return false;
                }
+               if (it.b >= 0)   // rule 4
+               {
+                  const Ball &B = ball[it.b];
+                  const V3 dB(xv[6 * it.b], xv[6 * it.b + 1], xv[6 * it.b + 2]);
+                  const V3 r0 = A.c - B.c;
+                  const double D = r0.Length();
+                  const double closing = -(dA - dB).Dot(r0) / D;   // (D > RA + RB: the pair's gap > 0)
+                  if (closing < farGap[k])
+                     continue;
+                  if (++farFaultBound <= 3)
+                     FarFaultLog("pair closed its gap", k, dA.Length(), -1.0, closing);
+                  return false;
+               }
+               const Shape &sh = *shape[it.s];
+               if (sh.part < 0 || sh.FixedSurface())   // rules 2-3
+               {
+                  const double tr = farTrOwn[(size_t)it.a] >= 0.0 ? farTrOwn[(size_t)it.a] : farTrMain[(size_t)it.a];   // (logged only)
+                  const double dLen = dA.Length();
+                  if (dLen < farGap[k])   // (rule 1, brief_aftercheck2: |dA| below every saved gap of the ball's far fixed items = below the smallest)
+                     continue;
+                  if (++farFaultBound <= 3)
+                     FarFaultLog("gap reached", k, dLen, tr, 0.0);
+                  return false;
+               }
+               // a surface its part carries (rule 6, brief_aftercheck2; rule 5, brief_aftercheck): every point of it that can touch the ball moves at most m over the step (PathMotion
+               // from the solved trial, the ball's centre moving |dA|, P its middle), the ball's centre at most |dA|: the gap closes by at most |dA| + m. -1 (no motion term): a fault
+               sh.trial = (const double *)qEnd + coordOff[sh.part];
+               const double dLen = dA.Length(), m = sh.PathMotion(A.c + dA * 0.5, dLen, A.R);
+               sh.trial = nullptr;
+               if (m >= 0.0 && dLen + m < farGap[k])
+                  continue;
+               if (++farFaultBound <= 3)
+                  FarFaultLog(m >= 0.0 ? "carried gap reached" : "carried, no motion term", k, dLen, -1.0, m);
+               return false;
             }
          return true;
       }
@@ -9179,6 +9103,8 @@ namespace GroupStep
          hp.nh = 0;   // (the turning term's block: only the jet bumper's probes write it, skirt, ring and centre body)
          hp.npat = 0;   // (patch_friction: a static surface writes its patches)
          hp.one.s = 0.0;   // (push_average: a static surface writes its single peak)
+         hp.gapFloor = -1.0;   // (a static surface's 'not there' writes its gap's floor)
+         hp.off = false;       // (a switched-off surface says so)
          if (it.b < 0)
          {
             const Shape *const sh = shape[it.s];
@@ -13521,9 +13447,20 @@ namespace GroupStep
          // energy skip test: one trip through the items (runs/2026-11-15-finder-P6b2/paper_stage3.md section 1). A ball is own when all its ball-pair and moving-part items are
          // skipped by the cycle's speed. A ball's static items not touching and not skipped by it are deferred; after the trip, an own ball's are tested on its own bound (OwnFar)
          const bool oneTrip = !farOff && skNb == nb;
+         farH = h;
+         farTrOwn.assign((size_t)nb, -1.0);
+         farOwnV0.assign((size_t)nb, 0.0);
+         farOwnA.assign((size_t)nb, 0.0);
+         farTrMain.assign((size_t)nb, 0.0);
+         for (int i = 0; oneTrip && i < nb; i++)
+            farTrMain[(size_t)i] = TravShare(i, h);   // (rule 8: each ball's share once per attempt)
          if (oneTrip)
          {
             skOwn.assign((size_t)nb, 1);
+            for (int p = 0; p < np; p++)   // (a ball a part pushes directly is not own: rule 3, brief_aftercheck2)
+               for (int i = 0; i < nb; i++)
+                  if (part[p]->PushesBall(i))
+                     skOwn[(size_t)i] = 0;
             skEs.assign((size_t)nb, -1.0);
             skDef.clear();
             skDefH.clear();
@@ -13578,7 +13515,7 @@ namespace GroupStep
                   hs.pd[j] = h0.pd[j];   // (level_stiffness: each piece's data)
                }
             }
-            farNow[k] = !farOff && OutOfReach(item[k], h0.delta, h, h0);
+            farNow[k] = !farOff && OutOfReach(k, item[k], h0.delta, h, h0);
             if (farNow[k])
                continue;
             if (oneTrip)
@@ -13609,7 +13546,7 @@ namespace GroupStep
             for (size_t j = 0; j < skDef.size(); j++)
             {
                const int k = skDef[j];
-               if (skOwn[(size_t)item[k].a] && OwnFar(item[k], d0s[k], h))
+               if (skOwn[(size_t)item[k].a] && OwnFar(k, item[k], d0s[k], skDefH[j], h))
                {
                   farNow[k] = true;
                   continue;
@@ -13841,6 +13778,7 @@ namespace GroupStep
                {
                   const auto t0 = t();
                   touchStats.atCause = TouchStats::kCFar;
+                  farResolves++;
                   farOff = true;
                   const bool ok = SolveOnce(h);
                   farOff = false;

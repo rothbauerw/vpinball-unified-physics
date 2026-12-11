@@ -95,25 +95,7 @@ namespace DiscModel
       // ---- the group's calls ----
       GroupStep::Part *GroupPart() override { return &gp; }
       void GroupProbe(int, const V3 &c, const double R, const double *, GroupStep::Hit &h, bool /*startPressed*/) const override { gp.ProbeSurface(c, R, h); }
-      double GroupPathCoverSag(int, int &kind) const override   // (the self-check, VPX_FINDER_CHECK)
-      {
-         kind = 2;
-         return gp.pathCover.MaxSag();
-      }
-      int GroupPathReach(int, const V3 &s, const V3 &d, const double R) const override   // the path test: the surface never moves (DiscGroup::Part::PathReach)
-      {
-         const bool prof = ContactProf::CheckOn();
-         bool band = false;
-         const int r = gp.PathReach(s, d, R, prof, band);
-         if (prof)
-         {
-            RubberContact::PathStats &ps = RubberContact::pathStats;
-            ps.kTested[2]++;
-            ps.kReached[2] += r > 0;
-            ps.kBand[2] += band;
-         }
-         return r;
-      }
+      bool GroupSurfaceFixed(int) const override { return true; }   // (the disc turns about its own axis: its surface never moves)
       const RubberContact::RubberParams *GroupLaw(int, double &layer) const override
       {
          layer = layerM;

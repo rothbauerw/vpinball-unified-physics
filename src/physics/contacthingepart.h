@@ -177,9 +177,11 @@ namespace HingeModel
       void GroupProbe(const int surface, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, bool /*startPressed*/) const override
       {
          gp.ProbeSurface(surface, c, R, trial != nullptr ? trial[0] : 0.0, h);
+         h.off = false;   // (every read says whether it is off)
          if (!collidable)
          {
             h.delta = -1.0;
+            h.off = true;   // (switched off: the far test's infinite gap)
             h.npat = 0;   // (no depth and no patches: no friction group either)
             h.npc = 0;
          }
@@ -204,12 +206,14 @@ namespace HingeModel
          if (!gp.pieceSum)
             return false;
          list.r = -1.0;   // (exact pieces, no centre)
+         list.floorC0 = c;   // (the far test's floor, brief_aftercheck2 rule 5: HingeGroup's ProbeSurface)
+         list.floorReach = reach;
          gp.CycleNear(surface, c, R, reach, list.ids, n);
          return true;
       }
       int GroupCycleMisses(const int surface, const V3 &c, const double R, const double dq, const std::vector<int> &list) const override { return gp.CycleMisses(surface, c, R, dq, list); }
       double RegionDist(const V3 &c) const override { return gp.RegionDist(c); }   // (its bounding radius about its axis point, built from its pieces)
-      double GroupPathMotion(int, const V3 &P, const double dLen, const double *const trial) const override { return gp.PathMotion(P, dLen, trial != nullptr ? trial[0] : 0.0); }
+      double GroupPathMotion(int, const V3 &P, const double dLen, const double R, const double *const trial) const override { return gp.PathMotion(P, dLen, R, trial != nullptr ? trial[0] : 0.0); }
       const RubberContact::RubberParams *GroupLaw(int, double &layerM) const override
       {
          layerM = 0.0;

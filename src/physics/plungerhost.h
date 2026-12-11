@@ -509,7 +509,7 @@ namespace PlungerHost
       GroupStep::Part *GroupPart() override { return &part; }
       int GroupSurfaces() const override { return 1; }
       void GroupProbe(int, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, bool /*startPressed*/) const override { part.ProbeSurface(c, R, trial != nullptr ? trial[0] : 0.0, h); }
-      double GroupPathMotion(int, const V3 &, double, const double *const trial) const override { return trial != nullptr ? std::fabs(trial[0]) : 0.0; }   // a slide: |dq|
+      double GroupPathMotion(int, const V3 &, double, double, const double *const trial) const override { return trial != nullptr ? std::fabs(trial[0]) : 0.0; }   // a slide: |dq|
       // the part cull (design part-cull 2R): the tip's apex over the whole stroke s in [outerSolidS, travel] (pushed in to pulled out), widened to its place now plus or minus its move
       // this cycle (EnergyMove with the table's energy E) should it pass a stop (the stops are springs); every point of rod and tip within FarR(prof) of the apex: a capsule
       double cullLo = 0.0, cullHi = 0.0, cullFar = INFINITY;

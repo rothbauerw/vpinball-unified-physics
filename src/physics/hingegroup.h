@@ -104,6 +104,10 @@ namespace HingeGroup
          if (pieceSum)
          {
             ProbeTerms(surface, cb, b, dn, fr, h);
+            // the far test's floor (brief_aftercheck2 rule 5), read by it alone: an unlisted piece had PieceDist(c0 in the part frame at cycQ0) - rr > R + reach + move; the ball
+            // moved |c - c0| since and the part's chord at it at most move (CycleNear's), so its gap now > reach - |c - c0|
+            if (nearNow != nullptr && nearNow->floorReach >= 0.0)
+               h.gapFloor = nearNow->floorReach - (c - nearNow->floorC0).Length();
             return;
          }
          TubeProbe best;
@@ -327,11 +331,12 @@ namespace HingeGroup
          }
          return n;
       }
-      // the part finder, the path test's motion term (group A; GroupStep::Shape::PathMotion): a turn by dq about the axis; P's distance from the axis rho, plus dLen / 2
-      double PathMotion(const V3 &P, const double dLen, const double dq) const
+      // the part finder, the path test's motion term (group A; GroupStep::Shape::PathMotion): a turn by dq about the axis; P's distance from the axis rho, plus dLen / 2, plus R
+      // (a point that can touch the ball lies within R of its centre: brief_aftercheck2 rule 6)
+      double PathMotion(const V3 &P, const double dLen, const double R, const double dq) const
       {
          const V3 rel = P - A, ax = rel - E * rel.Dot(E);
-         return (ax.Length() + 0.5 * dLen) * std::fabs(dq);
+         return (ax.Length() + 0.5 * dLen + R) * std::fabs(dq);
       }
       // the overlap check of free balls (part finder, group A): |c - A| less the part's bounding radius about A (its pieces' farthest core point plus the piece's radius; built at load
       // with the pieces): a lower bound on the distance at any angle
@@ -1013,10 +1018,12 @@ namespace HingeGroup
          if (!owner->pieceSum)
             return false;
          list.r = -1.0;   // (step 2b: exact pieces, no centre)
+         list.floorC0 = c;   // (the far test's floor, brief_aftercheck2 rule 5: ProbeSurface)
+         list.floorReach = reach;
          owner->CycleNear(surface, c, R, reach, list.ids, n);
          return true;
       }
       int CycleMisses(const V3 &c, const double R, const double dq, const std::vector<int> &list) const override { return owner->CycleMisses(surface, c, R, dq, list); }
-      double PathMotion(const V3 &P, const double dLen) const override { return owner->PathMotion(P, dLen, trial != nullptr ? trial[0] : 0.0); }
+      double PathMotion(const V3 &P, const double dLen, const double R) const override { return owner->PathMotion(P, dLen, R, trial != nullptr ? trial[0] : 0.0); }
    };
 }

@@ -904,7 +904,6 @@ namespace
    // the ball's feature list of the object (piece 3: filled by the query that gave the item its faces), else null (the read then takes the feature tree or every feature, counted)
    std::atomic<long long> g_featNoList { 0 }, g_featGap { 0 };   // reads with no list; reads with no feature pressed whose nearest point lies within R (a gap between the features' cones)
    std::atomic<long long> g_nearTree { 0 };   // brief_radius: nearest reads given a list that was not complete for their radius (read by the object's tree; logged with the finder totals)
-   std::atomic<long long> g_pathCurve[4] = { { 0 }, { 0 }, { 0 }, { 0 } };   // to-do 70 (brief_pathreach.md): PathReach's feature test: curved features tested, reached, not reached; every 'reached' it returns (each one re-solve: FarStillFar) (logged with the finder totals)
    std::atomic<long long> g_room2[5] = { { 0 }, { 0 }, { 0 }, { 0 }, { 0 } };   // room2 (brief_room2.md): FeatureProbe's unpressed reads: (b) exact in the room, (c) searched again, (c) dL kept, none listed (the tree: searched), room3: none listed, not there (logged with the finder totals)
    // (brief_radius: c0, r: the ball's query the list came from, its centre and radius, set with a list)
    const std::vector<int> *FeatListOf(const SurfaceContact &it, const int k, RubberContact::V3 *const c0 = nullptr, double *const r = nullptr)
@@ -1099,26 +1098,16 @@ namespace
          // (b) dL <= room: exact (an unlisted feature lies at least the room away). (c) else an unlisted one could be nearer, at >= room: the tree within dL (strictly nearer)
          // only when that could change the push: the end read of a contact pressing at its step's start (startPressed: its chord force takes d1) or room < R (an unlisted feature
          // could press); otherwise dL stands (the true gap >= room - R >= 0 and <= dL - R: no push either way). (d) the room's bound is never written as a depth
-         double dL = INFINITY;
-         id = -1;
-         if (list != nullptr)
-            for (const int i : *list)
-               CoreSurf::NearestOne(o, i, c, dL, q, n, id);
-         bool any = id >= 0;
+         double dL;
+         bool any = CoreSurf::FeatureNearest(o, c, INFINITY, list, c0, qr, dL, q, n, id, fellBack, true);   // (a): the listed features, however far
          dist = dL;
+         bool notThere = false;
          if (any && dL <= lr)
             g_room2[0].fetch_add(1, std::memory_order_relaxed);
          else if (!any && list != nullptr && !startPressed && lr >= bs.R)   // room3 (brief_room3.md): none listed = the nearest listed infinitely far, so (c) as written:
          {                                                                             // no piece can press (an unlisted one is >= room >= R away); 'not there' (dist 0, delta -1, seg -1:
             g_room2[4].fetch_add(1, std::memory_order_relaxed);                        // ProbeSeg / NearestOf write h.delta -1, as a far contact's end), never the room's bound
-            pr.delta = -1.0;
-            if (out != nullptr)
-            {
-               out->clear();
-               out->push_back(pr);
-               RubberContact::PatchPieces().One(PatchPieceList::kNoPiece, pr.delta, pr.normal);
-            }
-            return pr;
+            notThere = true;
          }
          else if (!any || startPressed || lr < bs.R)   // (none listed: searched only for an end-pressing read or room < R, (c); no list: room 0, the tree)
          {
@@ -1126,7 +1115,7 @@ namespace
             double dT;
             V3 qT, nT;
             int idT;
-            if (CoreSurf::FeatureNearest(o, c, dL, nullptr, V3(), 0.0, dT, qT, nT, idT, fellBack))   // (the object's tree within dL; none listed: every feature)
+            if (CoreSurf::FeatureNearest(o, c, dL, list, c0, qr, dT, qT, nT, idT, fellBack))   // (ProbeSegs' rule, brief_dedup3 row 15: the list is not complete out to dL here, so FeatureNearest looks again in the tree within dL; none listed: every feature)
             {
                any = true;
                dist = dT;
@@ -1136,10 +1125,19 @@ namespace
             }
          }
          else
-            g_room2[2].fetch_add(1, std::memory_order_relaxed);
-         if (!any)   // (an object with no live feature)
          {
-            NearCheck(o, c, rhoN, false, 0.0, V3(), -1);   // (VPX_FEATURE_NEAREST_CHECK=1 only)
+            g_room2[2].fetch_add(1, std::memory_order_relaxed);
+            pr.gapFloor = lr - bs.R;   // (brief_aftercheck rule 7a: an unlisted feature lies at least the room away; the nearest listed beyond it is kept as the read, the far test takes the min)
+         }
+         if (notThere)
+         {
+            pr.delta = -1.0;   // (room3: not there; the one return below)
+            pr.gapFloor = lr - bs.R;   // (brief_dedup3 item 2: the gap is at least the room less R; the far test reads it, every other reader the 'not there')
+         }
+         else if (!any)   // (an object with no live feature)
+         {
+            NearCheck(o, c, rhoN, false, 0.0, V3(), -1);
+   // (VPX_FEATURE_NEAREST_CHECK=1 only)
             pr.dist = rhoN;   // clear by at least rho_n
             pr.delta = bs.R - rhoN;
          }
@@ -3022,206 +3020,6 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::Ball
    return pr;
 }
 
-// the path test (runs/2026-11-13-finder-exactpath/design.md): the ball's centre moves straight from s to s + d in the step (the solver's own model); can it touch this surface on the way?
-// a. the object's box against the path's box grown by the reach; b. each piece of the ball's query (faces, tube segments), its box the same; c. the exact distance (rubbercontact.h path kit).
-// The query's pieces cover the whole path: both ends lie inside the query's volume (the inside check, as the probes made it), and the volume is convex (design.md section 4).
-// The reach is the probe's: a face's depth is R - distance (ProbeTriangles; a static mesh has no thickness), a tube's R + its radius - distance (ProbeTube).
-int ContactSurfaceHost::PathReach(const SurfaceContact &it, const RubberContact::V3 &s, const RubberContact::V3 &d, const double R) const
-{
-   using RubberContact::V3;
-   if (CordModel())
-      return -1;   // a cord band: its surface moves with the cord (P7)
-   const bool prof = ContactProf::CheckOn();   // (counters: diagnostics only)
-   RubberContact::PathStats &ps = RubberContact::pathStats;
-   const V3 e = s + d;
-   const V3 plo(std::min(s.x, e.x), std::min(s.y, e.y), std::min(s.z, e.z)), phi(std::max(s.x, e.x), std::max(s.y, e.y), std::max(s.z, e.z));
-   if (m_surface != nullptr)
-   {
-      if (it.qObj < 0 || !g_finder.on)
-         return -1;   // no query: the lists of the start position only
-      FinderInside(it, s, d);   // both ends inside the query's volume (a re-query otherwise, as the end probe made it); the end as s + d (FinderInsideQ)
-      FinderInside(it, s);
-      if (FeatOn(m_coreObj))   // piece 4e: each listed feature's exact distance from the path against R (the probe's reach: a feature's depth is R - distance)
-      {
-         // a region: its plane polygon. The nearest point of the polygon to the path is inside it (the plane's foot of an end, or the crossing point, held by the region's
-         // stored 2-D outline: RegionHolds) or on its outline; every outline point lies on an edge feature (FeatureNearest), and an edge within R of the path is listed (the
-         // path lies inside the query's volume: the inside checks above), so the outline is the edges' test. An edge: segment to segment; a corner: point to segment
-         const CoreSurf::Object &o = CoreSurf::TheWorld().objs[m_coreObj];
-         const CoreSurf::Features &ft = o.feat;
-         const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
-         if (!ft.nodes.empty() && RubberContact::PathBoxApart(ft.nodes[0].lo, ft.nodes[0].hi, plo, phi, R))
-         {
-            if (prof)
-               ps.clearA++;
-            return 0;
-         }
-         const std::vector<int> *const list = FeatListOf(it, FinderObjIndex());
-         if (list == nullptr)
-            return -1;   // (no list: the probes of the path's ends; counted by FeatListOf)
-         bool any = false;
-         for (const int i : *list)
-         {
-            V3 lo, hi;
-            CoreSurf::FeatureBox(o, i, lo, hi);
-            if (RubberContact::PathBoxApart(lo, hi, plo, phi, R))
-            {
-               if (prof)
-                  ps.boxSkip++;
-               continue;
-            }
-            any = true;
-            if (prof)
-               ps.kit++;
-            double d2;
-            if (i < NR)
-            {
-               const CoreSurf::Region &rg = ft.regions[i];
-               const double hs = rg.n.Dot(s) - rg.d, he = rg.n.Dot(e) - rg.d;
-               d2 = INFINITY;
-               if (CoreSurf::RegionHoldsEval(rg, s))
-                  d2 = hs * hs;
-               if (CoreSurf::RegionHoldsEval(rg, e))
-                  d2 = std::min(d2, he * he);
-               if (hs != he && ((hs <= 0.0 && he >= 0.0) || (hs >= 0.0 && he <= 0.0)) && CoreSurf::RegionHoldsEval(rg, s + d * (hs / (hs - he))))
-                  d2 = 0.0;
-            }
-            else if (i < NR + NE)
-            {
-               const V3 &a = o.vtx[ft.edges[i - NR].v0];
-               d2 = RubberContact::PathSegD2(s, d, a, o.vtx[ft.edges[i - NR].v1] - a);
-            }
-            else if (i >= ft.CurveBase())
-            {
-               // to-do 70 (runs/2026-12-09-author-curves/brief_pathreach.md): a curved feature's read gap f (CurveFootOf, ends: the read's own; depth R - f) is 1-Lipschitz in the
-               // ball's centre (a distance to a set, or a signed distance to the shape's line, cylinder or cone, which lies no farther than the held patch), so at a path point p,
-               // f(p) >= max(f_s - |p - s|, f_e - |p - e|) >= (f_s + f_e - |d|) / 2 (triangle inequality). Not reached where that bound is beyond R (as PathWithin). An end with no
-               // foot (off the held range; brief_clamp.md): the exact distance to the patch as it exists (CurvePatchDist, kinds 1, 2, 5, 6), never above a pressed foot's f (the
-               // foot lies on the patch) and 1-Lipschitz (a distance to a set), so the bound holds; none (kinds 0, 4: a foot always): reached, as before
-               const RubberContact::CurveShape &cs = ft.curves[i - ft.CurveBase()];
-               const auto gap = [&cs](const RubberContact::V3 &p, double &f) {
-                  if (RubberContact::CurveFoot cf; RubberContact::CurveFootOf(cs, p, cf, true))
-                  {
-                     f = cf.f;
-                     return true;
-                  }
-                  f = RubberContact::CurvePatchDist(cs, p);
-                  return f >= 0.0;
-               };
-               double fs, fe;
-               g_pathCurve[0].fetch_add(1, std::memory_order_relaxed);
-               if (!gap(s, fs) || !gap(e, fe))
-               {
-                  g_pathCurve[1].fetch_add(1, std::memory_order_relaxed);
-                  g_pathCurve[3].fetch_add(1, std::memory_order_relaxed);
-                  return 1;
-               }
-               const double lb = 0.5 * (fs + fe - d.Length());
-               if (lb < 0.0 || RubberContact::PathWithin(lb * lb, R))
-               {
-                  g_pathCurve[1].fetch_add(1, std::memory_order_relaxed);
-                  g_pathCurve[3].fetch_add(1, std::memory_order_relaxed);
-                  return 1;
-               }
-               g_pathCurve[2].fetch_add(1, std::memory_order_relaxed);
-               continue;
-            }
-            else if (i >= ft.GrooveBase())
-            {
-               // piece 5a: a groove: the depth rho + R - Rg is largest at a path end (rho, a distance to a line, is convex along the path); reached where an end's depth is
-               // above 0 and the path's lowest point is under the top by more than 0 (the ball's bottom below the top: the held surface lies below it). Its held range is
-               // not tested along the path (a reach the read then finds clear costs a read, never a miss)
-               const CoreSurf::GrooveFeat &g = ft.grooves[i - ft.GrooveBase()];
-               double ss, rs, re;
-               V3 m;
-               const bool fs = g.Foot(s, ss, rs, m), fe = g.Foot(e, ss, re, m);
-               d2 = INFINITY;
-               if ((!fs || !fe || std::max(rs, re) + R - g.Rg > 0.0) && std::min(s.z, e.z) - R < g.top)
-               {
-                  g_pathCurve[3].fetch_add(1, std::memory_order_relaxed);
-                  return 1;
-               }
-            }
-            else
-               d2 = RubberContact::PathSegD2(s, d, o.vtx[ft.corners[i - NR - NE]], V3());
-            if (d2 < INFINITY && RubberContact::PathWithin(d2, R))
-            {
-               g_pathCurve[3].fetch_add(1, std::memory_order_relaxed);
-               return 1;
-            }
-         }
-         if (prof)
-            (any ? ps.clearC : ps.clearB)++;
-         return 0;
-      }
-      const RubberSurface &sf = *m_surface;
-      if (!sf.fnodes.empty() && RubberContact::PathBoxApart(sf.fnodes[0].lo, sf.fnodes[0].hi, plo, phi, R))
-      {
-         if (prof)
-            ps.clearA++;
-         return 0;
-      }
-      bool any = false;
-      g_reads.triProbes++;
-      for (const int i : *it.qFaces)   // the query's faces against the path
-      {
-         const RubberContact::SurfaceTri &t = sf.tris[i];
-         if (RubberContact::PathBoxApart(t.lo, t.hi, plo, phi, R))
-         {
-            if (prof)
-               ps.boxSkip++;
-            continue;
-         }
-         any = true;
-         if (prof)
-            ps.kit++;
-         if (RubberContact::PathWithin(RubberContact::PathTriD2(s, d, t), R))
-            return 1;
-      }
-      if (prof)
-         (any ? ps.clearC : ps.clearB)++;
-      return 0;
-   }
-   const int n = (int)m_ptsSI.size();
-   if (n < 2)
-      return -1;
-   const double reach = R + m_radiusSI;
-   if (!m_segNodes.empty() && RubberContact::PathBoxApart(m_segNodes[0].lo, m_segNodes[0].hi, plo, phi, R))   // (the tree's boxes hold the tube's radius already)
-   {
-      if (prof)
-         ps.clearA++;
-      return 0;
-   }
-   bool any = false;
-   const auto test = [&](const int i) {
-      if (m_tubePre.L2[i] <= 0.0)
-         return false;   // (no length: ProbeTube skips it too)
-      const V3 &a = m_ptsSI[i], &b = m_ptsSI[i + 1];
-      if (RubberContact::PathBoxApart(V3(std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)), V3(std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)), plo, phi, reach))
-      {
-         if (prof)
-            ps.boxSkip++;
-         return false;
-      }
-      any = true;
-      if (prof)
-         ps.kit++;
-      return RubberContact::PathWithin(RubberContact::PathSegD2(s, d, a, b - a), reach);
-   };
-   if (SegsOn())   // the query's segments: every centreline within reach of the path lies within reach + half the move of its middle
-   {
-      for (const int i : SegsFor(it, s + d * 0.5, reach + 0.5 * d.Length() + 1e-9))
-         if (test(i))
-            return 1;
-   }
-   else
-      for (int i = 0; i + 1 < n; i++)
-         if (test(i))
-            return 1;
-   if (prof)
-      (any ? ps.clearC : ps.clearB)++;
-   return 0;
-}
-
 // step pieces (runs/2026-11-22-ringcap design 2.3-2.7): the step-start lookup's entries for the shared step rule (GroupStep ChooseStep takes each as an object).
 // Pieces: the faces of the ball's list (it.Faces(c), the finder's cull) joined through shared edges (nb) unless the edge is an inside corner toward c (cut B's test, BarsTriangles,
 // on the fold sides built at load; fold 2, unknown, counts as inside: more pieces, never a miss); a tube's segments of its list joined at a joint unless c is on the side the line
@@ -4372,7 +4170,8 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
                         << ", corners taken " << m.corners << ", top regions whose outline the loop decides " << m.regions;
                {
                   // author shapes P1b: each read shape end's ring, counted here after BuildFeatLinks marked it (a closed ring of n welded vertices: n polygon edges, n corners)
-                  static const bool ringLog = []() { const char *const e = getenv("VPX_MESH_SHAPE_LOG"); return e != nullptr && atoi(e) == 1; }();
+                  const bool ringLog = CoreSurf::MeshShapeLog();
+
                   const CoreSurf::Features &fr = CoreSurf::TheWorld().objs[k].feat;
                   for (const CoreSurf::Features::MeshSeam &m : fr.meshSeams)   // P1d: the arcs' middle lines
                   {
@@ -5439,7 +5238,6 @@ void ContactSurfaceHost::FinderTotals(const bool force)
                  << ", feature reads " << (double)r.featReads / cyc << " (totals " << r.featQ << " " << r.featLists << " " << r.featReads << ")"
                  << "; nearest reads by the tree (list not complete for the radius) " << g_nearTree.load() << "; room2 unpressed reads: exact in room " << g_room2[0].load()
                  << ", searched again " << g_room2[1].load() << ", dL kept " << g_room2[2].load() << ", none listed: searched (tree) " << g_room2[3].load() << ", not there " << g_room2[4].load()
-                 << "; path test features: curved tested " << g_pathCurve[0].load() << ", reached " << g_pathCurve[1].load() << ", not reached " << g_pathCurve[2].load() << "; feature path reached (re-solves) " << g_pathCurve[3].load()
                  << "; translating-mesh reads with no list (by the tree): stand-up " << CoreSurf::g_slideNoList[0].load() << ", drop target " << CoreSurf::g_slideNoList[1].load();
                if (CoreSurf::g_curves)   // surface bundle A: each object's reads whose curvature sum took the guard (CurvReff), the total and the objects with any
                {
@@ -5459,26 +5257,11 @@ void ContactSurfaceHost::FinderTotals(const bool force)
                }
                return o.str();
             }();
-   if (ContactProf::CheckOn())   // the path test: FarStillFar's counters (VPX_CHECK_PROFILE; diagnostics only)
+   if (ContactProf::CheckOn())   // FarStillFar's time (VPX_CHECK_PROFILE; diagnostics only)
    {
       const RubberContact::PathStats &p = RubberContact::pathStats;
       PLOGI << "Path test totals: FarStillFar calls with a skipped contact " << p.calls << ", time " << p.ns * 1e-3 << " us in all (" << (p.calls > 0 ? (double)p.ns / (double)p.calls : 0.0) << " ns per call, worst "
-            << p.nsWorst << " ns); skipped contacts tested on the path " << p.tested << " (cleared at the object box " << p.clearA << ", at the piece boxes " << p.clearB << ", by the exact distance " << p.clearC
-            << ", reached " << p.reached << "), exact kit tests " << p.kit << ", pieces passed over by their box " << p.boxSkip << "; tested by the two probes (moving) " << p.twoPoint
-            << ", reached there " << p.reachedTwo << "; by kind tested / reached / in the sagitta band: post " << p.kTested[0] << " / " << p.kReached[0] << " / " << p.kBand[0] << ", bumper body "
-            << p.kTested[1] << " / " << p.kReached[1] << " / " << p.kBand[1] << ", disc " << p.kTested[2] << " / " << p.kReached[2] << " / " << p.kBand[2];
-   }
-   if (RubberContact::PathCheckOn())   // the covers' self-check (VPX_FINDER_CHECK=1; groupstep.h PathSelfCheck): checks / disagreements per kind, a WARN with the first of each kind
-   {
-      RubberContact::PathCheck &c = RubberContact::pathCheck;
-      PLOGI << "Path test self-check: checks / disagreements: post " << c.n[0] << " / " << c.bad[0] << ", bumper body " << c.n[1] << " / " << c.bad[1] << ", disc " << c.n[2] << " / " << c.bad[2];
-      static const char *const kinds[3] = { "post", "bumper body", "disc" };
-      for (int k = 0; k < 3; k++)
-         if (c.warned[k] && !c.logged[k])
-         {
-            c.logged[k] = true;
-            PLOGW << "Path test self-check: a " << kinds[k] << " cover disagrees with its probe (VPX_FINDER_CHECK; first of its kind): " << c.first[k];
-         }
+            << p.nsWorst << " ns)";
    }
    if (g_tab.checks > 0)   // P3a: the measurement tables
    {

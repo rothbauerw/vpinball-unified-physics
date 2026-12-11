@@ -50,6 +50,12 @@ namespace CoreSurf
    // author shapes P1a (runs/2026-12-09-author-curves/brief_p1a.md): [Contact] mesh_curves as the table loaded: each static mesh's cylinders and cones built and logged (FindMeshShapes);
    // P1b (brief_p1b.md): with static_curves, the cylinders it can read take their faces' place (MarkMeshShapes)
    inline bool g_meshCurves = false;
+   // diagnostics (TestingPlaybook): VPX_MESH_SHAPE_LOG=1: the load log's line per author shape, rejected group, end ring and join (read once)
+   inline bool MeshShapeLog()
+   {
+      static const bool each = []() { const char *const e = getenv("VPX_MESH_SHAPE_LOG"); return e != nullptr && atoi(e) == 1; }();
+      return each;
+   }
    // a feature's piece id in the engine (patch pieces, grip memory, link windows, step-start seg): kFeatPiece + its feature id. Never a face or tube segment (below it), a shared edge or
    // joint (negative) or PatchPieceList::kNoPiece, so no id of another read of the same item takes it
    constexpr int kFeatPiece = 1 << 28;
@@ -64,6 +70,27 @@ namespace CoreSurf
       e1 = n.Cross(t);
       e1 = e1 / e1.Length();
       e2 = n.Cross(e1);
+   }
+   // a 3x3 linear solve by Cramer's rule (FitCircle, FitMeshShape); false: singular (|det| within 1e-14 of the matrix's largest entry cubed) or not finite
+   inline bool Solve3(const double A[3][3], const double b[3], double x[3])
+   {
+      const auto det = [](const double M[3][3]) { return M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]); };
+      const double D = det(A);
+      double s = 0.0;
+      for (int i = 0; i < 3; i++)
+         for (int j = 0; j < 3; j++)
+            s = std::max(s, std::abs(A[i][j]));
+      if (!(std::abs(D) > 1e-14 * s * s * s))
+         return false;
+      for (int k = 0; k < 3; k++)
+      {
+         double M[3][3];
+         for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+               M[i][j] = j == k ? b[i] : A[i][j];
+         x[k] = det(M) / D;
+      }
+      return std::isfinite(x[0]) && std::isfinite(x[1]) && std::isfinite(x[2]);
    }
    // algebraic circle fit of 2D points (least squares of x^2 + y^2 - 2 cx x - 2 cy y - k, about their mean); false: degenerate
    inline bool FitCircle(const std::vector<std::array<double, 2>> &q, double &cx, double &cy, double &r)
@@ -85,41 +112,18 @@ namespace CoreSurf
             b[i] += row[i] * rhs;
          }
       }
-      const auto det3 = [](const double M[3][3]) { return M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]); };
-      const double D = det3(A);
-      if (!(std::abs(D) > 0.0))
-         return false;
       double s[3];
-      for (int k = 0; k < 3; k++)
-      {
-         double M[3][3];
-         for (int i = 0; i < 3; i++)
-            for (int j = 0; j < 3; j++)
-               M[i][j] = j == k ? b[i] : A[i][j];
-         s[k] = det3(M) / D;
-      }
+      if (!Solve3(A, b, s))
+         return false;
       cx = s[0] + mx; cy = s[1] + my;
       r = std::sqrt(std::max(0.0, s[2] + s[0] * s[0] + s[1] * s[1]));
       return r > 0.0;
    }
-   // least-squares plane through points: their centroid and the scatter's smallest-eigenvalue direction (cyclic Jacobi rotations on the 3x3 scatter), n turned
-   // toward ref; false: fewer than 3 points
-   inline bool FitPlane(const std::vector<V3> &pts, const V3 &ref, V3 &n, double &d)
+   // a 3x3 symmetric matrix's eigenvalues, ascending, and unit eigenvectors (vec[k] of val[k]) by cyclic Jacobi rotations (A destroyed); false: not finite (FitPlane,
+   // FitMeshShape, the end rings' plane)
+   inline bool Eig3(double A[3][3], double val[3], V3 vec[3])
    {
-      if (pts.size() < 3)
-         return false;
-      V3 c;
-      for (const V3 &p : pts)
-         c = c + p;
-      c = c / (double)pts.size();
-      double A[3][3] = {}, V[3][3] = { { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 }, { 0.0, 0.0, 1.0 } };
-      for (const V3 &p : pts)
-      {
-         const double w[3] = { p.x - c.x, p.y - c.y, p.z - c.z };
-         for (int i = 0; i < 3; i++)
-            for (int j = 0; j < 3; j++)
-               A[i][j] += w[i] * w[j];
-      }
+      double V[3][3] = { { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 }, { 0.0, 0.0, 1.0 } };
       for (int sweep = 0; sweep < 50; sweep++)
       {
          const double off = std::abs(A[0][1]) + std::abs(A[0][2]) + std::abs(A[1][2]), diag = std::abs(A[0][0]) + std::abs(A[1][1]) + std::abs(A[2][2]);
@@ -152,9 +156,46 @@ namespace CoreSurf
             }
          }
       }
-      const int m = A[0][0] <= A[1][1] && A[0][0] <= A[2][2] ? 0 : A[1][1] <= A[2][2] ? 1 : 2;
-      n = V3(V[0][m], V[1][m], V[2][m]);
-      n = n / n.Length();
+      int ord[3] = { 0, 1, 2 };
+      std::stable_sort(ord, ord + 3, [&A](const int i, const int j) { return A[i][i] < A[j][j]; });   // (ties: the lower index first)
+      for (int k = 0; k < 3; k++)
+      {
+         val[k] = A[ord[k]][ord[k]];
+         vec[k] = V3(V[0][ord[k]], V[1][ord[k]], V[2][ord[k]]);
+         const double l = vec[k].Length();
+         if (!(l > 0.0))
+            return false;
+         vec[k] = vec[k] / l;
+      }
+      return std::isfinite(val[0]) && std::isfinite(val[1]) && std::isfinite(val[2]);
+   }
+   // least-squares plane through points: their centroid and the scatter's smallest-eigenvalue direction (Eig3), n turned
+   // toward ref (ref 0: as found); cOut: the centroid, valOut: the scatter's eigenvalues, ascending (the end rings' spread); false: fewer than 3 points
+   inline bool FitPlane(const std::vector<V3> &pts, const V3 &ref, V3 &n, double &d, V3 *const cOut = nullptr, double *const valOut = nullptr)
+   {
+      if (pts.size() < 3)
+         return false;
+      V3 c;
+      for (const V3 &p : pts)
+         c = c + p;
+      c = c / (double)pts.size();
+      if (cOut != nullptr)
+         *cOut = c;
+      double A[3][3] = {}, val[3];
+      V3 vec[3];
+      for (const V3 &p : pts)
+      {
+         const double w[3] = { p.x - c.x, p.y - c.y, p.z - c.z };
+         for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+               A[i][j] += w[i] * w[j];
+      }
+      if (!Eig3(A, val, vec))
+         return false;
+      if (valOut != nullptr)
+         std::copy(val, val + 3, valOut);
+      n = vec[0];
+
       if (n.Dot(ref) < 0.0)
          n = n * -1.0;
       d = n.Dot(c);
@@ -579,6 +620,18 @@ namespace CoreSurf
    // FitPlane) and the flat regrown from its seed with every vertex of a joining face on that plane within the fit band FitBand, and refitted, until its faces
    // stay the same (at most 4 regrowths; runs/2026-12-05-core-p2/piece2.md 6: a small seed's plane extrapolated 43 mm let a face 0.75 um off join)
    using EdgeMap = std::unordered_map<uint64_t, std::vector<std::pair<int, int>>>;
+   // the one edge map (brief_dedup3 row 4): each welded edge (EKey) -> the (face, edge index) of every face use(f) passes, in face order
+   template <class Use>
+   inline void BuildEdgeMap(const std::vector<std::array<int, 3>> &vid, const Use &use, EdgeMap &edges)
+   {
+      const int F = (int)vid.size();
+      edges.clear();
+      edges.reserve((size_t)F * 2);
+      for (int f = 0; f < F; f++)
+         if (use(f))
+            for (int e = 0; e < 3; e++)
+               edges[EKey(vid[f][e], vid[f][(e + 1) % 3])].push_back({ f, e });
+   }
    inline void GrowFlats(const std::vector<SurfaceTri> &tris, const std::vector<std::array<int, 3>> &vid, const std::vector<V3> &vtx, const EdgeMap &edges, const std::vector<char> &cand,
                          std::vector<int> &flatOf, std::vector<Flat> &flats)
    {
@@ -737,12 +790,8 @@ namespace CoreSurf
          }
       }
       // edges: (lower id, higher id) -> faces on it
-      std::unordered_map<uint64_t, std::vector<std::pair<int, int>>> edges;   // -> (face, edge index)
-      edges.reserve((size_t)F * 2);
-      for (int f = 0; f < F; f++)
-         if (o.ok[f] && o.cylOf[f] < 0)
-            for (int e = 0; e < 3; e++)
-               edges[EKey(vid[f][e], vid[f][(e + 1) % 3])].push_back({ f, e });
+      EdgeMap edges;   // -> (face, edge index)
+      BuildEdgeMap(vid, [&o](const int f) { return o.ok[f] && o.cylOf[f] < 0; }, edges);
       for (const auto &[k, fs] : edges)
       {
          o.openEdges += fs.size() == 1;
@@ -1022,6 +1071,42 @@ namespace CoreSurf
    // (Object::grooveOf, as a groove's floor face): vertical (|n z| < 0.1), every vertex within 0.1 mm of the wall's band (plan radius a .. the polygon's vertex radius, in the arc's
    // angles, between the wall's bottom and the top), its centre below the top. Before BuildFeatures (the tree holds every feature)
    template <class Emit> inline bool ArcFit(const std::function<bool(double, V3 &)> &onCurve, const double t0, const double t1, const V3 &A, const V3 &B, const int depth, Emit &emit);
+   // a curved feature in a frame (c, u, e1, e2), radius a, arc a0 .. a0 + da (brief_dedup3 row 11: the cuts' in the world frame, MarkCurveFaces; a read author shape's in its
+   // own, FindMeshShapes' build): CurveIn its kind; CircleIn a circle edge (kind 0) with its sides (sr, sz, nr, nz); PutCurve adds it with its rim (-1 none)
+   inline RubberContact::CurveShape CurveIn(const int kind, const V3 &c, const V3 &u, const V3 &e1, const V3 &e2, const double a, const double a0, const double da)
+   {
+      RubberContact::CurveShape s;
+      s.kind = kind;
+      s.c = c;
+      s.u = u;
+      s.e1 = e1;
+      s.e2 = e2;
+      s.a = a;
+      s.a0 = a0;
+      s.da = da;
+      return s;
+   }
+   inline RubberContact::CurveShape CircleIn(const V3 &c, const V3 &u, const V3 &e1, const V3 &e2, const double a, const double rPoly, const double a0, const double da,
+                                             std::initializer_list<std::array<double, 4>> sides)
+   {
+      RubberContact::CurveShape s = CurveIn(0, c, u, e1, e2, a, a0, da);
+      s.rPoly = rPoly;
+      for (const auto &sd : sides)
+      {
+         s.sr[s.nSide] = sd[0];
+         s.sz[s.nSide] = sd[1];
+         s.nr[s.nSide] = sd[2];
+         s.nz[s.nSide] = sd[3];
+         s.nSide++;
+      }
+      return s;
+   }
+   inline int PutCurve(Features &ft, const RubberContact::CurveShape &s, const int ri)
+   {
+      ft.curves.push_back(s);
+      ft.curveRim.push_back(ri);
+      return (int)ft.curves.size() - 1;
+   }
    inline void MarkCurveFaces(Object &o)
    {
       using RubberContact::CurveShape;
@@ -1035,39 +1120,17 @@ namespace CoreSurf
          s.lo = V3(s.c.x - s.a - kBand, s.c.y - s.a - kBand, zlo - kBand);
          s.hi = V3(s.c.x + s.a + kBand, s.c.y + s.a + kBand, zhi + kBand);
       };
-      const auto put = [&](CurveShape &s, const int ri) {
-         ft.curves.push_back(s);
-         ft.curveRim.push_back(ri);
-         return (int)ft.curves.size() - 1;
-      };
+      const auto put = [&](CurveShape &s, const int ri) { return PutCurve(ft, s, ri); };
+      const V3 kUp(0.0, 0.0, 1.0), kX(1.0, 0.0, 0.0), kY(0.0, 1.0, 0.0);   // (the cuts' world frame)
       // a circle edge at height z, radius a (its polygon's rPoly), the rim's angles; sides (sr, sz) with face normals (nr, nz)
       const auto circleR = [&](const RimIn &m, const double z, const double a, const double rPoly, std::initializer_list<std::array<double, 4>> sides) {
-         CurveShape s;
-         s.kind = 0;
-         s.c = V3(m.c.x, m.c.y, z);
-         s.a = a;
-         s.rPoly = rPoly;
-         s.a0 = m.a0;
-         s.da = m.da;
-         for (const auto &sd : sides)
-         {
-            s.sr[s.nSide] = sd[0];
-            s.sz[s.nSide] = sd[1];
-            s.nr[s.nSide] = sd[2];
-            s.nz[s.nSide] = sd[3];
-            s.nSide++;
-         }
+         CurveShape s = CircleIn(V3(m.c.x, m.c.y, z), kUp, kX, kY, a, rPoly, m.a0, m.da, sides);
          box(s, z, z);
          return s;
       };
       const auto circle = [&](const RimIn &m, const double z, std::initializer_list<std::array<double, 4>> sides) { return circleR(m, z, m.r, m.rPoly, sides); };
       const auto wall = [&](const RimIn &m, const double a, const double z0, const double z1) {   // the concave vertical cylinder from z0 to z1
-         CurveShape w;
-         w.kind = 1;
-         w.c = V3(m.c.x, m.c.y, z1);
-         w.a = a;
-         w.a0 = m.a0;
-         w.da = m.da;
+         CurveShape w = CurveIn(1, V3(m.c.x, m.c.y, z1), kUp, kX, kY, a, m.a0, m.da);
          w.z0 = z0;
          w.z1 = z1;
          box(w, z0, z1);
@@ -1379,56 +1442,6 @@ namespace CoreSurf
          return false;
       return std::abs(v.z - m.c.z) <= kBand || (m.walls && std::abs(v.z - m.bottom) <= kBand);
    }
-   // surface bundle C: a 3x3 symmetric matrix's eigenvalues (ascending) and unit eigenvectors (columns of V), by Jacobi rotations
-   inline void Eig3(double A[3][3], double w[3], double V[3][3])
-   {
-      for (int i = 0; i < 3; i++)
-         for (int j = 0; j < 3; j++)
-            V[i][j] = i == j ? 1.0 : 0.0;
-      for (int sweep = 0; sweep < 50; sweep++)
-      {
-         const double off = A[0][1] * A[0][1] + A[0][2] * A[0][2] + A[1][2] * A[1][2];
-         if (off < 1e-30 * (A[0][0] * A[0][0] + A[1][1] * A[1][1] + A[2][2] * A[2][2] + 1e-300))
-            break;
-         for (int p = 0; p < 2; p++)
-            for (int q = p + 1; q < 3; q++)
-            {
-               if (A[p][q] == 0.0)
-                  continue;
-               const double th = 0.5 * std::atan2(2.0 * A[p][q], A[q][q] - A[p][p]), c = std::cos(th), s = std::sin(th);
-               for (int k = 0; k < 3; k++)   // A <- J^T A J
-               {
-                  const double akp = A[k][p], akq = A[k][q];
-                  A[k][p] = c * akp - s * akq;
-                  A[k][q] = s * akp + c * akq;
-               }
-               for (int k = 0; k < 3; k++)
-               {
-                  const double apk = A[p][k], aqk = A[q][k];
-                  A[p][k] = c * apk - s * aqk;
-                  A[q][k] = s * apk + c * aqk;
-               }
-               for (int k = 0; k < 3; k++)
-               {
-                  const double vkp = V[k][p], vkq = V[k][q];
-                  V[k][p] = c * vkp - s * vkq;
-                  V[k][q] = s * vkp + c * vkq;
-               }
-            }
-      }
-      int ord[3] = { 0, 1, 2 };
-      std::sort(ord, ord + 3, [&](const int a, const int b) { return A[a][a] < A[b][b]; });
-      double W[3][3];
-      for (int k = 0; k < 3; k++)
-      {
-         w[k] = A[ord[k]][ord[k]];
-         for (int i = 0; i < 3; i++)
-            W[i][k] = V[i][ord[k]];
-      }
-      for (int i = 0; i < 3; i++)
-         for (int k = 0; k < 3; k++)
-            V[i][k] = W[i][k];
-   }
    // a small dense least-squares solve (normal equations, Gaussian elimination with pivoting): false when singular
    inline bool SolveN(std::vector<std::vector<double>> A, std::vector<double> b, std::vector<double> &x)
    {
@@ -1499,72 +1512,6 @@ namespace CoreSurf
    // d. accept: every plane at the shape within FitBand (its signed distance at the face's own middle-line point on the shape, P1f); every normal equal to the shape's at the face's middle line within FitBand / its smallest height (P1g); every vertex off the shape by
    //    its face's own sagitta within FitBand. First failing check (and its worst size) noted per rejected group
    // e. bounds: the length along the axis and the arc the faces span
-   inline bool Eig3Sym(double A[3][3], double val[3], V3 vec[3])   // cyclic Jacobi on a symmetric 3x3 (A destroyed); vec[k] the unit eigenvector of val[k]
-   {
-      double V[3][3] = { { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 }, { 0.0, 0.0, 1.0 } };
-      for (int sweep = 0; sweep < 50; sweep++)
-      {
-         const double off = std::abs(A[0][1]) + std::abs(A[0][2]) + std::abs(A[1][2]), diag = std::abs(A[0][0]) + std::abs(A[1][1]) + std::abs(A[2][2]);
-         if (!(off > 1e-300) || off <= 1e-22 * diag)
-            break;
-         for (const auto &[p, q] : { std::make_pair(0, 1), std::make_pair(0, 2), std::make_pair(1, 2) })
-         {
-            if (A[p][q] == 0.0)
-               continue;
-            const double th = (A[q][q] - A[p][p]) / (2.0 * A[p][q]);
-            const double t = (th >= 0.0 ? 1.0 : -1.0) / (std::abs(th) + std::sqrt(th * th + 1.0));
-            const double cs = 1.0 / std::sqrt(t * t + 1.0), sn = t * cs;
-            for (int k = 0; k < 3; k++)
-            {
-               const double akp = A[k][p], akq = A[k][q];
-               A[k][p] = cs * akp - sn * akq;
-               A[k][q] = sn * akp + cs * akq;
-            }
-            for (int k = 0; k < 3; k++)
-            {
-               const double apk = A[p][k], aqk = A[q][k];
-               A[p][k] = cs * apk - sn * aqk;
-               A[q][k] = sn * apk + cs * aqk;
-            }
-            for (int k = 0; k < 3; k++)
-            {
-               const double vkp = V[k][p], vkq = V[k][q];
-               V[k][p] = cs * vkp - sn * vkq;
-               V[k][q] = sn * vkp + cs * vkq;
-            }
-         }
-      }
-      for (int k = 0; k < 3; k++)
-      {
-         val[k] = A[k][k];
-         vec[k] = V3(V[0][k], V[1][k], V[2][k]);
-         const double l = vec[k].Length();
-         if (!(l > 0.0))
-            return false;
-         vec[k] = vec[k] / l;
-      }
-      return std::isfinite(val[0]) && std::isfinite(val[1]) && std::isfinite(val[2]);
-   }
-   inline bool Solve3(const double A[3][3], const double b[3], double x[3])   // Cramer; false: singular (relative to the matrix's size)
-   {
-      const auto det = [](const double M[3][3]) { return M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]); };
-      const double D = det(A);
-      double s = 0.0;
-      for (int i = 0; i < 3; i++)
-         for (int j = 0; j < 3; j++)
-            s = std::max(s, std::abs(A[i][j]));
-      if (!(std::abs(D) > 1e-14 * s * s * s))
-         return false;
-      for (int k = 0; k < 3; k++)
-      {
-         double M[3][3];
-         for (int i = 0; i < 3; i++)
-            for (int j = 0; j < 3; j++)
-               M[i][j] = j == k ? b[i] : A[i][j];
-         x[k] = det(M) / D;
-      }
-      return std::isfinite(x[0]) && std::isfinite(x[1]) && std::isfinite(x[2]);
-   }
    // one candidate group's fit and checks (b-e); false: not a shape, rj its first failing check
    inline bool FitMeshShape(const Object &o, const std::vector<int> &g, const std::vector<V3> &nw, const std::vector<double> &area, MeshShape &sh, ShapeReject &rj)
    {
@@ -1589,14 +1536,13 @@ namespace CoreSurf
       }
       double val[3];
       V3 vec[3];
-      if (!Eig3Sym(C, val, vec))
+      if (!Eig3(C, val, vec))
       {
          rj.check = 1;
          rj.size = -1.0;
          return false;
       }
-      const int m = val[0] <= val[1] && val[0] <= val[2] ? 0 : val[1] <= val[2] ? 1 : 2;
-      V3 u = vec[m];
+      V3 u = vec[0];
       double c = nb.Dot(u);
       if (c < 0.0)
       {
@@ -1804,58 +1750,41 @@ namespace CoreSurf
          cand[f] = o.ok[f] && ((int)o.grooveOf.size() != nf || o.grooveOf[f] < 0) && ((int)o.cylOf.size() != nf || o.cylOf[f] < 0);
          if (!cand[f])
             continue;
-         const V3 &A = o.vtx[t[0]], &B = o.vtx[t[1]], &Cc = o.vtx[t[2]];
-         const V3 cr = (B - A).Cross(Cc - A);
-         const double l = cr.Length();
-         if (!(l > 0.0))
+         if (!o.faces[f].area)
          {
             cand[f] = 0;
             continue;
          }
-         nw[f] = cr / l;   // the winding's normal (a fold's sign needs one orientation; faces wound against their neighbour are not joined)
-         area[f] = 0.5 * l;
+         const V3 &A = o.vtx[t[0]], &B = o.vtx[t[1]], &Cc = o.vtx[t[2]];
+         nw[f] = o.faces[f].n;   // the winding's normal (MakeSurfaceTri; a fold's sign needs one orientation; faces wound against their neighbour are not joined)
+         area[f] = 0.5 * (B - A).Cross(Cc - A).Length();
+
          cen[f] = (A + B + Cc) / 3.0;
          mf[f] = std::max({ MaxAbs(A), MaxAbs(B), MaxAbs(Cc) });
       }
-      // edges: (welded a < b) -> faces, and whether each runs a -> b in its face
-      struct E { int f[2] = { -1, -1 }; bool fwd[2] = { false, false }; int n = 0; };
-      std::unordered_map<uint64_t, E> em;
-      em.reserve((size_t)nf * 2);
-      for (int f = 0; f < nf; f++)
-      {
-         if (!cand[f])
-            continue;
-         for (int k = 0; k < 3; k++)
-         {
-            const int a = o.tri[f][k], b = o.tri[f][(k + 1) % 3];
-            E &e = em[((uint64_t)(uint32_t)std::min(a, b) << 32) | (uint32_t)std::max(a, b)];
-            if (e.n < 2)
-            {
-               e.f[e.n] = f;
-               e.fwd[e.n] = a < b;
-            }
-            e.n++;
-         }
-      }
+      // edges: (welded a < b) -> the candidate faces on it (BuildEdgeMap); the faces' pairing and each shared edge's fold from LinkFaces (nb, fold: 0 flat by FlatHeight's band
+      // at both faces, 1 / -1 the other face's third vertex above / below this face's plane, 2 degenerate; brief_dedup3 row 5); on top: both faces candidates, wound with
+      // each other, folded at most kFoldMax
+      EdgeMap em;
+      BuildEdgeMap(o.tri, [&cand](const int f) { return cand[f] != 0; }, em);
+      std::vector<std::array<int, 3>> nbL;
+      std::vector<std::array<int8_t, 3>> foldL;
+      RubberContact::LinkFaces(o.faces, o.tri, nbL, foldL);
       struct Adj { int g; int sign; double fold, k; };
       std::vector<std::vector<Adj>> adj(nf);
       for (const auto &[key, e] : em)
       {
-         if (e.n != 2 || e.fwd[0] == e.fwd[1])   // not two faces, or wound against each other
+         if (e.size() != 2)
             continue;
-         const int f = e.f[0], g = e.f[1];
+         const int f = e[0].first, g = e[1].first, ef = e[0].second, eg = e[1].second;
          const int a = (int)(key >> 32), b = (int)(key & 0xffffffffu);
+         if (nbL[f][ef] != g || nbL[g][eg] != f || o.tri[f][ef] != o.tri[g][(eg + 1) % 3])   // not LinkFaces' pair, or wound against each other
+            continue;
          const double fold = std::atan2(nw[f].Cross(nw[g]).Length(), nw[f].Dot(nw[g]));
-         if (!(fold <= kFoldMax))
+         if (!(fold <= kFoldMax) || foldL[f][ef] == 2)
             continue;
-         const auto farOf = [&](const int h) { for (int k = 0; k < 3; k++) if (o.tri[h][k] != a && o.tri[h][k] != b) return o.tri[h][k]; return -1; };
-         const int qg = farOf(g), qf = farOf(f);
-         if (qg < 0 || qf < 0)
-            continue;
-         const double hg = nw[f].Dot(o.vtx[qg] - o.vtx[a]), hf = nw[g].Dot(o.vtx[qf] - o.vtx[a]);
-         const double bd = FitBand(std::max(mf[f], mf[g]));
-         const bool flat = std::abs(hg) <= bd || std::abs(hf) <= bd;
-         const int s = flat ? 0 : hg < 0.0 ? 1 : -1;   // +1 convex (the next face falls away behind the normal), -1 concave
+         const bool flat = foldL[f][ef] == 0;
+         const int s = flat ? 0 : foldL[f][ef] < 0 ? 1 : -1;   // +1 convex (the next face falls away behind the normal), -1 concave
          // curvature across the edge: the fold over the centroids' spacing across it (each face's height over the edge / 3); the spacing along the edge is set by how the faces were cut (a quad's diagonal), not by the surface
          const V3 ed = (o.vtx[b] - o.vtx[a]) / std::max((o.vtx[b] - o.vtx[a]).Length(), 1e-300), dc = cen[f] - cen[g];
          const double k = flat ? 0.0 : fold / std::max((dc - ed * dc.Dot(ed)).Length(), 1e-300);
@@ -2069,22 +1998,8 @@ namespace CoreSurf
          return;
       if ((int)o.grooveOf.size() != nf)
          o.grooveOf.assign(nf, -1);
-      std::unordered_map<uint64_t, std::array<int, 3>> em;   // welded edge -> its first two ok faces and its face count (P1d: built again after an arc's split)
-      const auto buildEm = [&]() {
-         em.clear();
-         em.reserve(o.tri.size() * 2);
-         for (int f = 0; f < (int)o.tri.size(); f++)
-            if (o.ok[f])
-               for (int k = 0; k < 3; k++)
-               {
-                  const int a = o.tri[f][k], b = o.tri[f][(k + 1) % 3];
-                  auto it = em.try_emplace(((uint64_t)(uint32_t)std::min(a, b) << 32) | (uint32_t)std::max(a, b), std::array<int, 3> { -1, -1, 0 }).first;
-                  std::array<int, 3> &e = it->second;
-                  if (e[2] < 2)
-                     e[e[2]] = f;
-                  e[2]++;
-               }
-      };
+      EdgeMap em;   // welded edge -> its ok faces (BuildEdgeMap; P1d: built again after an arc's split)
+      const auto buildEm = [&]() { BuildEdgeMap(o.tri, [&o](const int f) { return o.ok[f] != 0; }, em); };
       buildEm();
       std::vector<char> inG(nf, 0);
       // P1e (brief_joins.md, settled): an end whose neighbour faces are all another read full shape's is a ring both shapes share (one circle, the two shapes its sides; R1 reads it
@@ -2125,9 +2040,9 @@ namespace CoreSurf
             for (int k = 0; k < 3 && use == 0; k++)
             {
                const int a = o.tri[f][k], b = o.tri[f][(k + 1) % 3];
-               const std::array<int, 3> &e = em[((uint64_t)(uint32_t)std::min(a, b) << 32) | (uint32_t)std::max(a, b)];
-               const int g = e[2] == 2 ? (e[0] == f ? e[1] : e[0]) : -1;
-               if (e[2] == 2 && inG[g])
+               const auto &e = em[EKey(a, b)];
+               const int g = e.size() == 2 ? (e[0].first == f ? e[1].first : e[0].first) : -1;
+               if (e.size() == 2 && inG[g])
                   continue;   // (an inside edge)
                if (onLine(a) && onLine(b))
                   continue;   // (P1d: an arc's border or middle line)
@@ -2151,7 +2066,7 @@ namespace CoreSurf
                   use = 3;   // (a border edge off both end planes: an end not square to the axis)
                   break;
                }
-               eg[end].push_back({ a, b, e[2] > 2 ? -2 : g });
+               eg[end].push_back({ a, b, e.size() > 2 ? -2 : g });
                for (const int v : { a, b })
                {
                   ring[end].push_back(v);
@@ -2179,26 +2094,15 @@ namespace CoreSurf
             V3 pc, pn;
             double sRing = 0.0;
             bool havePlane = false;
-            if (rv.size() >= 3)
             {
+               std::vector<V3> pts;
+               pts.reserve(rv.size());
                for (const int v : rv)
-                  pc = pc + o.vtx[v];
-               pc = pc / (double)rv.size();
-               double Cv[3][3] = {}, val[3];
-               V3 vec[3];
-               for (const int v : rv)
+                  pts.push_back(o.vtx[v]);
+               double dp, val[3];
+               if (FitPlane(pts, V3(), pn, dp, &pc, val))   // (no side wanted: ref 0)
                {
-                  const V3 d = o.vtx[v] - pc;
-                  const double w[3] = { d.x, d.y, d.z };
-                  for (int i = 0; i < 3; i++)
-                     for (int j = 0; j < 3; j++)
-                        Cv[i][j] += w[i] * w[j];
-               }
-               if (Eig3Sym(Cv, val, vec))
-               {
-                  const int k0 = val[0] <= val[1] && val[0] <= val[2] ? 0 : val[1] <= val[2] ? 1 : 2, k1 = (k0 + 1) % 3, k2 = (k0 + 2) % 3;
-                  pn = vec[k0];
-                  sRing = std::sqrt(std::max(0.0, std::min(val[k1], val[k2])) / (double)rv.size());
+                  sRing = std::sqrt(std::max(0.0, val[1]) / (double)rv.size());
                   havePlane = sRing > 0.0;
                }
             }
@@ -2264,6 +2168,15 @@ namespace CoreSurf
          rEnd[1] = sh.type != 1 ? std::abs(sh.t1) * tanA : sh.r;
          return FitBand(std::max(MaxAbs(sh.p + sh.u * sh.t0), MaxAbs(sh.p + sh.u * sh.t1)) + std::max(rEnd[0], rEnd[1]));
       };
+      // a shape's side at its end e in its frame (e_rho, u, the axis turned by su = +-1): into it along its generator (t0 -> t1: (dr, dt) / L; from t1 the reverse) and its
+      // normal (dt, -dr) / L (a cylinder's dr = 0: (0, +-1), (1, 0)); the cone's own end side and P1e's other shape's side
+      const auto sideOf = [](const MeshShape &sh, const double rEnd[2], const int e, const double su, double sd[4]) {
+         const double dr = rEnd[1] - rEnd[0], dt = sh.t1 - sh.t0, L = std::sqrt(dr * dr + dt * dt), sgE = e ? -1.0 : 1.0;
+         sd[0] = sgE * dr / L;
+         sd[1] = sgE * dt / L * su;
+         sd[2] = dt / L;
+         sd[3] = -dr / L * su;
+      };
       // P1e: shape i's end and shape j's nearer end are one circle; sd: j's side of it in i's frame (e_rho, u_i): into j along its generator (sr, sz) and its normal (nr, nz), as
       // an end's own side (a cylinder's dr = 0: (0, +-1), (1, 0)). P1i (StaticSurfaceDesign 12.4 d, brief_checks.md 2b): measured at the ring's vertices, never at the fitted
       // centres or radii (each fitted axis's tilt band / h times the radius): every ring vertex is a face vertex of both shapes (classify: every ring edge's face across is j's),
@@ -2280,11 +2193,7 @@ namespace CoreSurf
             *val = tilt;
          if (!(tilt <= 1.0))
             return false;
-         const double dr = rb[1] - rb[0], dt = b.t1 - b.t0, L = std::sqrt(dr * dr + dt * dt), sgE = eb ? -1.0 : 1.0;
-         sd[0] = sgE * dr / L;
-         sd[1] = sgE * dt / L * su;
-         sd[2] = dt / L;
-         sd[3] = -dr / L * su;
+         sideOf(b, rb, eb, su, sd);
          return true;
       };
       // P1e: the full shapes read (joinOk): start from every full shape not reaching a cone's apex, drop each whose ends fail with the others as they stand, until none drops
@@ -2342,8 +2251,9 @@ namespace CoreSurf
          sh.split = 0;
          // P1c: a cone (kind 6) as a cylinder; each end's radius: a cone's |t| tan(half-angle) from its apex (FitMeshShape's inscribed cone), a cylinder's r
          const bool cone = sh.type != 1;
-         const double tanA = std::tan(sh.alpha), rEnd[2] = { cone ? std::abs(sh.t0) * tanA : sh.r, cone ? std::abs(sh.t1) * tanA : sh.r };
-         const double band = FitBand(std::max(MaxAbs(sh.p + sh.u * sh.t0), MaxAbs(sh.p + sh.u * sh.t1)) + std::max(rEnd[0], rEnd[1]));
+         double rEnd[2];
+         const double band = endsOf(sh, rEnd);
+
          if (cone && ((sh.t0 < 0.0) != (sh.t1 < 0.0) || std::min(rEnd[0], rEnd[1]) <= band))
          {
             sh.use = 1;   // (a cone reaching its apex: an end of radius 0 is no circle: not built)
@@ -2399,15 +2309,7 @@ namespace CoreSurf
                continue;
             }
          }
-         CurveShape w;   // the cylinder, its axis from t0
-         w.kind = 5;
-         w.c = sh.p + sh.u * sh.t0;
-         w.u = sh.u;
-         w.e1 = sh.e1;
-         w.e2 = sh.e2;
-         w.a = sh.r;
-         w.a0 = sh.readA;   // (P1d: an arc read between its first and last faces' middle lines; whole: 0, 2 pi)
-         w.da = sh.readD;
+         CurveShape w = CurveIn(5, sh.p + sh.u * sh.t0, sh.u, sh.e1, sh.e2, sh.r, sh.readA, sh.readD);   // the cylinder, its axis from t0 (P1d: an arc read between its first and last faces' middle lines; whole: 0, 2 pi)
          w.z0 = 0.0;
          w.z1 = sh.t1 - sh.t0;
          if (cone)   // P1c: the cone (kind 6) from its smaller end, its axis along which the radius grows (reversed: e1, e2 swapped, the frame kept right-handed)
@@ -2430,9 +2332,7 @@ namespace CoreSurf
          const V3 c0 = sh.p + sh.u * sh.t0, c1 = sh.p + sh.u * sh.t1, m(rMax + kBand, rMax + kBand, rMax + kBand);   // (the ends' centres)
          w.lo = V3(std::min(c0.x, c1.x), std::min(c0.y, c1.y), std::min(c0.z, c1.z)) - m;
          w.hi = V3(std::max(c0.x, c1.x), std::max(c0.y, c1.y), std::max(c0.z, c1.z)) + m;
-         const int ci = (int)ft.curves.size();
-         ft.curves.push_back(w);
-         ft.curveRim.push_back(-1);
+         const int ci = PutCurve(ft, w, -1);
          for (const int f : sh.faces)
             o.grooveOf[f] = (int)ft.grooves.size() + ci;
          for (int end = 0; end < 2; end++)   // each end's circle: the cylinder's side (into it along -u at t1, +u at t0; its normal e_rho), the neighbour's (into it along +-e_rho; normal u)
@@ -2440,29 +2340,16 @@ namespace CoreSurf
             const int nbS = nb[end] >= 10 ? nb[end] - 10 : -1;   // P1e: a ring shared with shape nbS: built once, by the lower of the two
             if (nbS >= 0 && nbS < si)
                continue;
-            CurveShape e;
-            e.kind = 0;
-            e.c = end ? c1 : c0;
-            e.u = sh.u;
-            e.e1 = sh.e1;
-            e.e2 = sh.e2;
-            e.a = rEnd[end];
-            e.rPoly = rPoly[end];
-            e.a0 = sh.readA;   // (P1d: an arc's end: the arc of the circle between the two middle lines)
-            e.da = sh.readD;
-            e.sr[0] = 0.0;
-            e.sz[0] = end ? -1.0 : 1.0;
-            e.nr[0] = 1.0;
-            e.nz[0] = 0.0;
+            CurveShape e = CircleIn(end ? c1 : c0, sh.u, sh.e1, sh.e2, rEnd[end], rPoly[end], sh.readA, sh.readD, { { 0.0, end ? -1.0 : 1.0, 1.0, 0.0 } });   // (P1d: an arc's end: the arc of the circle between the two middle lines)
             if (cone)   // P1c: the cone's side: into it along its generator (t0 -> t1: (dr, dt) / L; from t1 the reverse), its normal (dt, -dr) / L
             {
-               const double dr = rEnd[1] - rEnd[0], dt = sh.t1 - sh.t0, L = std::sqrt(dr * dr + dt * dt), sgE = end ? -1.0 : 1.0;
-               e.sr[0] = sgE * dr / L;
-               e.sz[0] = sgE * dt / L;
-               e.nr[0] = dt / L;
-               e.nz[0] = -dr / L;
+               double sd[4];
+               sideOf(sh, rEnd, end, 1.0, sd);
+               e.sr[0] = sd[0];
+               e.sz[0] = sd[1];
+               e.nr[0] = sd[2];
+               e.nz[0] = sd[3];
             }
-            e.nSide = 1;
             e.regionOut = 0;
             if (nb[end] == 1 || nb[end] == -1)
             {
@@ -2488,12 +2375,10 @@ namespace CoreSurf
             e.lo = e.c - me;
             e.hi = e.c + me;
             Features::MeshRing mr;
-            mr.circle = (int)ft.curves.size();
+            mr.circle = PutCurve(ft, e, -1);
             mr.cone = cone;
             mr.arc = sh.isArc;
             mr.join = join;
-            ft.curves.push_back(e);
-            ft.curveRim.push_back(-1);
             std::sort(ring[end].begin(), ring[end].end());
             ring[end].erase(std::unique(ring[end].begin(), ring[end].end()), ring[end].end());
             mr.v = std::move(ring[end]);
@@ -2517,11 +2402,7 @@ namespace CoreSurf
       const auto use = [&o](const int f) { return o.ok[f] && (o.grooveOf.empty() || o.grooveOf[f] < 0); };
       // every face with area, every edge: (lower id, higher id) -> faces on it, in face order
       EdgeMap all;
-      all.reserve((size_t)F * 2);
-      for (int f = 0; f < F; f++)
-         if (use(f))
-            for (int e = 0; e < 3; e++)
-               all[EKey(vid[f][e], vid[f][(e + 1) % 3])].push_back({ f, e });
+      BuildEdgeMap(vid, use, all);
       // regions: the flats as built, then the faces a hole's exact wall replaces grown the same way (GrowFlats over the whole mesh's edges, those faces the candidates)
       ft.regionOf.assign(F, -1);
       const auto addRegion = [&](const Flat &fl, const int flat) {
@@ -3322,6 +3203,38 @@ namespace CoreSurf
       static uint32_t e = 0;
       return e;
    }
+   // the one dead-marking pass over a curve's on test (brief_dedup3 row 12: rims, loops, mesh rings, seams): edgeOn(i) the counter of the curve edge i lies on (nullptr: none),
+   // then took(i), its regions' part (Region::over); cornerOn(k) the counter of the curve corner k lies on. A feature not dead before is marked dead and counted
+   template <class EdgeOn, class Took, class CornerOn>
+   inline void MarkDeadOn(Features &ft, const int R, const EdgeOn &edgeOn, const Took &took, const CornerOn &cornerOn)
+   {
+      const int E = (int)ft.edges.size(), NC = (int)ft.corners.size();
+      for (int i = 0; i < E; i++)
+         if (int *const n = edgeOn(i))
+         {
+            if (!ft.dead[R + i])
+            {
+               ft.dead[R + i] = 1;
+               (*n)++;
+            }
+            took(i);
+         }
+      for (int k = 0; k < NC; k++)
+         if (int *const n = cornerOn(k); n != nullptr && !ft.dead[R + E + k])
+         {
+            ft.dead[R + E + k] = 1;
+            (*n)++;
+         }
+   }
+   // a region's outline takes curve tc where it runs on it (Region::over), once; counted in n
+   inline void TakeOver(Region &rg, const RubberContact::CurveShape *tc, int &n)
+   {
+      if (std::find(rg.over.begin(), rg.over.end(), tc) == rg.over.end())
+      {
+         rg.over.push_back(tc);
+         n++;
+      }
+   }
    inline void BuildFeatLinks(Object &o)
    {
       Features &ft = o.feat;
@@ -3491,41 +3404,29 @@ namespace CoreSurf
          for (int ci = 0; ci < (int)ft.curves.size(); ci++)
             if (ft.curveRim[ci] >= 0 && topCurve[ft.curveRim[ci]] < 0)   // (part G2: a chain arc has no rim)
                topCurve[ft.curveRim[ci]] = ci;   // (each rim's first feature: its top rim)
-         for (int i = 0; i < E; i++)
-         {
-            const EdgeFeat &ef = ft.edges[i];
-            for (int ri = 0; ri < (int)ft.rims.size(); ri++)
-            {
-               RimIn &m = ft.rims[ri];
-               if (!OnRim(m, o.vtx[ef.v0]) || !OnRim(m, o.vtx[ef.v1]))
-                  continue;
-               ft.dead[R + i] = 1;
-               m.edges++;
-               if (m.inLoop || topCurve[ri] < 0)   // (brief_ring2 L1: a loop's arc: the loop decides its regions, below)
-                  break;
-               const RubberContact::CurveShape *tc = &ft.curves[topCurve[ri]];
-               for (const int r : { ef.ra, ef.rb })
-               {
-                  if (r < 0)
-                     continue;
-                  Region &rg = ft.regions[r];
-                  if (std::abs(rg.n.z) > 0.999 && std::abs(rg.d / rg.n.z - m.c.z) <= kBand && std::find(rg.over.begin(), rg.over.end(), tc) == rg.over.end())
-                  {
-                     rg.over.push_back(tc);
-                     m.regions++;
-                  }
-               }
-               break;
-            }
-         }
-         for (int k = 0; k < NC; k++)
-            for (RimIn &m : ft.rims)
-               if (OnRim(m, o.vtx[ft.corners[k]]))
-               {
-                  ft.dead[R + E + k] = 1;
-                  m.corners++;
-                  break;
-               }
+         int rimAt = -1;   // (the first rim edge i lies on)
+         MarkDeadOn(
+            ft, R,
+            [&](const int i) -> int * {
+               for (rimAt = 0; rimAt < (int)ft.rims.size(); rimAt++)
+                  if (OnRim(ft.rims[rimAt], o.vtx[ft.edges[i].v0]) && OnRim(ft.rims[rimAt], o.vtx[ft.edges[i].v1]))
+                     return &ft.rims[rimAt].edges;
+               return nullptr;
+            },
+            [&](const int i) {
+               RimIn &m = ft.rims[rimAt];
+               if (m.inLoop || topCurve[rimAt] < 0)   // (brief_ring2 L1: a loop's arc: the loop decides its regions, below)
+                  return;
+               for (const int r : { ft.edges[i].ra, ft.edges[i].rb })
+                  if (r >= 0 && std::abs(ft.regions[r].n.z) > 0.999 && std::abs(ft.regions[r].d / ft.regions[r].n.z - m.c.z) <= kBand)
+                     TakeOver(ft.regions[r], &ft.curves[topCurve[rimAt]], m.regions);
+            },
+            [&](const int k) -> int * {
+               for (RimIn &m : ft.rims)
+                  if (OnRim(m, o.vtx[ft.corners[k]]))
+                     return &m.corners;
+               return nullptr;
+            });
          // brief_ring2 L1: each rim loop takes the cut's polygon rim: an edge with both ends on the loop (plan distance within its band, at the top or the walls' bottom) that lies
          // in the top (or, with a bottom loop, the bottom) plane, or a vertical edge on a declared arc's wall (the cylinder's, as a circle rim's); a corner on it at the top or the
          // bottom loop's height. A top region on such a top edge takes the loop for its outline there (Region::over; CurveDecides)
@@ -3545,45 +3446,30 @@ namespace CoreSurf
                atBot = m.walls && std::abs(v.z - m.bottom) <= kBand;
                return seg >= 0 && (p - q).Length() <= Lp.band + kBand && (atTop || atBot);
             };
-            for (int i = 0; i < E; i++)
-            {
-               const EdgeFeat &ef = ft.edges[i];
-               int s0, s1;
-               bool t0, b0, t1, b1;
-               if (!onLoop(o.vtx[ef.v0], s0, t0, b0) || !onLoop(o.vtx[ef.v1], s1, t1, b1))
-                  continue;
-               const bool atTop = t0 && t1, atBot = b0 && b1 && !atTop, vertArc = !atTop && !atBot && m.segArc[(size_t)s0] && m.segArc[(size_t)s1];
-               if (!(atTop || (atBot && bot) || vertArc))
-                  continue;
-               if (!ft.dead[R + i])
-               {
-                  ft.dead[R + i] = 1;
-                  m.edges++;
-               }
-               if (!atTop)
-                  continue;
-               for (const int r : { ef.ra, ef.rb })
-               {
-                  if (r < 0)
-                     continue;
-                  Region &rg = ft.regions[r];
-                  if (std::abs(rg.n.z) > 0.999 && std::abs(rg.d / rg.n.z - m.top) <= kBand && std::find(rg.over.begin(), rg.over.end(), tc) == rg.over.end())
-                  {
-                     rg.over.push_back(tc);
-                     m.regions++;
-                  }
-               }
-            }
-            for (int k = 0; k < NC; k++)
-            {
-               int sg;
-               bool t, b;
-               if (onLoop(o.vtx[ft.corners[k]], sg, t, b) && (t || (b && bot)) && !ft.dead[R + E + k])
-               {
-                  ft.dead[R + E + k] = 1;
-                  m.corners++;
-               }
-            }
+            bool atTop = false;   // (edge i at the top loop's height)
+            MarkDeadOn(
+               ft, R,
+               [&](const int i) -> int * {
+                  int s0, s1;
+                  bool t0, b0, t1, b1;
+                  if (!onLoop(o.vtx[ft.edges[i].v0], s0, t0, b0) || !onLoop(o.vtx[ft.edges[i].v1], s1, t1, b1))
+                     return nullptr;
+                  atTop = t0 && t1;
+                  const bool atBot = b0 && b1 && !atTop, vertArc = !atTop && !atBot && m.segArc[(size_t)s0] && m.segArc[(size_t)s1];
+                  return atTop || (atBot && bot) || vertArc ? &m.edges : nullptr;
+               },
+               [&](const int i) {
+                  if (!atTop)
+                     return;
+                  for (const int r : { ft.edges[i].ra, ft.edges[i].rb })
+                     if (r >= 0 && std::abs(ft.regions[r].n.z) > 0.999 && std::abs(ft.regions[r].d / ft.regions[r].n.z - m.top) <= kBand)
+                        TakeOver(ft.regions[r], tc, m.regions);
+               },
+               [&](const int k) -> int * {
+                  int sg;
+                  bool t, b;
+                  return onLoop(o.vtx[ft.corners[k]], sg, t, b) && (t || (b && bot)) ? &m.corners : nullptr;
+               });
          }
          // author shapes P1b (R7, settled 5): each read shape's end ring takes the polygon edges (both ends on its ring vertices) and corners on it; a region on such an edge takes
          // the end circle for its outline there (Region::over; CurveDecides in the circle's frame); an open end decides no region
@@ -3591,54 +3477,24 @@ namespace CoreSurf
          {
             const auto on = [&m](const int v) { return std::binary_search(m.v.begin(), m.v.end(), v); };
             const RubberContact::CurveShape *tc = &ft.curves[m.circle];
-            for (int i = 0; i < E; i++)
-            {
-               const EdgeFeat &ef = ft.edges[i];
-               if (!on(ef.v0) || !on(ef.v1))
-                  continue;
-               if (!ft.dead[R + i])
-               {
-                  ft.dead[R + i] = 1;
-                  m.edges++;
-               }
-               if (tc->regionOut == 0)
-                  continue;
-               for (const int r : { ef.ra, ef.rb })
-               {
-                  if (r < 0)
-                     continue;
-                  Region &rg = ft.regions[r];
-                  if (std::find(rg.over.begin(), rg.over.end(), tc) == rg.over.end())
-                  {
-                     rg.over.push_back(tc);
-                     m.regions++;
-                  }
-               }
-            }
-            for (int k = 0; k < NC; k++)
-               if (on(ft.corners[k]) && !ft.dead[R + E + k])
-               {
-                  ft.dead[R + E + k] = 1;
-                  m.corners++;
-               }
+            MarkDeadOn(
+               ft, R, [&](const int i) { return on(ft.edges[i].v0) && on(ft.edges[i].v1) ? &m.edges : nullptr; },
+               [&](const int i) {
+                  if (tc->regionOut != 0)
+                     for (const int r : { ft.edges[i].ra, ft.edges[i].rb })
+                        if (r >= 0)
+                           TakeOver(ft.regions[r], tc, m.regions);
+               },
+               [&](const int k) { return on(ft.corners[k]) ? &m.corners : nullptr; });
          }
          // P1d (settled 4): each read arc's middle lines: an edge with both ends on one (the outer half face's open edge along it) and a corner on one (its ends, where the end arc
          // meets the half face's end edge, tangent to it: the circle's arc and that edge hand over on the same plane through the axis) are dead: a tangent seam, never an edge contact
          for (Features::MeshSeam &m : ft.meshSeams)
          {
             const auto on = [&m](const int v) { return std::binary_search(m.v.begin(), m.v.end(), v); };
-            for (int i = 0; i < E; i++)
-               if (on(ft.edges[i].v0) && on(ft.edges[i].v1) && !ft.dead[R + i])
-               {
-                  ft.dead[R + i] = 1;
-                  m.edges++;
-               }
-            for (int k = 0; k < NC; k++)
-               if (on(ft.corners[k]) && !ft.dead[R + E + k])
-               {
-                  ft.dead[R + E + k] = 1;
-                  m.corners++;
-               }
+            MarkDeadOn(
+               ft, R, [&](const int i) { return on(ft.edges[i].v0) && on(ft.edges[i].v1) ? &m.edges : nullptr; }, [](const int) {},
+               [&](const int k) { return on(ft.corners[k]) ? &m.corners : nullptr; });
          }
          for (int ci = 0; ci < (int)ft.curves.size(); ci++)   // (the float band of a curved feature: at its box's size)
             L.fBand[ft.CurveBase() + ci] = FitBand(std::max(MaxAbs(ft.curves[ci].lo), MaxAbs(ft.curves[ci].hi)));
@@ -4403,8 +4259,9 @@ namespace CoreSurf
          }
       }
    }
+   // listOnly (room2's (a)): the list's features alone, however far (rho may be INFINITY; no list: none)
    inline bool FeatureNearest(const Object &o, const V3 &c, const double rho, const std::vector<int> *const list, const V3 &c0, const double r, double &dist, V3 &q, V3 &n, int &id,
-                              bool &fellBack)
+                              bool &fellBack, const bool listOnly = false)
    {
       const Features &ft = o.feat;
       double best = rho;
@@ -4412,7 +4269,13 @@ namespace CoreSurf
       fellBack = false;
       const std::vector<int> *cand = list;
       thread_local std::vector<int> found;
-      if (list == nullptr || !RubberContact::ListReach { c0, r }.Complete(c, rho))   // (ListReach's rule; FeatureProbe's rho = its Room(c): complete by construction)
+      if (listOnly && list == nullptr)
+      {
+         dist = best;
+         return false;
+      }
+      if (!listOnly && (list == nullptr || !RubberContact::ListReach { c0, r }.Complete(c, rho)))   // (ListReach's rule; FeatureProbe's rho = its Room(c): complete by construction)
+
       {
          fellBack = list != nullptr;
          found.clear();
@@ -4922,7 +4785,8 @@ namespace CoreSurf
       }
       if (g_meshCurves)   // author shapes P1a: totals always; one line per shape and per rejected group with VPX_MESH_SHAPE_LOG=1
       {
-         static const bool each = []() { const char *const e = getenv("VPX_MESH_SHAPE_LOG"); return e != nullptr && atoi(e) == 1; }();
+         const bool each = MeshShapeLog();
+
          static const char *const chk[5] = { "none", "type", "plane", "normal", "vertex" };
          long groups = 0, nCyl = 0, nCone = 0, fCyl = 0, fCone = 0, rej[5] = {}, fRej = 0, use[5] = {}, fUse0 = 0, rdCone = 0, fRdCone = 0;   // (P1c: the cones read apart)
          long arcCyl[2] = {}, arcCone[2] = {}, fArcCyl = 0, fArcCone = 0, kept[5][2] = {}, split = 0;   // (P1d: arcs read [0] / found [1]; per kept reason cylinders [0] / cones [1]; faces split)

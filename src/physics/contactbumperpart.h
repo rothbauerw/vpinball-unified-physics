@@ -61,48 +61,15 @@ namespace JetBumper
             const double hc = gp.SkirtTIn();   // (the pivot in the profile's frame: its top centre)
             skirtLever = std::sqrt(skirtSpan.rMax * skirtSpan.rMax + std::max((skirtSpan.hLo - hc) * (skirtSpan.hLo - hc), (skirtSpan.hHi - hc) * (skirtSpan.hHi - hc)));
          }
-         // the path test: the fixed centre body's profile revolved into facets (world frame, once at load); the ring and skirt move with the part (build 3)
-         std::vector<double> r, z, rr;
-         for (const Revolve::Vtx &v : gp.cfg.body0.v)
-         {
-            r.push_back(v.r);
-            z.push_back(v.z);
-            rr.push_back(v.rr);
-         }
-         bodyCover.Build(origin, r.data(), z.data(), rr.data(), (int)r.size());
       }
-      RubberContact::PathRevolve bodyCover;   // the path test (Build)
-      double GroupPathCoverSag(const int surface, int &kind) const override   // (the self-check, VPX_FINDER_CHECK)
-      {
-         kind = 1;
-         return surface == 2 && collidable && bodyRead ? bodyCover.MaxSag() : -1.0;
-      }
-      // the path test: surface 2, the centre body, never moves: its facets, reach R + the segment's larger sweep radius (RevolveShape's probe, owner null); not collidable: never touched
-      int GroupPathReach(const int surface, const V3 &s, const V3 &d, const double R) const override
-      {
-         if (surface != 2)
-            return -1;
-         if (!collidable || !bodyRead)   // (surface bundle D: the body not read here)
-            return 0;
-         const bool prof = ContactProf::CheckOn();
-         bool band = false;
-         const int r = bodyCover.Reach(s, d, R, prof, band);
-         if (prof)
-         {
-            RubberContact::PathStats &ps = RubberContact::pathStats;
-            ps.kTested[1]++;
-            ps.kReached[1] += r > 0;
-            ps.kBand[1] += band;
-         }
-         return r;
-      }
+      bool GroupSurfaceFixed(const int surface) const override { return surface == 2; }   // (the centre body never moves)
 
       // the part finder, the path test's motion term (group A; GroupStep::Shape::PathMotion), P in the table's frame: 0 the skirt (BumperGroup::Part::SkirtMotion), 1 the ring:
-      // it moves along the axis only, |d dr|; 2 the body is fixed (its own test, GroupPathReach)
-      double GroupPathMotion(const int surface, const V3 &P, const double dLen, const double *const trial) const override
+      // it moves along the axis only, |d dr|; 2 the body is fixed (FixedSurface: the after-step check's fixed surface)
+      double GroupPathMotion(const int surface, const V3 &P, const double dLen, const double R, const double *const trial) const override
       {
          if (surface == 0)
-            return gp.SkirtMotion(P - origin, dLen, trial);
+            return gp.SkirtMotion(P - origin, dLen, R, trial);
          if (surface == 1)
             return trial != nullptr ? std::fabs(trial[BumperGroup::Part::kR]) : 0.0;
          return -1.0;
@@ -384,6 +351,7 @@ namespace JetBumper
       {
          const V3 rel = c - origin;
          h.nc = 0;
+         h.off = false;   // (every read says whether it is off)
          if (surface == 0)
             gp.ProbeSkirt(rel, R, trial, h);
          else if (surface == 1)
@@ -394,9 +362,15 @@ namespace JetBumper
          else if (bodyRead)
             bodyShape.Probe(rel, R, h, false);
          else
+         {
             h.delta = -1.0;   // (surface bundle D: the centre body is the drawn base mesh's static host)
+            h.off = true;
+         }
          if (!collidable)
+         {
             h.delta = -1.0;
+            h.off = true;   // (switched off: no gap to close, the far test's infinite gap)
+         }
       }
       const RubberContact::RubberParams *GroupLaw(const int surface, double &layerM) const override
       {

@@ -359,12 +359,15 @@ namespace DropSimple
       // ---- the group's calls ----
       GroupStep::Part *GroupPart() override { return &gp; }
       int GroupSurfaces() const override { return 1; }
+      double GroupPathMotion(int, const V3 &, double, double, const double *const trial) const override { return trial != nullptr ? std::fabs(trial[0]) : 0.0; }   // a slide along z (ProbeAt): |dz| (brief_aftercheck2 rule 6)
       void GroupProbe(int, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, const bool startPressed) const override
       {
          gp.ProbeAt(c, R, trial != nullptr ? trial[0] : 0.0, h, startPressed);
+         h.off = false;   // (every read says whether it is off)
          if (!collidable || !gp.Solid())
          {
             h.delta = -1.0;
+            h.off = true;   // (down or waiting, or not collidable: the far test's infinite gap)
             h.npat = 0;   // (no depth and no patches: no friction group either)
             h.npc = 0;
          }

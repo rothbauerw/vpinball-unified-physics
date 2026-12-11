@@ -250,6 +250,7 @@ struct SlideMesh
    // distance); a feature read's 'clear by at least rho' (FeatureProbe: seg -1, dist = rho finite) is the bound it is, delta = R - rho (the gap is at least rho - R; brief_bound.md)
    void NearestOf(const RubberContact::TubeProbe &pr, const double R, GroupStep::Hit &h) const
    {
+      h.gapFloor = pr.gapFloor;   // (a feature read's list room: its gap's floor, for the far tests, as ContactSystem's static read)
       h.nc = 1;
       h.npat = 0;   // (nothing pressed: no patches)
       h.npc = 0;
@@ -409,14 +410,11 @@ public:
    // radius from its built pieces (group A: not Reach(), which carries margins). Here: none, always probed
    virtual double RegionDist(const V3 &) const { return -INFINITY; }
    virtual const RubberContact::RubberParams *GroupLaw(int, double &) const { return nullptr; }      // the surface's material and layer; null = the host's
-   // the path test (GroupStep::Shape::PathReach): a surface of the part that never moves (a bumper's body, a disc turning about its own axis), the ball's centre moving straight
-   // from s to s + d: 1 = it can touch it on the way, 0 = no (exact), -1 = no exact test (a surface that moves with the part: build 3, piece 6), FarStillFar probes as before
-   virtual int GroupPathReach(int, const V3 &, const V3 &, double) const { return -1; }
+   virtual bool GroupSurfaceFixed(int) const { return false; }   // a surface of the part that never moves (GroupStep::Shape::FixedSurface: the after-step check's fixed surface)
    // the part finder, a surface that moves with the part (group A; GroupStep::Shape::PathMotion): the most any point of it moves relative to P over the step, the ball's centre
    // moving dLen and the part by trial (the solve's end move; null = no move); its probe (GroupProbe) must give the exact distance at any range. -1 = none: the two probes
-   virtual double GroupPathMotion(int, const V3 &, double, const double *) const { return -1.0; }
+   virtual double GroupPathMotion(int, const V3 &, double, double, const double *) const { return -1.0; }
    virtual double GroupPathSlope(int) const { return 1.0; }   // its probe's largest slope (GroupStep::Shape::PathSlope), built at load
-   virtual double GroupPathCoverSag(int, int &) const { return -1.0; }   // the cover's largest sagitta and kind (the self-check, VPX_FINDER_CHECK; GroupStep::Shape::PathCoverSag); -1 = none
    virtual void CycleBegin() {}                                                                      // a group holding it is being built this cycle
    virtual void TouchBegan(int, int, int, double, const V3 &) {}                                     // this surface, this ball of the group (its index; its own id, Ball::m_id), closing at vn (m/s), the touch's normal (toward the ball): a touch began. A part's Hit is what it decides
    virtual bool Sleeping() const { return false; }                                                   // no ball near and nothing to step: no group this cycle
