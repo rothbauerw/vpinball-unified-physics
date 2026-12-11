@@ -8288,7 +8288,7 @@ namespace GroupStep
    private:
       Buf<Hit> h1c, hmc;
       Buf<double> d0s;
-      Buf<Hit> h0s;   // the start's terms (hinge_piece_sum; nt 0 otherwise)
+      Buf<Hit> h0s;   // each item's start read of the attempt, whole (BeginAttempt)
       Buf<Ball> b1r, bmr;        // InRange's moved balls
       Buf<ItemEnd> ie;
       // patch_friction (piece 2b-1): one friction group of a step (Eval): its inputs (normal at the middle n, end gradient direction nD, depths, its load fe + fd = N, aE,
@@ -13490,31 +13490,7 @@ namespace GroupStep
             if (set.compactContact)
                CompactBegin(k, h0, fromNow);   // (compact_contact: this attempt's record, or none)
             d0s[k] = h0.delta;
-            if (h0.nt > 0)
-               h0s[k] = h0;
-            else
-            {
-               h0s[k].nt = 0;
-               Hit &hs = h0s[k];   // patch_friction: the start's patches and their pieces (the friction groups' start side and memory; without them every group's d0 is a plane's)
-               hs.n = h0.n;         // push_average: the start's depth gradient (g0 of the averaged push direction)
-               hs.grad = h0.grad;
-               hs.ne = h0.ne;   // (step pieces: the entries, as every copy of a Hit)
-               hs.en.Fit(hs.ne);
-               for (int j = 0; j < hs.ne; j++)
-                  hs.en[j] = h0.en[j];
-               hs.npat = h0.npat;
-               hs.pat.Fit(hs.npat);
-               for (int j = 0; j < hs.npat; j++)
-                  hs.pat[j] = h0.pat[j];
-               hs.npc = h0.npc;
-               hs.pc.Fit(hs.npc);
-               hs.pd.Fit(hs.npc);
-               for (int j = 0; j < hs.npc; j++)
-               {
-                  hs.pc[j] = h0.pc[j];
-                  hs.pd[j] = h0.pd[j];   // (level_stiffness: each piece's data)
-               }
-            }
+            h0s[k] = h0;   // the whole start read (Hit's own copy: every field, so no reader of h0s sees a field left from an earlier attempt)
             farNow[k] = !farOff && OutOfReach(k, item[k], h0.delta, h, h0);
             if (farNow[k])
                continue;
