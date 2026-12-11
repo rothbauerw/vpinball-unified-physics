@@ -36,8 +36,7 @@ namespace JetBumper
       EnginePart() { KeepState<EngineState>(this); }
       BumperGroup::Part gp;            // the skirt, the ring and the coil, as a part of the group
       GroupStep::Settings partSet;     // the gravity the part feels (SetGravity)
-      BumperGroup::RevolveShape ringShape, bodyShape;
-      bool bodyRead = true;            // surface bundle D (drawn_hosts = 1 with static_features = 1: false, bumper.cpp): the centre body (surface 2) is not read here; the bumper's drawn base and cap meshes are static hosts
+      BumperGroup::RevolveShape ringShape;
       V3 origin;                       // the foot of the bumper's axis on the playfield, world (m)
       RubberContact::BallSI ball;
       long failedSteps = 0, aloneSteps = 0, energySteps = 0;   // a step of the part alone could not be solved (the detector: rule 8); steps taken alone (cost); of them taken on energy alone (rule 8)
@@ -52,8 +51,6 @@ namespace JetBumper
          ringShape.prof = &gp.cfg.ring0;
          ringShape.edgeMin = edgeMin;
          ringShape.owner = &gp;
-         bodyShape.prof = &gp.cfg.body0;
-         bodyShape.edgeMin = edgeMin;
          skirtSpan = SpanOf(gp.cfg.skirt0);   // (the region, design part-cull 2J)
          ringSpan = SpanOf(gp.cfg.ring0);
          bodySpan = SpanOf(gp.cfg.body0);
@@ -359,11 +356,9 @@ namespace JetBumper
             ringShape.trial = trial;
             ringShape.Probe(rel, R, h, false);
          }
-         else if (bodyRead)
-            bodyShape.Probe(rel, R, h, false);
          else
          {
-            h.delta = -1.0;   // (surface bundle D: the centre body is the drawn base mesh's static host)
+            h.delta = -1.0;   // (surface bundle D: the centre body is the drawn base mesh's static host, not read here)
             h.off = true;
          }
          if (!collidable)

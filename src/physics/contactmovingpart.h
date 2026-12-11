@@ -86,7 +86,7 @@ struct SlideMesh
    V3 nFar;                                        // the normal written with no face at all (as the target's own probe did)
    double edgeRho = 1e-3;                          // the mesh edges' radius for the contact, m
    int kind = 0;                                   // step 2b: its part kind for the no-list counter (CoreSurf::g_slideNoList): 0 stand-up, 1 drop target
-   // surface bundle E (piece 6; [Contact] static_features and slide_features = 1, as the part is built): the mesh read by its features as a static mesh is (coresurfaces.h), its own object
+   // surface bundle E (piece 6, as the part is built): the mesh read by its features as a static mesh is (coresurfaces.h), its own object
    // and feature tree built once here (no ball list); null: today's triangle read
    std::shared_ptr<CoreSurf::Object> feat;
 
@@ -103,7 +103,7 @@ struct SlideMesh
       if (vid.size() == tris.size())
          RubberContact::LinkFaces(tris, vid, nb, fold);
       feat.reset();
-      if (ContactSettings::Get().staticFeatures && ContactSettings::Get().slideFeatures && vid.size() == tris.size() && !tris.empty())   // surface bundle E
+      if (vid.size() == tris.size() && !tris.empty())   // surface bundle E
       {
          feat = std::make_shared<CoreSurf::Object>();
          CoreSurf::BuildOwnObject(*feat, "translating mesh", tris, vid);

@@ -248,17 +248,15 @@ void Bumper::PhysicSetup(PhysicsEngine* physics, const bool isUI)
          const JetBumper::Bumper &b = m_bumperModel->gp.cfg;
          PLOGI << "Bumper " << GetName() << ": unified part on the group step (skirt " << b.p.skirtMass * 1e3 << " g, ring assembly " << b.p.ringMass * 1e3 << " g, switch closes at "
                << b.p.switchCloseMm << " mm, drive " << (b.p.mode == JetBumper::DriveMode::Held ? "held" : b.p.mode == JetBumper::DriveMode::External ? "external" : "pulse") << ", pulse " << b.p.pulseMs << " ms, supply " << b.p.coil.vSupply << " V, skirt threshold " << b.p.skirtThresholdN << " N full tilt " << b.p.skirtFullTiltN << " N damping " << b.p.skirtDampingNsPerM << " N s/m"
-               << " (tilt weight " << m_bumperModel->gp.TiltInertia() << " kg m^2)), drawn_hosts " << (prm.drawnHosts ? 1 : 0);
+               << " (tilt weight " << m_bumperModel->gp.TiltInertia() << " kg m^2))";
       }
       m_partHost->m_enabled = m_d.m_collidable;
       physics->AddCollider(m_partHost, isUI);
-      if (ContactSettings::Get().staticFeatures && prm.drawnHosts)
       {
-         // surface bundle D ([Bumpers] / [Bumper:<name>] drawn_hosts, surface split; runs/2026-12-08-surface-bundle/brief.md D, lead D7): the bumper's own drawn base and cap meshes are static surface hosts read by features like
+         // surface bundle D (surface split; runs/2026-12-08-surface-bundle/brief.md D, lead D7): the bumper's own drawn base and cap meshes are static surface hosts read by features like
          // any mesh, made by the drawing's own generators (GenerateBaseMesh, GenerateCapMesh) at the drawing's frame (SetDrawFrame: the one copy of the transform, the physical render
          // radius and the base height): the host is the drawn mesh by construction. One not drawn (its visible flag off) makes none. The model's own centre body read (surface 2) is
          // not engaged. Material: the part's hard surface (elasticity 0.5, friction 0.3, as m_partHost; NOT measured), [Bumper:<name>] surface keys
-         m_bumperModel->bodyRead = false;
          SetDrawFrame(prm.skirtOdMm);
          std::vector<Vertex3D_NoTex2> buf;
          const auto meshHost = [&](const char *what, const char *kind, const unsigned int nv, const WORD *idx, const unsigned int ni) {

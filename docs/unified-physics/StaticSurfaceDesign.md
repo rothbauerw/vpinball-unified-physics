@@ -184,6 +184,9 @@ stops) is the part's model; the features know nothing of targets, drop targets o
 The bundle split (runs/2026-12-08-surface-split): [Contact] static_curves (cuts and ring), slide_features (translating meshes), author_curves
 (default 0: a 3 mm wall was read as a 40 mm sphere, a launch), [Bumpers] drawn_hosts (bumper base and cap). Each alone against all off: all
 three cost more than today's reads; translating meshes froze every ball beside a stand-up target.
+Removed 2026-12-11 (user): the triangle read, VPX_FEATURE_COMPARE and the keys static_features, static_curves, slide_features and
+drawn_hosts (all default 1): the feature read is the only static mesh read. Every mesh host had a feature object (holes 47, stress 196,
+Gorgar 162; runs/2026-12-07-surface-p1/run_count_*); one without is a load fault, never read. A removed key left in an ini is warned.
 Plan: 1. prove the read on every mesh kind (fixed meshes, cut rims, bumper base and cap, target meshes): its answer against the true nearest
 point on the triangles, differences only where designed (rounded edges, true curves); 2. one path: models hand their mesh to the one build and
 read with the ball's centre in their own frame; the separate copies deleted (the translating mesh's own build and triangle read, the bumper's

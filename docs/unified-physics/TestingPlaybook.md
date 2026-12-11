@@ -118,7 +118,6 @@ VPX_TOUCH_LOG=<csv>        one row per accepted step per closed contact: ball, i
 VPX_COMPACT_CHECK=1        held reads (compact_contact: region, edge, corner, open) vs the full read, every Eval field; misses by class.
 VPX_HIT_TRACE=<csv>        hit_event: a row per event.     VPX_HIT_FROZEN_CHECK=1   hit_event: frozen vs live reads, worst difference.
 VPX_LOCALHIT_LOG=<csv>     local_hit: a row per part and contact struck: time, end (1 separation, 2 hold, 3 carried or cut, 4 failed, 0 handed back), surface.
-VPX_FEATURE_COMPARE=1      mesh reads also by features, differences at table end; =2 also by the tree.
 VPX_FEATURE_NEAREST_CHECK=1 nearest-feature reads vs all faces, per object and kind (d diff, band, angle, misses).
 VPX_MESH_SHAPE_LOG=1       author shapes at load: each fit, reject, kept end, end ring, join.
 ```

@@ -42,13 +42,9 @@ namespace CoreSurf
    // 2 = also the geometry and feature checks (diagnostics only): sample points over each object, today's face distance against the held surface's and the features'
    inline int g_on = 1;
    inline bool g_built = false;   // the load's build ran (profiles noted after it are ignored)
-   // static features piece 4 (StaticSurfaceDesign 7.3): [Contact] static_features as the table loaded (ContactSurfaceHost::FinderBuild): the engine reads each static mesh with a
-   // feature build by its features (ContactSurfaceHost ProbeList, ProbeNearest, StepPieces, LinkWindows); false: by its triangles, today's reads
-   inline bool g_feat = false;
-   // surface bundle (runs/2026-12-08-surface-bundle/brief.md): [Contact] static_curves as the table loaded, taken only with g_feat: the cuts' curved features are built and read
-   inline bool g_curves = false;
+   // the engine reads each static mesh by its features (ContactSurfaceHost ProbeList, ProbeNearest, StepPieces, LinkWindows), its curved features (the cuts' rims, the mesh shapes) among them
    // author shapes P1a (runs/2026-12-09-author-curves/brief_p1a.md): [Contact] mesh_curves as the table loaded: each static mesh's cylinders and cones built and logged (FindMeshShapes);
-   // P1b (brief_p1b.md): with static_curves, the cylinders it can read take their faces' place (MarkMeshShapes)
+   // P1b (brief_p1b.md): the cylinders it can read take their faces' place (MarkMeshShapes)
    inline bool g_meshCurves = false;
    // diagnostics (TestingPlaybook): VPX_MESH_SHAPE_LOG=1: the load log's line per author shape, rejected group, end ring and join (read once)
    inline bool MeshShapeLog()
@@ -4580,7 +4576,7 @@ namespace CoreSurf
             const auto fa = std::chrono::steady_clock::now();
             o.feat.grooves = x.grooves;   // piece 5a: the grooves, their floor faces marked before the regions
             MarkGrooveFaces(o);
-            if (g_curves && (!x.rims.empty() || !x.loops.empty()))   // surface bundle B: the rims' features, the faces their exact surfaces replace marked before the regions
+            if (!x.rims.empty() || !x.loops.empty())   // surface bundle B: the rims' features, the faces their exact surfaces replace marked before the regions
             {
                o.feat.rims = x.rims;
                o.feat.loops = x.loops;   // (brief_ring2 L1)
@@ -4590,7 +4586,7 @@ namespace CoreSurf
             {
                const auto sa = std::chrono::steady_clock::now();
                FindMeshShapes(o);
-               if (g_curves)   // P1b: the shapes this build reads take their faces' place (curved features need static_curves)
+               // P1b: the shapes this build reads take their faces' place
                   MarkMeshShapes(o);
                o.shapeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sa).count();
                w.shapeMs += o.shapeMs;

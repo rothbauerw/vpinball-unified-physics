@@ -108,7 +108,7 @@ namespace PartsIni
          else if (k == "body_dia_mm") p.bodyDiaMm = v;
          else if (k == "body_height_mm") p.bodyTopMm = v;
          else if (k == "skirt_dia_mm") p.skirtOdMm = v;
-         else if (k == "drawn_hosts") p.drawnHosts = v != 0.0;   // (surface split: the drawn base and cap as static hosts, JetBumper::Params::drawnHosts)
+         else if (k == "drawn_hosts") ContactSystem::NoticeRetired("drawn_hosts ([Bumpers] / [Bumper:<name>]) is retired and ignored: the drawn base and cap are always static hosts read by features");   // (retired 2026-12-10, rule 8 notice)
          else if (k == "skirt_inner_dia_mm") p.skirtInnerDiaMm = v;
          else if (k == "skirt_t_inner_mm") p.skirtTInnerMm = v;
          else if (k == "skirt_t_edge_mm") p.skirtTEdgeMm = v;

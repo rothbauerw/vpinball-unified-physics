@@ -4494,9 +4494,9 @@ struct ContactSystemImpl
                         fprintf(f, "xkind %s path %s events %ld carried %ld us_mean %.3f us_p99 %.1f us_max %.1f %s %ld per_event %.2f\n", kxName[kx], pth == 0 ? "local" : "event", n, ts.xCarried[pth][kx],
                                 n > 0 ? ts.xUs[pth][kx] / n : 0.0, p99, ts.xUsMax[pth][kx], pth == 0 ? "steps" : "points", ts.xPts[pth][kx], n > 0 ? (double)ts.xPts[pth][kx] / n : 0.0);
                      }
-                  fprintf(f, "local pair taken %ld left %ld (group %ld shape %ld law %ld near %ld many %ld handed %ld fail %ld plane %ld) saved %ld split %ld book_abs_max_uJ %.4g step_rise_max_uJ %.4g | carries purged %ld | one_plane map %ld faces %ld\n",
+                  fprintf(f, "local pair taken %ld left %ld (group %ld shape %ld law %ld near %ld many %ld handed %ld fail %ld plane %ld) saved %ld split %ld book_abs_max_uJ %.4g step_rise_max_uJ %.4g | carries purged %ld\n",
                           ts.lhPTaken, ts.lhPLeft, ts.lhPWhy[0], ts.lhPWhy[1], ts.lhPWhy[2], ts.lhPWhy[3], ts.lhPWhy[4], ts.lhPWhy[5], ts.lhPWhy[6], ts.lhPWhy[7], ts.lhPSaved, ts.lhPSplit,
-                          ts.lhPBookAbs * 1e6, ts.lhPRiseMax * 1e6, ts.lhPurged, g_onePlaneMap, g_onePlaneFaces);   // (local_hit build 5)
+                          ts.lhPBookAbs * 1e6, ts.lhPRiseMax * 1e6, ts.lhPurged);
                   if (ts.lhTsc0 != 0)   // (local_hit build 3: each local hit's phases, us per hit by kind; the step's parts also us per round; rdtsc scaled by the run's steady_clock)
                   {
                      using TS = GroupStep::TouchStats;
