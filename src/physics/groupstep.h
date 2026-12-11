@@ -836,6 +836,12 @@ namespace GroupStep
       // N(d1) takes its column from the end depth's gradient g1 (not the middle one gm), and a disc's flat face reports its point speed's slope over the ball's centre (Hit::nh,
       // tv: the friction's slip -V dq / h changes with the contact point, W x dp); false = today's slopes
       bool slopeFix = true;   // default on while tested
+      // slowTouch ([Contact] slow_touch; docs/unified-physics/SlowTouchDesign.md 4.1-4.3): an untouched item's touch prediction (touchPredict) at any arrival speed. true = (4.1) the
+      // closing acceleration is the gap's own s'' with the sign of closing, less the turning term |vt|^2 / curvDist (kinematics of a distance, gapTurn: the steady test's); (4.2) every
+      // arrival outside the squash d is an event (no vSteady floor on the arrival speed); (4.3) within d (not an event): closing faster than vSteady the arrival rule, not arriving no
+      // limit, else the phase law of the touch it lands as (rule 6): h <= sqrt(12 epsRest / A) / om at dE = max(squash at the arrival speed, static squash F(dE) = mRed a), om its
+      // stiffness's rate, A = sqrt((va / om)^2 + (a / om^2)^2) the swing it lands with. false = today's rule (arrivals slower than vSteady and within d: the steady clock, rule 7)
+      bool slowTouch = true;   // default on while tested
       // lastingRule ([Contact] lasting_rule): a ball contact that cannot open in its next vibration (E_vib < E_unload) sets no step limit by its clock (ChooseStep). false = today's steady test
       bool lastingRule = false;   // default off (user 2026-12-05, until decided)
       // compactContact ([Contact] compact_contact; step 3a piece 1, StaticSurfaceDesign 11, runs/2026-12-08-surface-split/brief_held1.md): with static_features, a ball pressed on
@@ -5739,6 +5745,8 @@ namespace GroupStep
       // contact's values at the choice
       struct StepDiag
       {
+         // rule: 1 the unsteady clock, 3 arrival, 4 turning, 5 the floor, 6 within d of a slow touch (slowTouch: omN its om, unsteadyVal its dE m, unsteadyLim its swing A m),
+         // 7 steady clock, 8 a part's rule (partRule), 9 a predicted touch, 20 an event point; an entry's own + 10
          int rule = 0, item = -1, partRule = -1;
          double delta = 0.0, dDot = 0.0, omN = 0.0;
          int unsteady = 0;                   // the steady test the contact failed, the first in order: 0 none (steady, or no test), 1 closing speed, 2 acceleration, 3 slip
@@ -6830,7 +6838,7 @@ namespace GroupStep
                bool tpDone = false;
                const int tpKind = !tpOn || it.touching ? -1 : it.b >= 0 ? tkPair : it.s < 0 || shape[it.s] == nullptr ? -1 : shape[it.s]->part >= 0 ? tkPart : nq == 0 ? tkFixed : -1;
                const double *const qAcc = tpKind == tkPart && nq > 0 ? PartAccel(shape[it.s]->part) : nullptr;
-               // the root rule for one touch (gap, closing speed v, closing acceleration a): false = not an event (J5, J7); d the law's squash at the arrival speed, t the root
+               // the root rule for one touch (gap, closing speed v, closing acceleration a): false = not an event (J5, J7; slowTouch: J5 alone); d the law's squash at the arrival speed, t the root
                const auto predict = [&](const double gap, const double v, const double a, double &d, double &t) {
                   const double va2 = v * v + 2.0 * a * gap;
                   const bool arrives = va2 >= 0.0 && (v > 0.0 || a > 0.0);
@@ -6848,7 +6856,7 @@ namespace GroupStep
                      }
                      return true;
                   }
-                  if (!(gap > d && (!arrives || va >= set.vSteady)))   // (within d at the start, closing or receding: on it, today's rule (design 2.4, user 2026-11-23: a receding touch within d went back step after step, 750 chunk strp2 hung)
+                  if (set.slowTouch ? !(gap > d) : !(gap > d && (!arrives || va >= set.vSteady)))   // (within d at the start, closing or receding: on it, today's rule (design 2.4, user 2026-11-23: a receding touch within d went back step after step, 750 chunk strp2 hung); slowTouch: J7 deleted, an arrival at any speed is an event (SlowTouchDesign 4.2)
                      return false;
                   const double s = gap - 0.5 * d, disc = v * v + 2.0 * a * s;
                   t = std::numeric_limits<double>::infinity();
@@ -6876,12 +6884,34 @@ namespace GroupStep
                   }
                   return false;
                };
+               // slowTouch (SlowTouchDesign 4.3, S5: one rule for every untouched item and term): within d (J5, not an event) and closing no faster than vSteady, the touch
+               // lands as a contact of its own size: the phase law of a steady contact (stepModel 1's) at its arrival, not a clock at vFloor's depth. va = sqrt(v^2 + 2 a gap);
+               // dE the deeper of the squash va reaches (all the closing energy into the law) and the static squash, F(dE) = mRed a (BalanceDepth; 0 when a <= 0); om =
+               // sqrt(K(dE) / mRed) the stiffness's rate there; A = sqrt((va / om)^2 + (a / om^2)^2) the swing it lands with; the midpoint step's phase error (om h)^2 / 12 of A
+               // within epsRest: h <= sqrt(12 epsRest / A) / om. A touch that cannot arrive (va^2 < 0, or v <= 0 and a <= 0, as predict's) sets none (S2). No floor, no swing cap.
+               // The limit (infinity: none), and its dE, om, A for StepDiag
+               const auto slowLim = [&](const double gap, const double v, const double a, double &dEw, double &omW, double &aW) {
+                  const double va2 = v * v + 2.0 * a * gap;
+                  if (!(va2 >= 0.0 && (v > 0.0 || a > 0.0)))
+                     return std::numeric_limits<double>::infinity();
+                  const double va = std::sqrt(va2);
+                  dEw = std::max(reachDepth(va), a > 0.0 ? BalanceDepth(L, L.mRed * a) : 0.0);
+                  omW = std::sqrt(L.K(dEw) / L.mRed);
+                  // h_w = sqrt(12 epsRest / A) / om written as sqrt(12 epsRest / (A om^2)), A om^2 = sqrt(va^2 om^2 + a^2): the same value, finite as om -> 0 (a decelerating
+                  // arrival that just reaches gap 0, va 0, a <= 0: dE 0, K 0), where A alone is 0 / 0
+                  const double aom2 = std::sqrt(va * va * omW * omW + a * a);
+                  aW = omW > 0.0 ? aom2 / (omW * omW) : 0.0;   // (StepDiag only)
+                  const double hw = aom2 > 0.0 ? std::sqrt(12.0 * set.epsRest / aom2) : set.hMax;
+                  return std::min(hw, set.hMax);
+               };
                if (tpKind >= 0)
                {
                   V3 aPt;
                   for (int j = 0; qAcc != nullptr && j < nq; j++)
                      aPt = aPt + hp.c[j].V() * qAcc[hp.c[j].coord];
-                  const double gap = -delta, a = qAcc != nullptr ? -aRelNow.Dot(n) + aPt.Dot(n) : -aRelNow.Dot(n);
+                  const double a0 = qAcc != nullptr ? -aRelNow.Dot(n) + aPt.Dot(n) : -aRelNow.Dot(n);
+                  // slowTouch 4.1: the gap's own acceleration, the steady test's s'' = aRel . n + |vt|^2 / curvDist with the sign of closing (turnAcc: 0 with no turning distance)
+                  const double gap = -delta, a = set.slowTouch ? a0 - turnAcc : a0;
                   double d = 0.0, t = 0.0;
                   if (predict(gap, dDot, a, d, t))
                   {
@@ -6899,6 +6929,15 @@ namespace GroupStep
                      }
                      tp.nc = tpKind == tkPart ? nq : 0;
                      record(tp);
+                     tpDone = true;
+                  }
+                  else if (set.slowTouch && !(dDot > set.vSteady))   // slowTouch 4.3 b, c: within d, the touch's own phase law (rule 6) or none; faster: the arrival rule below (4.3 a)
+                  {
+                     double dEw = 0.0, omW = 0.0, aW = 0.0;
+                     const double h0 = h;
+                     lim(slowLim(gap, dDot, a, dEw, omW, aW), 6);
+                     if (h < h0)
+                        dg.omN = omW, dg.unsteady = 0, dg.unsteadyVal = dEw, dg.unsteadyLim = aW;
                      tpDone = true;
                   }
                }
@@ -6947,6 +6986,20 @@ namespace GroupStep
                            dg.term = t;
                            dg.delta = ht.d;
                            dg.dDot = dDotT;
+                        }
+                        continue;
+                     }
+                     if (set.slowTouch && !(dDotT > set.vSteady))   // slowTouch 4.3 b, c (S5): within d, the touch's own phase law on the item's law L (the term's unsteadyClock's) or none; faster: the term arrival rule below (4.3 a)
+                     {
+                        double dEw = 0.0, omW = 0.0, aW = 0.0;
+                        const double h0 = h;
+                        lim(slowLim(-ht.d, dDotT, aT, dEw, omW, aW), 6);
+                        if (h < h0)
+                        {
+                           dg.term = t;
+                           dg.delta = ht.d;
+                           dg.dDot = dDotT;
+                           dg.omN = omW, dg.unsteady = 0, dg.unsteadyVal = dEw, dg.unsteadyLim = aW;
                         }
                         continue;
                      }
@@ -7131,7 +7184,15 @@ namespace GroupStep
                continue;
             const Item &it = item[p.k];
             const V3 dc(x[6 * it.a], x[6 * it.a + 1], x[6 * it.a + 2]);
-            double vEnd = -EndRate(dc, ball[it.a].v, h).Dot(p.n);
+            // slowTouch (kinematics of a distance, d|r|/dt = v_rel . r_hat(t); runs/2026-12-09-lead28/gbtrace.md items 5-7): the end gap's rate is the end relative velocity along
+            // the END normal n1, the end probe's (ie n1: the one d1 is read from; a pair's along the end centres, as p.n), not the start normal p.n, whose turn over the step
+            // (a pile riding a disc: w^2 D h) read as closing. An object (fixed, part, pair: its end gap the solve's end depth) takes n1; an entry or a term (its end gap
+            // partly its own face moved along p.n, its end normal not formed) and a far item (no end probe) keep p.n. The gap's rate (V_ball - V_surface point) . n, all at the
+            // end along the one n1: a part's surface point's velocity sum_j c_j.V() x rate_j with the END columns, its along-n1 parts ie cn1 (where nE = n1; else the start's p.cn)
+            const bool endN = set.slowTouch && p.e < 0 && !farNow[p.k];
+            const V3 &nE = endN ? ie[p.k].n1 : p.n;
+            const double *const cnE = endN ? ie[p.k].cn1 : p.cn;
+            double vEnd = -EndRate(dc, ball[it.a].v, h).Dot(nE);
             // piece 2: a moving surface's point at the end, its start columns at each coordinate's end rate (the inertia row's trapezoid, 2 dq / h - rate, a given move's too;
             // a pose-varying inertia's p1 / I1 differs by its change over the step, a band test only); its own face moved (an entry's rule, for a term) takes them too.
             // A pair: the other ball's end rate
@@ -7140,11 +7201,11 @@ namespace GroupStep
             {
                const int c = p.cc[j];
                const double dq = cUnk[c] >= 0 ? x[cUnk[c]] : ci[c].given;
-               vEnd += p.cn[j] * EndRate(dq, ci[c].rate, h);
+               vEnd += cnE[j] * EndRate(dq, ci[c].rate, h);
                qMove += p.cn[j] * dq;
             }
             if (p.kind == tkPair)
-               vEnd += EndRate(V3(x[6 * it.b], x[6 * it.b + 1], x[6 * it.b + 2]), ball[it.b].v, h).Dot(p.n);
+               vEnd += EndRate(V3(x[6 * it.b], x[6 * it.b + 1], x[6 * it.b + 2]), ball[it.b].v, h).Dot(nE);
             const double d1 = farNow[p.k] ? -1.0 : ie[p.k].d1;
             // the end gap: the object's (fixed or pair: the solve's end depth; a part's surface: its end probe at the part's solved end), an entry's or a term's the larger of that
             // and its own face moved along its start normal
@@ -8166,6 +8227,8 @@ namespace GroupStep
       {
          bool active = false, slipping = false;
          double d0 = 0.0, d1 = 0.0;
+         V3 n1;   // the end probe's normal (h1.n, d1's; a pair's along the end centres, b to a): TouchEnd's end closing rate (slowTouch); unset for a far item
+         double cn1[7] = {};   // slowTouch: a part's surface, the end probe's columns along n1 (h1.c[j].V() . h1.n, j < h1.nc; Hit::c's size): TouchEnd's surface rate; 0 past h1.nc
          V3 xi1;
          RubberContact::RollAngle ra1;   // the rolling and twist springs' end angles (roll_model 1)
          double normalLoss = 0.0, slip = 0.0, shearDamp = 0.0, twist = 0.0, roll = 0.0;
@@ -10673,6 +10736,9 @@ namespace GroupStep
             const double d0 = d0s[k], d1 = h1.delta, dm = hm.delta;
             e.d0 = d0;
             e.d1 = d1;
+            e.n1 = h1.n;
+            for (int j = 0; set.slowTouch && j < h1.nc; j++)   // (the same columns, same order, as the start probe's hp.c that TouchPred's cc / cn index: each shape writes a fixed list)
+               e.cn1[j] = h1.c[j].V().Dot(h1.n);
             if (d0 <= 0.0 && d1 <= 0.0 && dm <= 0.0)
             {
                if (clampDump && it.b < 0 && hm.nc > 0)   // VPX_GROUP_CLAMP_TRACE: a carried surface's contact that is off at this Eval
