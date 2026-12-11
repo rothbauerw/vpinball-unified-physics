@@ -834,6 +834,10 @@ namespace GroupStep
       // touchPredict ([Contact] touch_predict): a ball not touching a fixed surface, a moving part's surface (with the part's start acceleration, PartAccel) or another ball gets
       // no clock; its step ends at the predicted touch (ChooseStep) and the solved end is checked (Step, TouchEnd). false = today's arrival rule and clock. Not under VPX_GROUP_HFIX.
       bool touchPredict = true;
+      // slopeFix ([Contact] slope_fix; runs/2026-12-09-lead28/slopegap.md, brief_slopefix.md): true = two slopes the solve's own Jacobian left out: a ball pair's normal force
+      // N(d1) takes its column from the end depth's gradient g1 (not the middle one gm), and a disc's flat face reports its point speed's slope over the ball's centre (Hit::nh,
+      // tv: the friction's slip -V dq / h changes with the contact point, W x dp); false = today's slopes
+      bool slopeFix = true;   // default on while tested
       // lastingRule ([Contact] lasting_rule): a ball contact that cannot open in its next vibration (E_vib < E_unload) sets no step limit by its clock (ChooseStep). false = today's steady test
       bool lastingRule = false;   // default off (user 2026-12-05, until decided)
       // compactContact ([Contact] compact_contact; step 3a piece 1, StaticSurfaceDesign 11, runs/2026-12-08-surface-split/brief_held1.md): with static_features, a ball pressed on
@@ -12123,7 +12127,10 @@ namespace GroupStep
                      if (ix[p] >= 0 && !(p >= na && mlCol[p - na]))
                         for (int q = 0; q < na + nq; q++)
                            if (ix[q] >= 0)
-                              J[ix[p]][ix[q]] += kn * gm[p] * gm[q];
+                              J[ix[p]][ix[q]] += kn * gm[p] * (pr && set.slopeFix ? g1[q] : gm[q]);
+                  // slope_fix, a ball pair: the push is N(d1) along the pair's normal, and N's change is dN = (kn / h) dd1 with dd1 = g1 . du (d1 the END depth, g1 its gradient:
+                  // -n1 on ball a's centre, +n1 on ball b's, above). The row keeps gm (the force's direction); the column is g1. gm g1^T differs from gm gm^T by the turn of the
+                  // normal over half the step (a pile turning at w: n1 lies w h / 2 ahead of nm), kn n (g1 - gm)^T (slopegap.md item 3). Off: gm on both sides (today)
                }
                else if (!pkOn)   // turning term (2.2R i3 piece 2; paper 24b terms 4, 5): a carried surface whose probe gives the depth's Hessian Hs over (centre, columns): P = N gd, gd Gonzalez on gm,
                {                 // h dP/du = kn gd g1^T + h N (Hs / 2 + lam W + (W u) dlam^T), dlam = (g1 - gm - (Hs / 2) u - 2 lam W u) / (u . W u) (peak_slope's form with the full Hessian)

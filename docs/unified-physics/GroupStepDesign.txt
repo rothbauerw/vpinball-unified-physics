@@ -68,6 +68,11 @@ Stored energy: the squash law as a closed-form energy at any depth (Hertz + the 
 Losses: every damping term is a force from the mid-step speed, so it only removes energy: the rubber's squash damping (alpha, 0.18), the hard surfaces' calibrated
 viscoelastic damping and their flat loss (normal_loss).
 A contact found in the middle of a step cannot give back more than went in: the step uses the exact energy difference.
+Known omission, ball pairs (user 2026-12-10, runs/2026-12-09-lead28/ztrace.md item 5): the solve's slope of a pair's push leaves out the push direction
+turning as the centres move (h N d(gm)/du, the push half of the turning term; groupstep.h pair branch, slope_fix). Forces and results are exact; only Newton's
+path uses the slope. MEASURED on the turn table pile at 1 ms: 1e-5 of the main slope. INFERRED (Hertz, N ~ d^1.5): its share is about d / (3 D), the overlap
+over three diameters, under 0.1 % even at a 50 um hit, so it cannot change the rounds. Not formed by choice: cost about 50 multiply-adds per pair per
+evaluation for no measurable gain. Parts turning about a pivot far from the contact (to-do 62) are not covered by this: there it can be large.
 
 5. Sideways grip
 ----------------

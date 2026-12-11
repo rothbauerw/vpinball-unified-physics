@@ -181,7 +181,7 @@ namespace DiscGroup
          const V3 up(0.0, 0.0, 1.0);
          V3 p, nFace, n;
          double dist;
-         bool edge = false;
+         bool edge = false, face = false;   // face: the point lies on the top face straight under (or over) the centre, p = (c.x, c.y, z face)
          if (r <= R && c.z <= zTop && c.z >= zBot && zTop > zBot)
          {
             // inside the solid: out through the nearer of the top face and the side
@@ -191,6 +191,7 @@ namespace DiscGroup
                p = V3(c.x, c.y, zTop);
                nFace = up;
                dist = -toTop;
+               face = true;
             }
             else
             {
@@ -207,7 +208,10 @@ namespace DiscGroup
             const V3 d = c - p;
             dist = d.Length();
             if (r <= R)
+            {
                nFace = c.z >= zTop ? up : up * -1.0;   // over (or, for a flush disc, under) the face: a thin sheet, as the faces it replaces
+               face = true;
+            }
             else if (c.z <= zTop && c.z >= zBot && zTop > zBot)
                nFace = radial;   // beside the side of a proud disc
             else
@@ -231,6 +235,29 @@ namespace DiscGroup
          h.grad = 1.0;
          h.nc = 1;
          h.c[0].Set(0, 0.0, V3(-(p.y - centre.y), p.x - centre.x, 0.0), up);
+         // slope_fix (runs/2026-12-09-lead28/slopegap.md term 2; fric.md 3a): on the face the column's point speed V = up x (p - centre) moves with the contact point, and
+         // p = (c.x, c.y, z face) moves with the centre, so dV/dc = [[0, -1, 0], [1, 0, 0], [0, 0, 0]] (rows V's x, y, z; columns the centre's x, y, z), dV/dq 0 (a disc's
+         // forces have no angle). The friction half (Group::Eval, 'turning term, the friction half') then forms the slip's change -dV dq / h (term a, W x dp, for a disc
+         // turning at w = dq / h) and the disc's row Ft . dV (its torque's lever moving with p). The face does not turn the normal and the depth is linear in the centre:
+         // hs 0, tn 0, W = up constant: tw 0; gm = g1 there, so the push's turning branch is kn gm gm^T as today (Gonzalez's correction 0 within its noise test).
+         // The side and the rim edge (n turns, hs != 0): not formed (nh 0, today)
+         h.nh = 0;
+         if (face && GroupStep::EngineSettings().slopeFix)
+         {
+            h.nh = 4;   // 3 + nc
+            for (int i = 0; i < 4; i++)
+               for (int j = 0; j < 4; j++)
+                  h.hs[i][j] = 0.0;
+            for (int i = 0; i < 3; i++)
+               for (int j = 0; j < 4; j++)
+               {
+                  h.tn[i][j] = 0.0;
+                  h.tv[0][i][j] = 0.0;
+                  h.tw[0][i][j] = 0.0;
+               }
+            h.tv[0][0][1] = -1.0;   // dVx / dcy
+            h.tv[0][1][0] = 1.0;    // dVy / dcx
+         }
       }
    };
 
