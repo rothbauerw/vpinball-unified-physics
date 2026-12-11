@@ -281,9 +281,8 @@ void Bumper::PhysicSetup(PhysicsEngine* physics, const bool isUI)
             host->SetFriction((float)kMu);
             host->m_enabled = m_d.m_collidable;
             physics->AddCollider(host, isUI);
-            const JetBumper::Bumper &b = m_bumperModel->gp.cfg;
             PLOGI << "Bumper " << GetName() << ": static_curves: drawn " << what << " mesh a static host (" << faces->tris.size() << " faces): plan radius up to " << rMax * U * 1e3 << " mm, height "
-                  << zLo * U * 1e3 << " .. " << zHi * U * 1e3 << " mm above the surface; the model's centre body (not read): radius " << 0.5 * b.p.bodyDiaMm << " mm, top " << b.p.bodyTopMm << " mm";
+                  << zLo * U * 1e3 << " .. " << zHi * U * 1e3 << " mm above the surface";
          };
          if (m_d.m_baseVisible)
          {

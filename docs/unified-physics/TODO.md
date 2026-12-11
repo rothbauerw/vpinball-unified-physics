@@ -15,7 +15,7 @@ G4. Contact system runs once per 1 ms cycle, not per stock sub-interval.
 Core (1.55): EngineDesign 8 approved; pieces 1 (law) and 2 (surfaces) committed ceb4bd2a0; hit/step patches there off until decided.
 Core next: ring out of hold. Later: rest friction at 1 ms (F4). Reads (ReadsDesign): all built; open: timing (no gain seen in play).
 Turn table test 4 (1.43, GapTurnDesign): gap_turn + ball_guess_kept committed ea1b1a7a4 (contact 888 -> 459 us/cycle). Faults (user 12-08: none allowed): pair form 9452ba05a, magnet reach 8dc701891; open 1.68 (Newton at the friction kink). runs/2026-12-08-lead/log.md.
-Static surfaces (1.64): after-step check from saved gaps (81c6ea1d2), triangle read deleted (ae4004116), whole start read (19a790a81): re-solves 0 on holes, stress, Gorgar. Next: 1.73, then 4.5; cost run. runs/2026-12-08-surface-lead/log.md end.
+Static surfaces (1.64): saved-gap check, triangle read deleted, end-speed limits, touched parts (81c6ea1d2..3755ada4e): re-solves 0. Next (user 12-11): 4.5, cost run, then revisit 72, 77, 66, 64. runs/2026-12-08-surface-lead/log.md end.
 Jet bumpers (section 4): ring overhaul (4.2) waits on the user. runs/2026-12-07-skirt-lead/log.md.
 Step halvings (1.42, 1.50): averaged push (push_average, bca6c9925) cleared stress v2 76690 and 249784 (tested on 2df841ee4, not on 6988fb3e1). Cost not run. Rest: 1.50 below. runs/2026-11-23-lead19/log.md.
 Drop targets: branch drop-axis (wt-drop-axis, not merged). PAUSED (user 11-22): hits 15-30x over 30 us. To be rewritten on the shared path to ModelStandards; drop-axis code not reused (user 11-22). DropTargetDesign 6 STATUS.
@@ -75,7 +75,6 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 2. Ring performance overhaul (user 12-07), likely the worst-performing part: worst Gorgar cycle = BottomJet ring kick on its contact clock; ring kick ~45 % of struck-cycle steps (runs/2026-11-23-struck-skirt). Read-in: runs/2026-12-07-skirt-lead/ring_cost_read.md.
 3. Ring geometry (user 12-02): measured OD 62.23, ID 46.99, rise 7.87 mm (45.9 deg; PartData 3); the code has mesh values 63.5 / 45 / 7.7 (39.8 deg, contactbumper.h:44-46). Set the measured values.
 4. Ring stops (user 11-23): pinned dead or bounce? Today elasticity 0.4 rest / 0.3 coil stop, code defaults, not measured (contactbumper.h:55). Kept on the bounce rule (touch-predict 3.2d rule 1) until investigated.
-5. Centre body and cap (user 12-07): both read as ordinary static meshes once static surfaces piece 5 (curves) lands; delete its own profile read and nh 3 slopes (paper 33, never engine-checked). One shared contact path.
 
 ## 5. Gates and spinners
 1. Cases not covered: gate_hold, gap_back, overlap, spinner switches on a table, two-way and plate gates.

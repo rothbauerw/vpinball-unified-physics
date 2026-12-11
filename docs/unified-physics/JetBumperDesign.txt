@@ -317,7 +317,7 @@ ball and the light body) applies.
 
 5. Settings (ini until .vpx records exist; [Bumper:<name>], defaults in [Bumpers])
 -----------------------------------------------------------------------------------
-Geometry  : body_dia_mm 38 [user, varies], body_height_mm 40 [guess], skirt_dia_mm 63.5 [user], skirt_inner_dia_mm 44.9 [skirt.obj at OD 63.5], skirt_t_inner_mm 2.27 [skirt.obj], skirt_t_edge_mm 0.5
+Geometry  : (body_dia_mm, body_height_mm retired 2026-12-11: the centre body and cap are the drawn base / cap meshes or the table's own collidable cap, read as static meshes; a hidden drawn cap or base is not a surface), skirt_dia_mm 63.5 [user], skirt_inner_dia_mm 44.9 [skirt.obj at OD 63.5], skirt_t_inner_mm 2.27 [skirt.obj], skirt_t_edge_mm 0.5
             [user, finite rim], skirt_clearance_mm 3.18 [user: 1/8 in "for now", 2026-10-26; configurable, sensible range 3.2 - 4.8 mm = 1/8 - 3/16 in], stem_dia_mm 4.76 [user: 3/16 in], stem_length_mm 45 [user: below the skirt], stem_tip_radius_mm 2.38 [assumed: full round of the stem, the user said "rounded tip"],
             ring_od_mm 63.5, ring_id_mm 45, ring_thickness_mm 1.9 [stock ring mesh], ring_rise_mm 7.7 and slope 43 deg [stock ring mesh], ring_rest_mid_height = ball diameter
             [user: half way point of the sloped face at the ball top], ring_stroke_mm 10 [user], ring_clearance_down_mm 6.35 [user: 1/4 in, reference], rod_spacing_mm 31.75 [user].

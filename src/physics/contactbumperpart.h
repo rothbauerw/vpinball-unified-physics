@@ -3,7 +3,7 @@
 // The jet bumper as a moving part of the contact system, on the group step (runs/2026-11-02-bumper-group/notes.md). The skirt (massless, JetBumperDesign 2.2R), the ring and its coil are
 // BumperGroup::Part (bumpergroup.h): the engine moves them with the balls in one solve, so an island with a bumper always goes to the group. There is no other path: no old-loop contact, no impulse, no stock.
 //
-// What this class adds to the group part: what the engine needs of any moving part (the probe for engagement and the overlap replay, the energy reach, the saved state), its three surfaces, its own steps when no
+// What this class adds to the group part: what the engine needs of any moving part (the probe for engagement and the overlap replay, the energy reach, the saved state), its two surfaces (skirt, ring), its own steps when no
 // ball is near, the script's commands, and its switch changes as events. Laws: ball contact is the shared law (GroupStep::Item) on each surface at its present pose; the reaction is in the same solve.
 // Energy: only the coil adds energy; the contacts, the skirt's tilt damper and stop, the ring's viscous loss and stops remove it.
 //
@@ -53,36 +53,32 @@ namespace JetBumper
          ringShape.owner = &gp;
          skirtSpan = SpanOf(gp.cfg.skirt0);   // (the region, design part-cull 2J)
          ringSpan = SpanOf(gp.cfg.ring0);
-         bodySpan = SpanOf(gp.cfg.body0);
          {
             const double hc = gp.SkirtTIn();   // (the pivot in the profile's frame: its top centre)
             skirtLever = std::sqrt(skirtSpan.rMax * skirtSpan.rMax + std::max((skirtSpan.hLo - hc) * (skirtSpan.hLo - hc), (skirtSpan.hHi - hc) * (skirtSpan.hHi - hc)));
          }
       }
-      bool GroupSurfaceFixed(const int surface) const override { return surface == 2; }   // (the centre body never moves)
 
       // the part finder, the path test's motion term (group A; GroupStep::Shape::PathMotion), P in the table's frame: 0 the skirt (BumperGroup::Part::SkirtMotion), 1 the ring:
-      // it moves along the axis only, |d dr|; 2 the body is fixed (FixedSurface: the after-step check's fixed surface)
+      // it moves along the axis only, |d dr|
       double GroupPathMotion(const int surface, const V3 &P, const double dLen, const double R, const double *const trial) const override
       {
          if (surface == 0)
             return gp.SkirtMotion(P - origin, dLen, R, trial);
-         if (surface == 1)
-            return trial != nullptr ? std::fabs(trial[BumperGroup::Part::kR]) : 0.0;
-         return -1.0;
+         return trial != nullptr ? std::fabs(trial[BumperGroup::Part::kR]) : 0.0;
       }
-      // the overlap check of free balls (part finder, group A): |c - origin| less the bounding radius from its built profiles: the body; the ring plus its stroke (or its drop now, if more: the stop is a spring); the skirt plus its
+      // the overlap check of free balls (part finder, group A): |c - origin| less the bounding radius from its built profiles: the ring plus its stroke (or its drop now, if more: the stop is a spring); the skirt plus its
       // pivot's height (it turns about its top centre, tIn above the profile's origin)
       double RegionDist(const V3 &c) const override
       {
          const JetBumper::Bumper &b = gp.cfg;
          const double skirtUp = std::fabs(gp.PivotH()) + gp.SkirtTIn();
-         const double fr = std::max(BumperGroup::FarR(b.body0), std::max(BumperGroup::FarR(b.ring0) + std::max(b.p.ringStrokeMm * JetBumper::MM, std::fabs(gp.dr)), BumperGroup::FarR(b.skirt0) + skirtUp));
+         const double fr = std::max(BumperGroup::FarR(b.ring0) + std::max(b.p.ringStrokeMm * JetBumper::MM, std::fabs(gp.dr)), BumperGroup::FarR(b.skirt0) + skirtUp);
          return (c - origin).Length() - fr;
       }
       // the region over a cycle (design part-cull 2J): each body's extent from its built profile, once at load (Build): r_max, the largest distance from
       // the axis (each vertex's r plus its sweep radius rr: r + rr is linear along a segment, so its largest is at a vertex), and h_lo, h_hi, its height range in its own frame
-      // (z -+ rr likewise); the skirt's frame is its pivot, its top centre (0, 0, PivotH), the ring's is the foot with its drop dr down, the body's the foot
+      // (z -+ rr likewise); the skirt's frame is its pivot, its top centre (0, 0, PivotH), the ring's is the foot with its drop dr down
       struct Span { double rMax = 0.0, hLo = 0.0, hHi = 0.0; };
       static Span SpanOf(const Revolve &p)
       {
@@ -97,14 +93,14 @@ namespace JetBumper
          }
          return s;
       }
-      Span skirtSpan, ringSpan, bodySpan;   // (Build)
+      Span skirtSpan, ringSpan;             // (Build)
       double skirtLever = 0.0;              // the skirt's farthest point from its pivot bound, sqrt(r_max^2 + max(h_lo^2, h_hi^2)) (m; EnergyMove's lever, Build)
       struct Cyl { double r = 0.0, zLo = 0.0, zHi = 0.0; };   // a vertical cylinder about the axis: radius, heights above the foot (m)
       // the region with E fed over T: the moves dR (ring slide, DriveCappedReach, not clamped at the stops: they are springs), dZ (pivot slide: 0, no height), dT (tilt turn) of EnergyMove,
       // the tilt Theta = min(tilt now + dT, pi/2) (tilt now: hypot(thx, thy), the rotation's size). A skirt point (r, h) turned by theta <= Theta lies
       // within r + |h| sin(theta) of the axis and at h cos(theta) +- r sin(theta) above the pivot. 0 the skirt: radius r_max + max|h| sin(Theta), heights
-      // [z - dZ + min(h_lo, 0) - r_max sin(Theta), z + dZ + max(h_hi, 0) + r_max sin(Theta)]; 1 the ring (no tilt): r_max, [h_lo - dr - dR, h_hi - dr + dR]; 2 the body, fixed
-      void RegionAt(const double E, const double T, Cyl (&k)[3]) const
+      // [z - dZ + min(h_lo, 0) - r_max sin(Theta), z + dZ + max(h_hi, 0) + r_max sin(Theta)]; 1 the ring (no tilt): r_max, [h_lo - dr - dR, h_hi - dr + dR]
+      void RegionAt(const double E, const double T, Cyl (&k)[2]) const
       {
          double dR, dZ, dT;
          Moves(E, T, dR, dZ, dT, nullptr);
@@ -113,10 +109,9 @@ namespace JetBumper
          const double hc = gp.SkirtTIn(), zp = gp.PivotH(), lo = a.hLo - hc, hi = a.hHi - hc;   // (the heights from its top-centre pivot)
          k[0] = { a.rMax + std::max(std::fabs(lo), std::fabs(hi)) * s, zp - dZ + std::min(lo, 0.0) - a.rMax * s, zp + dZ + std::max(hi, 0.0) + a.rMax * s };
          k[1] = { ringSpan.rMax, ringSpan.hLo - gp.dr - dR, ringSpan.hHi - gp.dr + dR };
-         k[2] = { bodySpan.rMax, bodySpan.hLo, bodySpan.hHi };
       }
-      // the distance from P (the foot's frame) to the union: the smallest of the three, each the radial and vertical gaps (hypot; 0 inside)
-      static double CylDist(const Cyl (&k)[3], const V3 &P)
+      // the distance from P (the foot's frame) to the union: the smaller of the two, each the radial and vertical gaps (hypot; 0 inside)
+      static double CylDist(const Cyl (&k)[2], const V3 &P)
       {
          const double rho = std::sqrt(P.x * P.x + P.y * P.y);
          double d = INFINITY;
@@ -127,11 +122,11 @@ namespace JetBumper
       // the grouping (E: the group's feed) and the cull (E: the table's, precomputed once per cycle) read the same region
       double CycleRegionDist(const V3 &c, const double T, const double E) const override
       {
-         Cyl k[3];
+         Cyl k[2];
          RegionAt(E, T, k);
          return CylDist(k, c - origin);
       }
-      Cyl cullCyl[3];
+      Cyl cullCyl[2];
       void CullCycle(const double E, const double T) override
       {
          cullE = E;
@@ -139,24 +134,24 @@ namespace JetBumper
          RegionAt(E, T, cullCyl);
       }
       double CullDist(const V3 &c) const override { return CylDist(cullCyl, c - origin); }
-      // (the log, once per table start: the spans, the tilt bound and the three cylinders, mm, at the feed E and at no feed)
+      // (the log, once per table start: the spans, the tilt bound and the two cylinders, mm, at the feed E and at no feed)
       std::string RegionNote(const double E, const double T) const override
       {
          std::string o;
          char buf[400];
-         std::snprintf(buf, sizeof buf, "skirt r_max %.3f h [%.3f, %.3f] lever %.3f; ring r_max %.3f h [%.3f, %.3f]; body r_max %.3f h [%.3f, %.3f]; now pivot %.4f tilt %.5f deg dr %.4f",
-            skirtSpan.rMax * 1e3, skirtSpan.hLo * 1e3, skirtSpan.hHi * 1e3, skirtLever * 1e3, ringSpan.rMax * 1e3, ringSpan.hLo * 1e3, ringSpan.hHi * 1e3, bodySpan.rMax * 1e3,
-            bodySpan.hLo * 1e3, bodySpan.hHi * 1e3, gp.PivotH() * 1e3, std::hypot(gp.thx, gp.thy) / DEG, gp.dr * 1e3);
+         std::snprintf(buf, sizeof buf, "skirt r_max %.3f h [%.3f, %.3f] lever %.3f; ring r_max %.3f h [%.3f, %.3f]; now pivot %.4f tilt %.5f deg dr %.4f",
+            skirtSpan.rMax * 1e3, skirtSpan.hLo * 1e3, skirtSpan.hHi * 1e3, skirtLever * 1e3, ringSpan.rMax * 1e3, ringSpan.hLo * 1e3, ringSpan.hHi * 1e3,
+            gp.PivotH() * 1e3, std::hypot(gp.thx, gp.thy) / DEG, gp.dr * 1e3);
          o += buf;
          for (const double e : { E, 0.0 })
          {
             double dR, dZ, dT;
             Moves(e, T, dR, dZ, dT, nullptr);
-            Cyl k[3];
+            Cyl k[2];
             RegionAt(e, T, k);
-            std::snprintf(buf, sizeof buf, "; at E %.4g mJ: dR %.4f dZ %.4f dT %.5f deg Theta %.5f deg, skirt r %.3f z [%.3f, %.3f], ring r %.3f z [%.3f, %.3f], body r %.3f z [%.3f, %.3f]", e * 1e3,
+            std::snprintf(buf, sizeof buf, "; at E %.4g mJ: dR %.4f dZ %.4f dT %.5f deg Theta %.5f deg, skirt r %.3f z [%.3f, %.3f], ring r %.3f z [%.3f, %.3f]", e * 1e3,
                dR * 1e3, dZ * 1e3, dT / DEG, std::min(std::hypot(gp.thx, gp.thy) + dT, 0.5 * GroupStep::kPi) / DEG, k[0].r * 1e3, k[0].zLo * 1e3, k[0].zHi * 1e3, k[1].r * 1e3,
-               k[1].zLo * 1e3, k[1].zHi * 1e3, k[2].r * 1e3, k[2].zLo * 1e3, k[2].zHi * 1e3);
+               k[1].zLo * 1e3, k[1].zHi * 1e3);
             o += buf;
          }
          return o;
@@ -278,7 +273,7 @@ namespace JetBumper
       // the nearest surface as the engine's probe: dist = the ball centre's distance from the surface, rho 0 (the surface is a sheet, its thickness is in the profile)
       bool ProbeOff() const override { return !collidable; }   // (reads piece 4: Probe's 'no surface' rule, read by Probe and ReachLinks)
       RubberContact::TubeProbe Probe(const V3 &c) const override { return ProbeNearest(c, ball.R); }
-      // the push-out's read at any radius: the nearest of the three surfaces (skirt, ring, centre body), each the exact distance to its swept profile (JetBumper::Revolve::Closest,
+      // the push-out's read at any radius: the nearer of the two surfaces (skirt, ring), each the exact distance to its swept profile (JetBumper::Revolve::Closest,
       // delta = R - g), so exact at any R
       RubberContact::TubeProbe ProbeNearest(const V3 &c, const double R) const override
       {
@@ -342,8 +337,8 @@ namespace JetBumper
       // ---- the group's calls ----
       GroupStep::Part *GroupPart() override { return &gp; }
       int GroupSurfaces() const override { return kSurfaces; }
-      int GroupSurfaceKind(const int surface) const override { return surface == 1 ? 1 : surface == 0 ? 2 : 0; }   // (local_hit build 5 counters: the ring, the skirt; the centre body other)
-      // 0 the skirt, 1 the ring, 2 the centre body (fixed: no columns). Not there: no depth, the same columns
+      int GroupSurfaceKind(const int surface) const override { return surface == 1 ? 1 : 2; }   // (local_hit build 5 counters: the ring, the skirt)
+      // 0 the skirt, 1 the ring (the centre body is the drawn base mesh, a static host). Not there: no depth, the same columns
       void GroupProbe(const int surface, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, bool /*startPressed*/) const override
       {
          const V3 rel = c - origin;
@@ -351,15 +346,10 @@ namespace JetBumper
          h.off = false;   // (every read says whether it is off)
          if (surface == 0)
             gp.ProbeSkirt(rel, R, trial, h);
-         else if (surface == 1)
+         else
          {
             ringShape.trial = trial;
             ringShape.Probe(rel, R, h, false);
-         }
-         else
-         {
-            h.delta = -1.0;   // (surface bundle D: the centre body is the drawn base mesh's static host, not read here)
-            h.off = true;
          }
          if (!collidable)
          {
@@ -370,7 +360,7 @@ namespace JetBumper
       const RubberContact::RubberParams *GroupLaw(const int surface, double &layerM) const override
       {
          layerM = 0.0;
-         return surface == 0 ? &gp.cfg.skirtMat : surface == 1 ? &gp.cfg.ringMat : &gp.cfg.bodyMat;
+         return surface == 0 ? &gp.cfg.skirtMat : &gp.cfg.ringMat;
       }
       void CycleBegin() override { idle = false; }
       void TouchBegan(int, int, int, double, const V3 &) override {}   // (the bumper's Hit is its switch closing, not a touch)
@@ -423,7 +413,7 @@ namespace JetBumper
       }
 
    private:
-      static constexpr int kSurfaces = 3;
+      static constexpr int kSurfaces = 2;
       double m_reach = 0.0;
       bool gravityKnown = false;
       double RestSpeed() const { return (std::fabs(gp.wx) + std::fabs(gp.wy)) * gp.reach + std::fabs(gp.vr); }   // the skirt's and ring's surface speed bound, m/s

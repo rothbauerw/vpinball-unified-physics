@@ -30,8 +30,6 @@ namespace JetBumper
    struct Params
    {
       // geometry, mm
-      double bodyDiaMm = 38.0;             // [user: typically]
-      double bodyTopMm = 40.0;             // [guess]
       double skirtOdMm = 63.5;             // [user]
       double skirtInnerDiaMm = 44.9;       // [skirt.obj at OD 63.5]
       double skirtTInnerMm = 2.27;         // [skirt.obj]
@@ -163,15 +161,15 @@ namespace JetBumper
       }
    };
 
-   // What the settings give: the skirt's tilt inertia, the three surfaces, the materials, the coil's constants, the ring stops' stiffness. No state.
+   // What the settings give: the skirt's tilt inertia, the two surfaces (skirt, ring), the materials, the coil's constants, the ring stops' stiffness. No state.
    class Bumper
    {
    public:
       Params p;
-      double zRest = 0.0, zBase = 0.0;     // the skirt's flat bottom above the playfield (held there: no height); the centre body's lowest point, the skirt's top centre at rest
+      double zRest = 0.0;                  // the skirt's flat bottom above the playfield (held there: no height)
       double mThetaEff = 0.0;              // the skirt's inertia about x/y about the rim-plane centre (the tilts' weight, 2.2R b2-4c/d)
-      Revolve skirt0, ring0, body0;        // skirt in its own frame, ring at rest, body fixed
-      RubberParams skirtMat, ringMat, bodyMat;
+      Revolve skirt0, ring0;               // skirt in its own frame, ring at rest (the centre body is the drawn base mesh, a static host)
+      RubberParams skirtMat, ringMat;
       CoilDerived coilD;
       double kRest = 0.0, kCoil = 0.0;     // ring stops: k (N/m^1.5)
 
@@ -203,7 +201,6 @@ namespace JetBumper
          const double iWaferAboutPlane = iWaferDiam + mWafer * zWaferCm * zWaferCm;
          mThetaEff = iWaferAboutPlane + iStemAboutPlane;                        // about the diameter through the centre of the bottom plane: the tilt coordinate turns about the plane centre
          zRest = p.skirtClearanceMm * MM;
-         zBase = zRest + tIn;
 
          // --- profiles ---
          // skirt top surface (body frame, origin at the centre of the flat bottom): inner lip (r = lip radius) -> inner dia -> rim, as a variable-radius sweep ending in a round rim
@@ -218,10 +215,8 @@ namespace JetBumper
             const double down = 0.5 * p.ringSheetMm * MM;                         // the centreline is the top face moved down by half the vertical thickness (same ID and OD)
             ring0.v = { { rI, zTopIn - down, rrSheet }, { rO, zTopIn + rise - down, rrSheet } };
          }
-         body0.v = { { 0.5 * p.bodyDiaMm * MM, zBase, 0.5 * MM }, { 0.5 * p.bodyDiaMm * MM, p.bodyTopMm * MM, 0.5 * MM }, { 0.0, p.bodyTopMm * MM, 0.5 * MM } };
          CoreSurf::NoteProfile("jet bumper skirt", skirt0.v);   // core piece 2: the load-time convexity check (core_surfaces on only)
          CoreSurf::NoteProfile("jet bumper ring", ring0.v);
-         CoreSurf::NoteProfile("jet bumper body", body0.v);
 
          // --- materials ---
          const double steelEstarMpa = 200e9 / (2.0 * (1.0 - 0.3 * 0.3)) * 1e-6;   // steel on steel: E* = E / (2 (1 - nu^2))
@@ -230,7 +225,6 @@ namespace JetBumper
             rp.eMpa = p.plasticEMpa; rp.nu = p.plasticNu; rp.thicknessMm = 100.0; rp.betaLayer = 0.0; rp.mu = p.plasticMu; rp.twist = true; rp.normalLoss = false;
             rp.gammaKK = RubberContact::CalibrateKK(rp, R, p.ballMassKg, 0.5, p.plasticE);
             skirtMat = rp;
-            bodyMat = rp;
          }
          {
             RubberParams rp;

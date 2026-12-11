@@ -38,7 +38,7 @@ namespace BumperGroup
    }
    // The profile's distance Hessian over the query point q (3 x 3, in the frame the profile turns about; e_r = (cb, sb, 0) at radius rb), from Closest's own fields (paper 29;
    // paper 33 for the ring and body): g_r (I - e_r e_r^T) / rb (the turn round the axis), plus on an end circle (a vertex, a round) Jrz^T (I - u u^T) / |p - v| Jrz in the
-   // meridian (r, z). The depth delta = R - g has -Hqq. One rule for every bumper surface: the skirt's probe (ProbeSkirtRv) and the ring's and centre body's (RevolveShape)
+   // meridian (r, z). The depth delta = R - g has -Hqq. One rule for every bumper surface: the skirt's probe (ProbeSkirtRv) and the ring's (RevolveShape)
    // The turn's term g_r / rb is exactly 0 where g_r = 0 (a flat across the axis: the centre body's cap), the axis included: 0 there, not 0 x 1 / rb. g_r != 0 at rb = 0 is a point on
    // the turn's focal line (the depth has a cone point there, no Hessian): taken as 0 too, so no division by zero; a profile piece that reaches the axis with a radial normal is told at
    // load (AxisRadialNormal); a probe point on the axis away from every piece (skirt, ring) is out of contact (INFERRED: the pieces' radii there exceed the ball's)
@@ -187,10 +187,10 @@ namespace BumperGroup
          // the tilts' weight: the skirt's own tilt inertia I (mThetaEff from its geometry and mass: 1.874e-6 kg m^2 at the defaults, 4.1 % above the design's 1.8e-6), the closure
          // weight and the measure only (b2-4c/d: no inertia in the motion)
          invM[1] = invM[2] = 1.0 / I;
-         // ProfileHqq's axis rule (the turn term 0 where g_r = 0): a profile piece on the axis with a radial normal is told (DevelopmentRules 8; none in the jet's three)
-         const JB::Revolve *const prof[3] = { &cfg.skirt0, &cfg.ring0, &cfg.body0 };
-         static const char *const profName[3] = { "skirt", "ring", "centre body" };
-         for (int k = 0; k < 3; k++)
+         // ProfileHqq's axis rule (the turn term 0 where g_r = 0): a profile piece on the axis with a radial normal is told (DevelopmentRules 8; none in the jet's two)
+         const JB::Revolve *const prof[2] = { &cfg.skirt0, &cfg.ring0 };
+         static const char *const profName[2] = { "skirt", "ring" };
+         for (int k = 0; k < 2; k++)
             if (AxisRadialNormal(*prof[k]))
                ContactSystem::NoticeRetired(std::string("Jet bumper: the ") + profName[k] + " profile reaches the axis with a piece that is not flat there: its depth's Hessian on the axis is taken without the turn's term (exact only for a flat)");
          Reset();
@@ -1073,18 +1073,18 @@ namespace BumperGroup
          f = std::max(f, std::hypot(v.r, v.z) + v.rr);
       return f;
    }
-   // A surface of revolution round the bumper's axis: the centre body, fixed; the ring, carried by the part along its drop (one column, down)
+   // A surface of revolution round the bumper's axis: the ring, carried by the part along its drop (one column, down)
    class RevolveShape : public GroupStep::Shape
    {
    public:
       const JB::Revolve *prof = nullptr;
       double edgeMin = 0.0;
-      const Part *owner = nullptr;   // null = fixed
+      const Part *owner = nullptr;   // the part that carries it (set at Build)
       void Probe(const V3 &c, const double R, Hit &h, bool /*startPressed*/) const override
       {
          const double rho = std::sqrt(c.x * c.x + c.y * c.y);
          const double cphi = rho > 1e-9 ? c.x / rho : 1.0, sphi = rho > 1e-9 ? c.y / rho : 0.0;
-         const JB::Revolve::Near nr = prof->Closest(rho, c.z + (owner != nullptr ? owner->RingDrop(trial) : 0.0), edgeMin);
+         const JB::Revolve::Near nr = prof->Closest(rho, c.z + owner->RingDrop(trial), edgeMin);
          h.delta = R - nr.g;
          h.n = V3(nr.nr * cphi, nr.nr * sphi, nr.nz);
          h.reff = KappaEff(R, nr);
@@ -1092,25 +1092,22 @@ namespace BumperGroup
          h.grad = 1.0;
          // the depth's Hessian and the normal's slope (paper 33, runs/2026-12-04-skirt-paper sum33; Hit::nh, hs, tn): the query point q = (c.x, c.y, c.z + drop) moves with
          // the centre and, along z, with the ring's drop (q linear in them: E = [I3 | e_z], no second-order term), so hs = -E^T Hqq E over (centre, drop), nh 4 (the drop's
-         // row and column repeat z's); the fixed body hs = -Hqq over the centre, nh 3. tn = -(I - n n^T) hs_c / |g|. Every entry the hit's nh covers is written here
+         // row and column repeat z's). tn = -(I - n n^T) hs_c / |g|. Every entry the hit's nh covers is written here
          double Hqq[3][3];
          ProfileHqq(nr, rho, cphi, sphi, Hqq);
-         const int nh = owner != nullptr ? 4 : 3;
+         const int nh = 4;
          for (int p = 0; p < nh; p++)
             for (int r = 0; r < nh; r++)
                h.hs[p][r] = -Hqq[p < 3 ? p : 2][r < 3 ? r : 2];   // (E's column 3 is e_z)
          NormalSlope(h, nh);
          h.nh = nh;
-         if (owner != nullptr)
-         {
-            const V3 down(0.0, 0.0, -1.0);
-            h.nc = 1;
-            h.c[0].Set(Part::kR, h.n.Dot(down), down, V3());
-            // the drop is a translation: its point speed V = down and spin W = 0 are the same at every point and every state, so their slopes are zero (sum33 item 4)
-            for (int i = 0; i < 3; i++)
-               for (int p = 0; p < nh; p++)
-                  h.tv[0][i][p] = h.tw[0][i][p] = 0.0;
-         }
+         const V3 down(0.0, 0.0, -1.0);
+         h.nc = 1;
+         h.c[0].Set(Part::kR, h.n.Dot(down), down, V3());
+         // the drop is a translation: its point speed V = down and spin W = 0 are the same at every point and every state, so their slopes are zero (sum33 item 4)
+         for (int i = 0; i < 3; i++)
+            for (int p = 0; p < nh; p++)
+               h.tv[0][i][p] = h.tw[0][i][p] = 0.0;
       }
    };
 }
