@@ -8716,6 +8716,9 @@ namespace GroupStep
       // sum over its coordinates of reach x sqrt(2 E invM) (1/2 I w^2 <= E), with E its own (what it holds before a ball touches it: one ball in the group, the item's own) or the most any
       // ball's group can hold (more balls; any held ball: a given motion, no energy bound). A coordinate with no mass (no unknown and none free) or no energy given: no bound
       std::vector<double> skPOwn, skPAll;
+      // per part: a ball touched it (an item of the part pressed, depth > 0, at an accepted step's end) since the cycle's start; its own energy no longer bounds it, the group's does
+      // (brief_touchedpart, to-do 76: a ball that spun a resting part and left within the cycle). Cleared at the cycle's start, set in Accept
+      std::vector<char> skTouched;
       int skNb = -1;
       void SkipCycleStart()
       {
@@ -8732,6 +8735,13 @@ namespace GroupStep
             skNb = -1;   // (a ball with no feed: skip nothing this cycle)
          skPOwn.assign((size_t)np, INFINITY);
          skPAll.assign((size_t)np, INFINITY);
+         skTouched.assign((size_t)np, 0);
+         for (int k = 0; k < ni; k++)   // (a part an item touches at the cycle's start, pressed at the last accepted step's end: touched from the start)
+         {
+            const Item &it = item[k];
+            if (it.touching && it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->part >= 0 && (size_t)shape[it.s]->part < skTouched.size())
+               skTouched[(size_t)shape[it.s]->part] = 1;
+         }
          for (int p = 0; p < np; p++)
          {
             double so = 0.0, sa = 0.0;
@@ -8845,7 +8855,7 @@ namespace GroupStep
          if (h0.nc > 0)
          {
             const int p = shape[it.s]->part;
-            sp += nb == 1 ? skPOwn[(size_t)p] : skPAll[(size_t)p];
+            sp += nb == 1 && (size_t)p < skTouched.size() && !skTouched[(size_t)p] ? skPOwn[(size_t)p] : skPAll[(size_t)p];   // (a part touched this cycle: the group's bound)
          }
          return g > farTrMain[(size_t)it.a] + sp * h;   // (rule 8: the ball's travel share, the part's speed term as before)
       }
@@ -14749,6 +14759,8 @@ namespace GroupStep
                   it.xi = keep;
                }
                it.touching = true;
+               if (it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->part >= 0 && (size_t)shape[it.s]->part < skTouched.size())   // (the far test: this part touched this cycle)
+                  skTouched[(size_t)shape[it.s]->part] = 1;
                it.xi = e.xi1;
                it.sm = e.sm;
                it.ra = e.ra1;
