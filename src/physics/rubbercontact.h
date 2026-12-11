@@ -74,13 +74,23 @@ inline double DriveCappedReach(const double v0, const double E, const double m, 
    return std::min(EnergyReach(v0, E, m, a, T), std::sqrt(v0 * v0 + 2.0 * (std::max(E, 0.0) + D) / m) * T + add);
 }
 
-// a ball's travel bound over T (the part cull's, CullPrepare, the grouping's, ReachEnergy, and each step's share of it, GroupStep's far test): EnergyReach(0, E, m, a, T) + hv T = sqrt(0*0 + 2E/m) T + 0.5 a T T + hv T, rounded up by
-// its own arithmetic's worst case. Every term >= 0 (no cancellation); 0*0, 2E, 0.5a and + 0 are exact; the longest chain of rounded operations is 5 (/m, sqrt, *T, +, + hv T; the a term
-// has 4: *T, *T, +, +; hv T has 2), so the computed value is at least the exact one times (1 - 5u) (u = eps/2, Higham's gamma_5); times (1 + 5 eps) = (1 + 10u), its own rounding
-// (1 - u) included, it is not below the exact value of this formula for its inputs E, a, hv as given
+// a ball's speed bound at time t into its span (the travel bound below and each step's share of it, GroupStep's far test): sqrt(2E/m) + hv + a t. The law: energy enters only through
+// the drives, so the speed is at most the feed energy's speed cE = sqrt(2E/m) plus the held speed hv, and it rises at most a (the largest drive acceleration) per second: rising in t.
+// Why the end speed times the span and not the exact integral cE T + 1/2 a T^2 + hv T: a free fall (whole acceleration = gravity, cE 0) meets the integral with equality, so the
+// solve's accepted precision (energy stop leftover 5.9e-10 m/s) tipped the cycle check over by 8.2e-14 m (to-do 73, step1.md). The end speed times the span exceeds the travel by
+// 1/2 a T^2 in every such tie case: 4.9 um over 1 ms, 17 nm over a 59 us step at g, against solver errors near 1e-13 m. That is a measured margin, not a derived bound on the
+// solver's error. A held ball's speed is given (no solve error). E < 0 counts as 0
+inline double TravelSpeed(const double E, const double m, const double a, const double hv, const double t)
+{
+   return std::sqrt(2.0 * std::max(E, 0.0) / m) + hv + a * t;
+}
+// a ball's travel bound over T (the part cull's, CullPrepare, the grouping's, ReachEnergy, and each step's share of it, GroupStep's far test): TravelSpeed(E, m, a, hv, T) T, rounded up by
+// its own arithmetic's worst case. Every term >= 0 (no cancellation); 2E is exact; the longest chain of rounded operations is 5 (/m, sqrt, + hv, + a T, *T; the a term has 3: *t, +, *T;
+// hv has 3: +, +, *T), so the computed value is at least the exact one times (1 - 5u) (u = eps/2, Higham's gamma_5); times (1 + 5 eps) = (1 + 10u), its own rounding (1 - u)
+// included, it is not below the exact value of this formula for its inputs E, a, hv as given
 inline double TravelBound(const double E, const double m, const double a, const double hv, const double T)
 {
-   return (EnergyReach(0.0, E, m, a, T) + hv * T) * (1.0 + 5.0 * DBL_EPSILON);
+   return TravelSpeed(E, m, a, hv, T) * T * (1.0 + 5.0 * DBL_EPSILON);
 }
 
 namespace RubberContact

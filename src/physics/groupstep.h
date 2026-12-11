@@ -8779,14 +8779,13 @@ namespace GroupStep
          }
          return h0.gapFloor >= 0.0 ? std::min(-d0, h0.gapFloor) : -d0;
       }
-      // the far test's travel share of ball i over a step of h (rule 8): TravelBound over the cycle's time to the step's end less that to its start, t_s = time done in the cycle + its lag,
-      // the same inputs as the cycle's list margin (ContactSystem ReachEnergy): the steps' shares sum to the margin
+      // the far test's travel share of ball i over a step of h (rule 8): the speed bound at the step's end times h, TravelSpeed(.., t_s + h) h, t_s = time done in the cycle + its lag,
+      // the same inputs as the cycle's list margin (ContactSystem ReachEnergy): each share's speed is at most the cycle end's, so the steps' shares sum to at most the margin TravelBound(T')
       double TravShare(const int i, const double h) const
       {
          const Ball &A = ball[i];
          const double ts = cycDone + A.tbLag;
-         const double cE = std::sqrt(2.0 * std::max(A.tbE, 0.0) / A.m);   // (TravelBound's terms over [ts, ts + h], computed directly, its (1 + 5 eps) margin: rule 2, brief_aftercheck2)
-         return ((cE + A.tbHv + A.tbA * ts) * h + 0.5 * A.tbA * h * h) * (1.0 + 5.0 * DBL_EPSILON);
+         return TravelSpeed(A.tbE, A.m, A.tbA, A.tbHv, ts + h) * h * (1.0 + 5.0 * DBL_EPSILON);   // (TravelBound's (1 + 5 eps) margin: rule 2, brief_aftercheck2)
       }
       bool OwnFar(const int k, const Item &it, const double d0, const Hit &h0, const double h)
       {
@@ -8808,10 +8807,10 @@ namespace GroupStep
             }
             skEs[(size_t)it.a] = es;
          }
-         // the exact distance at most v0 h + 1/2 a h^2 (rule 8; paper_stage3: state at the step's start), a held ball its given |v| h + 1/2 |heldA| h^2
+         // the distance at most the end speed times h, (v0 + a h) h (rule 8; paper_stage3: state at the step's start; the end speed as TravelSpeed says why), a held ball its given (|v| + |heldA| h) h
          const double v0 = A.held ? A.v.Length() : std::sqrt(A.v.Dot(A.v) + A.I() / A.m * A.w.Dot(A.w) + 2.0 * skEs[(size_t)it.a] / A.m);
          const double a = A.held ? A.heldA.Length() : A.aOwn + A.fExt.Length() / A.m;
-         const double tr = (v0 * h + 0.5 * a * h * h) * (1.0 + 5.0 * DBL_EPSILON);   // (TravelBound's margin: rule 2, brief_aftercheck2)
+         const double tr = (v0 + a * h) * h * (1.0 + 5.0 * DBL_EPSILON);   // (TravelBound's margin: rule 2, brief_aftercheck2)
          const bool beyond = g > tr;
          if (beyond)
          {

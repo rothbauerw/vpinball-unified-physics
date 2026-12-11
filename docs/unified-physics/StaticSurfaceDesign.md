@@ -265,10 +265,12 @@ STATUS (lead 26, end of 2026-12-08; tree wt-bench-2 = 9f7e2682c + runs/2026-12-0
   its part carries: clear if |dA| + PathMotion < its gap; a turning part's lever is rho(P) + dLen/2 + R (the touching point lies within R of
   the ball's centre). (5) Otherwise the travel bound broke: a fault, the step solved again with every item in, its terms logged; a mid-step
   join is the same fault (gap 0). (6) A saved gap is never above the true one: a list read's gap is at most Room(c) - R (ListReach); a
-  'not there' stand-in is never a gap. (7) The main far test's travel is the step's share of the list margin's TravelBound (the steps add up
-  to the margin; figure far_test_list_range.svg, user: "Why is X smaller than T? I don't think it ever should be."); the own-speed test keeps
-  its step-start inputs, takes the exact distance v0 h + a h^2 / 2, its stored energy from the energy book, and is not used for a ball a
-  part pushes directly (a band cord: Part::PushesBall).
+  'not there' stand-in is never a gap. (7) The main far test's travel is the step's share of the list margin's TravelBound (the steps never
+  add up past the margin; figure far_test_list_range.svg, user: "Why is X smaller than T? I don't think it ever should be."); the own-speed
+  test keeps its step-start inputs, its stored energy from the energy book, and is not used for a ball a part pushes directly (a band cord:
+  Part::PushesBall). (8) Every travel limit is end speed x time (TravelSpeed; user 2026-12-11): the exact integral is met with equality in
+  free fall, so the solve's accepted precision (an energy stop's leftover 5.9e-10 m/s, runs/2026-12-09-author-curves/step1.md) beat it
+  by 8e-14 m; end speed x time is still a true limit and in free fall exceeds the travel by a t^2 / 2 (4.9 um per 1 ms): a measured margin.
 11.4 Per round, per held feature, closed form only (AGREED with the user 2026-12-09): a region R - |n.c - d|; an edge the distance to its
   line; a corner the point distance; a ring span today's span sum; a groove today's cylinder. A hand-over inside a step (a ball rolling from a
   region onto its rounded edge: not a touch, so no step end): the held set also takes the held region's edges and corners the ball can reach in
