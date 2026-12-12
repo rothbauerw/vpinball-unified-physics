@@ -180,6 +180,36 @@ struct SlideMesh
       }
       Nearest(cr, R, h);
    }
+   // compact_contact, the held read for a slide mesh (brief_heldC, user 2026-12-11): the static held read (CoreSurf::HeldSetReach, FeatureReadHeld) at the rest-frame centre
+   // cr = c - s a, one path with the fixed meshes'. HeldSet: every listed feature within R + reach of the list's rest-frame centre c0 (the part's cycle list: reach its
+   // margin less R, the part's own slide move in the cycle included, GroupCycleNear); the list's length, -1 none (no feature object, or a groove or curve in reach).
+   // HeldRead: Probe's pressed answer at shift s over the held features alone (the column PressedOf writes, unchanged); false: no held feature presses at cr
+   int HeldSet(const V3 &c0, const double R, const double reach, const std::vector<int> &ids, std::vector<int> &held) const
+   {
+      held.clear();
+      if (feat == nullptr || !CoreSurf::HeldSetReach(*feat, c0, R, reach, &ids, held))
+         return -1;
+      return (int)ids.size();
+   }
+   bool HeldRead(const V3 &c, const double R, const double s, const std::vector<int> &held, GroupStep::Hit &h) const
+   {
+      if (feat == nullptr)
+         return false;
+      const V3 cr = c - a * s;
+      RubberContact::BallSI b;
+      b.R = R;
+      RubberContact::PeakTerms().clear();
+      thread_local std::vector<RubberContact::TubeProbe> fplist;
+      RubberContact::PatchPieces().Clear();
+      const RubberContact::TubeProbe pr = CoreSurf::FeatureProbeHeldShared(*feat, b, cr, edgeRho, held, fplist);
+      if (!pr.overlap)
+         return false;
+      PressedOf(pr, fplist, R, h);
+      if (h.np == 0)
+         h.one = RubberContact::OnePeak();   // (as Probe's)
+      GroupStep::OwnTake(h);
+      return true;
+   }
    // a pressed answer's fill (the triangle read and the feature read, one copy): its patches (rest-frame geometry), the merged answer, the move's column n . a, the level form's peaks
    void PressedOf(const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &plist, const double R, GroupStep::Hit &h) const
    {
@@ -405,6 +435,17 @@ public:
    virtual bool GroupRestCentre(int, const V3 &, const double *, V3 &) const { return false; }
    virtual void GroupLinkWindows(int, const V3 &, const V3 &, double, std::vector<RubberContact::LinkWindow> &out) const { out.clear(); }
    virtual bool GroupCycleNear(int, const V3 &, double, double, double, GroupStep::NearList &, int &) const { return false; }   // the part finder: the cycle's list (GroupStep::Shape::CycleNear); the 5th: the part's surface move bound this cycle (SurfaceContact::lbMove)
+   // compact_contact (brief_heldC): a slide mesh read by its features takes the static held read at its rest-frame centre (SlideMesh::HeldSet, HeldRead; GroupStep::Shape::HeldSlide).
+   // GroupHeldSlide: this surface does. GroupHeldSet: the held set from its cycle list's ids (c0 the list's rest-frame centre, reach its margin less R); the list's length, -1 none.
+   // GroupHeldRead: GroupProbe's pressed answer over the held set, its coordinates moved by trial; false: none presses, or the surface is off (the full read says so). Hinged parts,
+   // rubbers and wires: none (refused)
+   virtual bool GroupHeldSlide(int) const { return false; }
+   virtual int GroupHeldSet(int, const V3 &, double, double, const std::vector<int> &, std::vector<int> &held) const
+   {
+      held.clear();
+      return -1;
+   }
+   virtual bool GroupHeldRead(int, const V3 &, double, const double *, const std::vector<int> &, GroupStep::Hit &) const { return false; }
    virtual int GroupCycleMisses(int, const V3 &, double, double, const std::vector<int> &) const { return 0; }                // (GroupStep::Shape::CycleMisses, check mode)
    // the part finder, the overlap check of free balls (ContactSystem CheckOverlaps): a lower bound on the distance from c to the part where it is now; each part its bounding
    // radius from its built pieces (group A: not Reach(), which carries margins). Here: none, always probed

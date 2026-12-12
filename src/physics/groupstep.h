@@ -684,8 +684,11 @@ namespace GroupStep
       // this cycle, its centre c0 and travel bound reach (false: none). HeldSet: the held set (held: id * 4 + role, every listed feature within R + reach of c0) with c0 and
       // reach (ContactSurface::HeldSet); the list's length, -1 none. HeldRead: Probe's answer at c over the held set (ContactSurface::HeldProbePatches, then Probe's own tail);
       // false: no held feature presses at c (the caller reads in full). HeldStartEntries: StartEntries over the held features alone (heldplan piece B)
-      virtual bool HeldQuery(V3 & /*c0*/, double & /*reach*/) const { return false; }
-      virtual int HeldSet(std::vector<int> &held, V3 & /*c0*/, double & /*reach*/) const
+      // brief_heldC (user 2026-12-11): a slide mesh read by its features (HeldSlide) takes the same held read at its rest-frame centre (RestCentre): its query is its cycle list
+      // l (c0 the list's rest-frame centre, reach its margin less R: the part's own slide move in the cycle included), HeldRead reads at its part's trial coordinates (trial)
+      virtual bool HeldSlide() const { return false; }
+      virtual bool HeldQuery(V3 & /*c0*/, double & /*reach*/, const NearList * /*l*/) const { return false; }
+      virtual int HeldSet(std::vector<int> &held, V3 & /*c0*/, double & /*reach*/, const NearList * /*l*/) const
       {
          held.clear();
          return -1;
@@ -5911,14 +5914,34 @@ namespace GroupStep
          double qr = 0.0;
          if (it.touching != r.touch || bs[it.a].R != r.R)
             w = 2;
-         else if (!shape[it.s]->HeldQuery(qc, qr) || !(qc.x == r.c0.x && qc.y == r.c0.y && qc.z == r.c0.z) || !(qr * qr == r.gap2))
+         else if (!shape[it.s]->HeldQuery(qc, qr, HeldList(k)) || !(qc.x == r.c0.x && qc.y == r.c0.y && qc.z == r.c0.z) || !(qr * qr == r.gap2))
             w = 1;
-         else if (const V3 a = bs[it.a].c - r.c0; !(a.Dot(a) < r.gap2))
+         else if (const V3 a = HeldC(it, bs[it.a].c, nullptr) - r.c0; !(a.Dot(a) < r.gap2))
             w = 3;
          if (why != nullptr)
             *why = w;
          return w == 0;
       }
+      // brief_heldC: item k's cycle list (a slide mesh's held query: CycleList's, this cycle's), null none (not built this cycle, a fixed surface or a ball pair)
+      const NearList *HeldList(const int k) const
+      {
+         const Item &it = item[k];
+         if (!cycOn || it.b >= 0 || it.s < 0 || shape[it.s] == nullptr || shape[it.s]->part < 0 || (size_t)k >= cycHas.size() || cycHas[(size_t)k] != 1
+             || cycAS[(size_t)k] != std::make_pair(it.a, it.s) || !(cycL[(size_t)k].r >= 0.0))
+            return nullptr;
+         return &cycL[(size_t)k];
+      }
+      // brief_heldC: the centre a held record is read in: a fixed surface's the ball's centre c; a slide mesh's its rest-frame centre (Shape::RestCentre), its part's coordinates
+      // moved by mv (the part's own, from its first; null: where they are), the probe's own centre (SlideMesh::Probe)
+      V3 HeldC(const Item &it, const V3 &c, const double *const mv) const
+      {
+         V3 cr = c;
+         if (shape[it.s]->part >= 0)
+            shape[it.s]->RestCentre(c, mv, cr);
+         return cr;
+      }
+      // brief_heldC: a held read's trial: a slide mesh's coordinates at q (qEnd, qMid; null: where they are), null for a fixed surface
+      const double *HeldMove(const Item &it, const double *const q) const { return q != nullptr && shape[it.s]->part >= 0 ? q + coordOff[shape[it.s]->part] : nullptr; }
       static bool CompactCheckOn() { static const bool on = []() { const char *const e = getenv("VPX_COMPACT_CHECK"); return e != nullptr && atoi(e) != 0; }(); return on; }
       // VPX_COMPACT_CHECK (step 3a piece 1): a fixed surface's end + mid read pairs while compact_contact is on: 0 held (both), 1 full (by the surface's read, those after a fall
       // back and those with a read where no held feature pressed included), 2 fell back (a record ended by a trial outside its radius), 3 open (piece 2: both open, or the mid open
@@ -5973,8 +5996,10 @@ namespace GroupStep
          // less R; the list's completeness inside it: FeatureProbe's rho_n; -1 the probe's 'not there', not taken). A distance is 1-Lipschitz in c, so while |c - c0| < gap0 every
          // point of the surface is farther than R from c and the read presses nothing: its answer is open with no read (Eval takes it off on d1, dm <= 0, as the full read's).
          // The end gap's value is read by touch prediction (ChooseStep's HermiteDips on gEnd = -d1): an item with a prediction this step keeps its end read (openEnd false)
-         if (it.b < 0 && it.s >= 0 && !it.touching && shape[it.s] != nullptr && shape[it.s]->part < 0 && h0.delta < 0.0 && h0.delta > -1.0 && h0.nt == 0 && h0.nc == 0
-             && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on))
+         // brief_heldC: a slide mesh read by its features (Shape::HeldSlide) as a fixed surface, in its rest frame (HeldC): its one column (n . a) is its read's, unchanged
+         const bool slide = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->HeldSlide();
+         const bool src = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && (shape[it.s]->part < 0 || slide) && h0.nt == 0 && h0.nc == (slide ? 1 : 0);
+         if (src && !it.touching && h0.delta < 0.0 && h0.delta > -1.0 && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on))
          {
             bool tp = false;
             for (const TouchPred &p : tpList)
@@ -5984,21 +6009,22 @@ namespace GroupStep
             r.openEnd = !tp;
             r.H = h0;
             r.H.ne = 0;
-            r.c0 = ball[it.a].c;
+            r.c0 = HeldC(it, ball[it.a].c, nullptr);
             r.gap2 = h0.delta * h0.delta;
             return;
          }
-         if (it.b >= 0 || it.s < 0 || !it.touching || shape[it.s] == nullptr || shape[it.s]->part >= 0)
+         if (!src || !it.touching)
             return;
          if (eventMode && k < (int)evFz.size() && evFz[(size_t)k].on)
             return;
-         if (!(h0.delta > 0.0) || h0.nt != 0 || h0.nc != 0)
+         if (!(h0.delta > 0.0))
             return;
-         // brief_heldA2: the set for the cycle, every listed feature within R + reach of the ball's query centre c0 (reach: the cycle's travel bound); the ball within it
+         // brief_heldA2: the set for the cycle, every listed feature within R + reach of the ball's query centre c0 (reach: the cycle's travel bound); the ball within it.
+         // brief_heldC: a slide mesh's from its cycle list (its rest frame; reach widened by the part's own slide move in the cycle, lbMove)
          V3 c0;
          double reach = 0.0;
-         const int nl = shape[it.s]->HeldSet(r.held, c0, reach);
-         const V3 a = ball[it.a].c - c0;
+         const int nl = shape[it.s]->HeldSet(r.held, c0, reach, HeldList(k));
+         const V3 a = HeldC(it, ball[it.a].c, nullptr) - c0;
          if (nl < 0 || r.held.empty() || !(a.Dot(a) < reach * reach))
          {
             r.held.clear();
@@ -6036,16 +6062,20 @@ namespace GroupStep
       }
       // compact_contact: item k's read at the trial positions bs from its held record (Shape::HeldRead over its held set): 0 outside the cycle's reach (today's read takes it,
       // the record ends), 1 the held read in h, 2 inside it but no held feature presses (today's read for this trial). Counted: the held features tested and those pressing
-      int CompactRead(const int k, const Ball *bs, Hit &h) const
+      // brief_heldC: q the trial's coordinates (qEnd, qMid; null: where they are now), a slide mesh's read in its rest frame there (HeldC, Shape::trial)
+      int CompactRead(const int k, const Ball *bs, Hit &h, const double *const q = nullptr) const
       {
          const CompactRec &r = Rec(k);
          const Item &it = item[k];
          const Ball &A = bs[it.a];
-         const V3 a = A.c - r.c0;
+         const double *const mv = HeldMove(it, q);
+         const V3 a = HeldC(it, A.c, mv) - r.c0;
          if (!(a.Dot(a) < r.gap2))
             return 0;
          ProbeClear(h);
+         shape[it.s]->trial = mv;
          const bool on = shape[it.s]->HeldRead(A.c, A.R, r.held, h);
+         shape[it.s]->trial = nullptr;
          static std::atomic<long long> nRd { 0 }, nTest { 0 }, nPress { 0 };
          CpCount(nRd, 1, "held reads (end, mid, step and cycle starts)", pfMs);
          CpCount(nTest, (long long)r.held.size(), "held features tested in the held reads (sum, humps included)", pfMs);
@@ -6070,7 +6100,7 @@ namespace GroupStep
          {
             if (ball[it.a].R != r.R)
                return false;
-            const V3 a = ball[it.a].c - r.c0;
+            const V3 a = HeldC(it, ball[it.a].c, nullptr) - r.c0;
             if (!(a.Dot(a) < r.gap2))
                return false;
          }
@@ -6133,6 +6163,11 @@ namespace GroupStep
             return "gapFloor";
          if (a.np != b.np || a.nh != b.nh || a.nt != b.nt || a.nc != b.nc)
             return "np / nh / nt / nc";
+         for (int j = 0; j < a.nc; j++)   // (brief_heldC: a slide mesh's column, its coordinate, slope n . a, point speed and spin)
+            if (a.c[j].coord != b.c[j].coord || !(std::fabs(a.c[j].slope - b.c[j].slope) <= 1e-9) || U(a.c[j].V(), b.c[j].V()) || U(a.c[j].W(), b.c[j].W()))
+               return "column";
+         if (a.off != b.off)
+            return "off";
          if (a.np == 0 && T(a.one, b.one))
             return "one";
          for (int j = 0; j < a.np; j++)
@@ -6175,22 +6210,36 @@ namespace GroupStep
       // VPX_COMPACT_CHECK (diagnostic): today's read beside a compact one, counted by class: 1 open (the full read must press nothing too, a pressed one is a miss); a held
       // read (heldplan 4) 0 one piece, 2 several pieces in one patch, 3 several patches: every field the read writes compared (HeldDiff), the field logged; a miss = a field
       // apart (the first 20 logged, then at 2^n)
-      void CompactCheck(const Item &it, const Ball *bs, const Hit &hc, const char *where, const int cls, const bool entries = false) const
+      // brief_heldC: source 'slide' (a slide mesh's record, its read at the trial's coordinates q: qEnd, qMid; null where they are) counted apart from the fixed surfaces' ('static')
+      void CompactCheck(const Item &it, const Ball *bs, const Hit &hc, const char *where, const int cls, const bool entries = false, const double *const q = nullptr) const
       {
-         static std::atomic<long long> nChk { 0 }, nMiss { 0 }, nOpen { 0 }, nCls[4], nMissCls[4];
-         static const char *const clsChk[4] = { "compact reads checked, class one piece", "compact reads checked, class open", "compact reads checked, class several pieces in one patch",
-                                                "compact reads checked, class several patches" };
-         static const char *const clsMiss[4] = { "check misses, class one piece", "check misses, class open", "check misses, class several pieces in one patch",
-                                                 "check misses, class several patches" };
+         static std::atomic<long long> nChk { 0 }, nMiss { 0 }, nOpen { 0 }, nCls[2][4], nMissCls[2][4];
+         static const char *const clsChk[2][4] = { { "compact reads checked, class one piece", "compact reads checked, class open", "compact reads checked, class several pieces in one patch",
+                                                     "compact reads checked, class several patches" },
+                                                   { "compact reads checked, source slide, class one piece", "compact reads checked, source slide, class open",
+                                                     "compact reads checked, source slide, class several pieces in one patch", "compact reads checked, source slide, class several patches" } };
+         static const char *const clsMiss[2][4] = { { "check misses, class one piece", "check misses, class open", "check misses, class several pieces in one patch",
+                                                      "check misses, class several patches" },
+                                                    { "check misses, source slide, class one piece", "check misses, source slide, class open",
+                                                      "check misses, source slide, class several pieces in one patch", "check misses, source slide, class several patches" } };
+         const int src = shape[it.s]->part >= 0 ? 1 : 0;
          Hit l;
+         shape[it.s]->trial = HeldMove(it, q);   // (a slide mesh: today's read at the same coordinates)
+         // (a slide mesh outside an attempt, a step start: today's read on its cycle list, as the attempt's reads that wrote its result; the tree's node order differs)
+         const NearList *const nl = src == 1 && !(nearOn && it.nearK >= 0) ? HeldList((int)(&it - &item[0])) : nullptr;
+         if (nl != nullptr)
+            part[shape[it.s]->part]->nearNow = nl;
          Probe(it, bs, l, false, entries);   // (a step start: today's step-start read, ProbeStart: its entries over the ball's list)
+         if (nl != nullptr)
+            part[shape[it.s]->part]->nearNow = nullptr;
+         shape[it.s]->trial = nullptr;
          CpCount(nChk, 1, "compact reads checked against today's read", pfMs);
-         CpCount(nCls[cls], 1, clsChk[cls], pfMs);
+         CpCount(nCls[src][cls], 1, clsChk[src][cls], pfMs);
          if (cls == 1)
          {
             if (l.delta > 0.0)
             {
-               CpCount(nMissCls[1], 1, clsMiss[1], pfMs);
+               CpCount(nMissCls[src][1], 1, clsMiss[src][1], pfMs);
                const long long c = ++nMiss;
                if (c <= 20 || (c & (c - 1)) == 0)
                   PLOGW << "compact_contact check MISS " << c << " (open " << where << "): ms " << pfMs << " ball " << it.a << " s " << it.s << " today's depth " << l.delta * 1e6 << " um, start gap "
@@ -6208,7 +6257,7 @@ namespace GroupStep
             static std::atomic<long long> nEnt { 0 }, nEntMiss { 0 }, nEntOff { 0 }, nEntOffN { 0 };
             CpCount(nEnt, 1, "step-start entries checked (held set against the ball's list)", pfMs);
             const CompactRec &r = Rec((int)(&it - &item[0]));
-            const double left = std::sqrt(r.gap2) - (bs[it.a].c - r.c0).Length(), past = std::sqrt(r.gap2) + (bs[it.a].c - r.c0).Length();
+            const double cd = (HeldC(it, bs[it.a].c, HeldMove(it, q)) - r.c0).Length(), left = std::sqrt(r.gap2) - cd, past = std::sqrt(r.gap2) + cd;
             int j = 0, off = 0, offIn = 0;
             double gMin = INFINITY;
             for (int x = 0; x < l.ne; x++)
@@ -6239,7 +6288,7 @@ namespace GroupStep
          }
          if (fld != nullptr)
          {
-            CpCount(nMissCls[cls], 1, clsMiss[cls], pfMs);
+            CpCount(nMissCls[src][cls], 1, clsMiss[src][cls], pfMs);
             const long long c = ++nMiss;
             if (c <= 20 || (c & (c - 1)) == 0)   // (the first 20, then running totals at 2^n)
                PLOGW << "compact_contact check MISS " << c << " (" << where << ", class " << cls << ", field " << fld << "): ms " << pfMs << " ball " << it.a << " s " << it.s << " c (" << bs[it.a].c.x << ", " << bs[it.a].c.y << ", " << bs[it.a].c.z
@@ -8920,7 +8969,13 @@ namespace GroupStep
             {
                static std::atomic<long long> nRead { 0 }, nOff { 0 }, nOpenOff { 0 }, nOpenR { 0 };
                const CompactRec &r = *rp;
-               const V3 a1 = b1[it.a].c - r.c0, am = bm[it.a].c - r.c0;
+               const double *const qE = (const double *)qEnd, *const qM = (const double *)qMid;   // (brief_heldC: a slide mesh's trial coordinates; its reads in its rest frame there)
+               const auto full = [&](const Ball *bs, Hit &h, const double *const q, const bool sp) {   // (today's read at the trial, a slide mesh's at its coordinates q)
+                  shape[it.s]->trial = HeldMove(it, q);
+                  Probe(it, bs, h, sp);
+                  shape[it.s]->trial = nullptr;
+               };
+               const V3 a1 = HeldC(it, b1[it.a].c, HeldMove(it, qE)) - r.c0, am = HeldC(it, bm[it.a].c, HeldMove(it, qM)) - r.c0;
                // step 3a piece 2, open: the trial's end and middle inside gap0 (piece 3: the record held across steps, c0 not the step's start, so the middle is tested too); no
                // read, or the end's alone
                if (r.open && a1.Dot(a1) < r.gap2 && am.Dot(am) < r.gap2)
@@ -8935,34 +8990,34 @@ namespace GroupStep
                   else
                   {
                      const EpRead epr(false, 1);   // (VPX_EVAL_PROF: the end read)
-                     Probe(it, b1, h1, d0s[k] > 0.0);   // (room2: pressing at the step's start, StaticSurfaceDesign 11.3 rule c; touch prediction reads this end gap's value: a real read, pressing nothing here)
+                     full(b1, h1, qE, d0s[k] > 0.0);   // (room2: pressing at the step's start, StaticSurfaceDesign 11.3 rule c; touch prediction reads this end gap's value: a real read, pressing nothing here)
                   }
                   CpCount(nOpenR, 1, "open read pairs (mid open; end open or read for touch prediction)", pfMs);
                   if (CompactCheckOn())
                   {
                      CpTally(3, pfMs);
                      if (r.openEnd)
-                        CompactCheck(it, b1, h1, "end", 1);
-                     CompactCheck(it, bm, hm, "mid", 1);
+                        CompactCheck(it, b1, h1, "end", 1, false, qE);
+                     CompactCheck(it, bm, hm, "mid", 1, false, qM);
                   }
                   return;
                }
                // a held record: the end and mid reads over its held set while the trial stays within its radius; a read where no held feature presses is today's (counted,
                // the record kept); a trial outside the radius ends the record (today's reads for the rest of the attempt)
-               const int e1 = r.open ? 0 : CompactRead(k, b1, h1), em = e1 != 0 ? CompactRead(k, bm, hm) : 0;
+               const int e1 = r.open ? 0 : CompactRead(k, b1, h1, qE), em = e1 != 0 ? CompactRead(k, bm, hm, qM) : 0;
                if (e1 != 0 && em != 0)
                {
                   static std::atomic<long long> nFull { 0 };
                   if (e1 == 2)
                   {
                      const EpRead epr(false, 1);   // (VPX_EVAL_PROF: the end read)
-                     Probe(it, b1, h1, d0s[k] > 0.0);   // (room2: pressing at the step's start, StaticSurfaceDesign 11.3 rule c)
+                     full(b1, h1, qE, d0s[k] > 0.0);   // (room2: pressing at the step's start, StaticSurfaceDesign 11.3 rule c)
                   }
                   // (a held end read is the full read's own answer: a written result as the full read's, so the next step's start is today's: its entries from it)
                   if (em == 2)
                   {
                      const EpRead epr(true, 1);   // (VPX_EVAL_PROF: the mid read)
-                     Probe(it, bm, hm, false);
+                     full(bm, hm, qM, false);
                   }
                   rp->heldNow = e1 == 1 && em == 1;
                   CpCount(nRead, rp->heldNow ? 1 : 0, "held read pairs (end + mid)", pfMs);
@@ -8971,9 +9026,9 @@ namespace GroupStep
                   {
                      CpTally(rp->heldNow ? 0 : 1, pfMs);
                      if (e1 == 1)
-                        CompactCheck(it, b1, h1, "end", HeldClass(h1));
+                        CompactCheck(it, b1, h1, "end", HeldClass(h1), false, qE);
                      if (em == 1)
-                        CompactCheck(it, bm, hm, "mid", HeldClass(hm));
+                        CompactCheck(it, bm, hm, "mid", HeldClass(hm), false, qM);
                   }
                   return;
                }
@@ -8986,8 +9041,8 @@ namespace GroupStep
                if (CompactCheckOn())
                   CpTally(2, pfMs);
             }
-            if (CompactCheckOn() && it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->part < 0)
-               CpTally(1, pfMs);   // (a fixed surface's full read pair, below)
+            if (CompactCheckOn() && it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && (shape[it.s]->part < 0 || shape[it.s]->HeldSlide()))
+               CpTally(1, pfMs);   // (a fixed surface's or a slide mesh's full read pair, below)
          }
          PhaseScope ps(Clock().cur == phEvalRest ? phProbeEval : phProbeOther);
          const Shape *const sh = it.b < 0 ? (const Shape *)shape[it.s] : nullptr;
@@ -13585,7 +13640,7 @@ namespace GroupStep
             }
             const Hit &h0 = *h0p;
             if (set.compactContact)
-               CompactBegin(k, h0, fromNow);   // (compact_contact: this attempt's record, or none)
+               CompactBegin(k, h0, fromNow || h0p == &hL[k]);   // (compact_contact: this attempt's record, or none; brief_heldC: a slide mesh's start read on its cycle list)
             d0s[k] = h0.delta;
             h0s[k] = h0;   // the whole start read (Hit's own copy: every field, so no reader of h0s sees a field left from an earlier attempt)
             farNow[k] = !farOff && OutOfReach(k, item[k], h0.delta, h, h0);

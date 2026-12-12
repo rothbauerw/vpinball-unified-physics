@@ -2447,15 +2447,27 @@ struct ContactSystemImpl
       bool CycleNear(const V3 &c, const double R, const double reach, GroupStep::NearList &list, int &n) const override { return mp != nullptr && mp->GroupCycleNear(surface, c, R, reach, it != nullptr ? it->lbMove : 0.0, list, n); }   // (step 2b: the part's surface move bound this cycle)
       int CycleMisses(const V3 &c, const double R, const double dq, const std::vector<int> &list) const override { return mp != nullptr ? mp->GroupCycleMisses(surface, c, R, dq, list) : 0; }
       bool FixedSurface() const override { return mp == nullptr || mp->GroupSurfaceFixed(surface); }   // (the after-step check: a static surface, or a part's that never moves)
-      bool HeldQuery(V3 &c0, double &reach) const override { return mp == nullptr && r->HeldQuery(*it, c0, reach); }   // (compact_contact: the ball's query this cycle, a fixed surface's)
-      int HeldSet(std::vector<int> &held, V3 &c0, double &reach) const override   // (compact_contact: the held set for the cycle, a fixed surface's)
+      bool HeldSlide() const override { return mp != nullptr && mp->GroupHeldSlide(surface); }   // (compact_contact: a slide mesh read by its features, brief_heldC)
+      // compact_contact: the ball's query this cycle: a fixed surface's (its finder query), a slide mesh's its cycle list l (rest-frame centre, margin less R); a hinged part, rubber
+      // or wire: none
+      bool HeldQuery(V3 &c0, double &reach, const GroupStep::NearList *const l) const override
       {
-         if (mp != nullptr)
-         {
-            held.clear();
+         if (mp == nullptr)
+            return r->HeldQuery(*it, c0, reach);
+         if (l == nullptr || !HeldSlide())
+            return false;
+         c0 = l->c0;
+         reach = l->r - bs.R;
+         return true;
+      }
+      int HeldSet(std::vector<int> &held, V3 &c0, double &reach, const GroupStep::NearList *const l) const override   // (compact_contact: the held set for the cycle)
+      {
+         if (mp == nullptr)
+            return r->HeldSet(bs, *it, held, c0, reach);
+         held.clear();
+         if (!HeldQuery(c0, reach, l))
             return -1;
-         }
-         return r->HeldSet(bs, *it, held, c0, reach);
+         return mp->GroupHeldSet(surface, c0, bs.R, reach, l->ids, held);
       }
       // the step start of a held record (heldplan piece B): StartEntries' entries over the held features alone (ContactSurface::HeldStepPieces), from Probe's answer h at c
       void HeldStartEntries(const V3 &c, const double, const std::vector<int> &held, GroupStep::Hit &h) const override
@@ -2468,8 +2480,19 @@ struct ContactSystemImpl
       // false: no held feature presses at c (nothing written but the caller's resets)
       bool HeldRead(const V3 &c, const double R, const std::vector<int> &held, GroupStep::Hit &h) const override
       {
-         if (mp != nullptr)
-            return false;
+         if (mp != nullptr)   // a slide mesh (brief_heldC): ProbeSeg's part branch with its held read (GroupHeldRead), its coordinates moved by trial
+         {
+            h.np = 0;
+            h.one.s = 0.0;
+            if (!mp->GroupHeldRead(surface, c, R, trial, held, h))
+               return false;
+            h.rawReff = h.reff;
+            h.rawKb = h.kb;
+            h.rawKtb = h.ktb;
+            Held(h, R);
+            h.seg = -1;
+            return true;
+         }
          RubberContact::PeakTerms().clear();
          RubberContact::OnePeak().s = 0.0;
          thread_local std::vector<TubeProbe> plist;
@@ -3708,8 +3731,8 @@ struct ContactSystemImpl
             keptNow = *kept.kr.h;
             sh->Held(keptNow, g.ball[it.a].R);
          }
-         GroupStep::CompactRec *held = nullptr;   // step 3a piece 3: the row's held record (compact_contact, a fixed surface), ended by a settings reload or the ball placed
-         if (g.set.compactContact && sh->mp == nullptr)
+         GroupStep::CompactRec *held = nullptr;   // step 3a piece 3: the row's held record (compact_contact, a fixed surface or a slide mesh: brief_heldC), ended by a settings reload or the ball placed
+         if (g.set.compactContact && (sh->mp == nullptr || sh->HeldSlide()))
          {
             KeptHeld &kh = const_cast<SurfaceState &>(kept).held;
             if (kh.r == nullptr)
@@ -6457,7 +6480,7 @@ namespace
             f.memory = FnvSurfMemory(f.memory, it.gs);
             for (const SurfaceState &s : it.gsMore)
                f.memory = FnvSurfMemory(f.memory, s);
-            f.memory = FnvHeld(f.memory, it.gs.held);   // (step 3a piece 3: the held record; a fixed surface's: gs only)
+            f.memory = FnvHeld(f.memory, it.gs.held);   // (step 3a piece 3: the held record; a fixed surface's or a slide mesh's (one surface): gs only)
          }
       }
       for (const BallPairState &p : g_ballPairs)

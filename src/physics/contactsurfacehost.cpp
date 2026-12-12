@@ -1148,6 +1148,11 @@ RubberContact::TubeProbe CoreSurf::FeatureProbeShared(const CoreSurf::Object &o,
 {
    return FeatureProbe(o, bs, c, rho, list, c0, r, out, startPressed);
 }
+RubberContact::TubeProbe CoreSurf::FeatureProbeHeldShared(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const double rho, const std::vector<int> &held,
+                                                          std::vector<RubberContact::TubeProbe> &out)
+{
+   return FeatureProbeHeld(o, bs, c, rho, held, out);
+}
 // surface split (runs/2026-12-08-surface-split/brief_near.md): the nearest point of an object's features to the ball's centre c as a probe answer (FeatureNearest: distance and
 // normal; delta R - dist; reff by FeatReff), one copy for the fixed mesh's push-out read (ContactSurfaceHost::ProbeNearest, the ball's list) and the target's (SlideMesh::Nearest,
 // list nullptr: every feature of its own object). Not the contact read: a pressed answer there is a merged depth, not a distance (ModelStandards 6)
