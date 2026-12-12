@@ -40,7 +40,8 @@ f. From the paper (parts 2-3, 2026-12-07; for review):
    - A concave crease is one crease feature built at load (its line, its two planes, its tilt b). Each read decides in closed form from the depth
      whether it presses one patch or two (today's rule, within -12.6 / +9.5 % of an elastic half-space solve; a fixed angle per mesh cannot be
      right: the one-patch limit is b below about 0.45 sqrt(d / R)). The feature owns both contacts' friction memory (S3).
-   - KNOWN LIMIT (DECIDED with the user 2026-12-07: not modelled): two contacts on one body are independent springs; the elastic interaction of
+   - REVERSED by the user 2026-12-11 ("I don't think I ever said leave it out, I don't remember it ever being presented to me"): the cross sinking IS
+     modelled (ContactIdentityDesign 5.2 (b); runs/2026-12-09-lead28/foldblend.md). Old text: KNOWN LIMIT (DECIDED with the user 2026-12-07: not modelled): two contacts on one body are independent springs; the elastic interaction of
      nearby contacts (each sinks under the other's load, P / (pi E* s) at distance s) is left out. It matters only a fraction of a mm apart, beside
      a near-flat crease: -6.7 % of the force at 1 deg, -1 % at 5 deg at rest; most such creases are curves or one merged contact in this design.
    - Curves: a chain of 3 or more folds of one sign, each at most 22.5 deg, neighbouring curvatures within 1.5x, shared vertex normals, is a curve
