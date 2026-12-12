@@ -611,6 +611,8 @@ namespace
    // reference geometry; the level form's peaks and passes as MergeBars writes them (a single node: its one peak, as MergeBars gives it). Nothing pressed: the nearest feature's
    // distance and normal (approach, arrival, the touch prediction read it). brief_radius: that nearest read is exact within rho_n: with a list, rho_n = r - |c - c0| (the ball's query
    // c0, r: the list is complete there), none found: clear by at least rho_n (dist rho_n, delta R - rho_n, seg -1); no list (or c outside the query's volume): the tree within bs.R
+   RubberContact::TubeProbe FeaturePressed(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const CoreSurf::FeatAnswer &fa,
+                                           std::vector<RubberContact::TubeProbe> *const out);
    RubberContact::TubeProbe FeatureProbe(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const double rho, const std::vector<int> *const list,
                                          const RubberContact::V3 &c0, const double qr, std::vector<RubberContact::TubeProbe> *const out,
                                          const bool startPressed)   // (StaticSurfaceDesign 11.3 rule c: the end read of a contact pressing at its step's start, d0 > 0; every other read false)
@@ -699,6 +701,17 @@ namespace
          }
          return pr;
       }
+      return FeaturePressed(o, bs, c, fa, out);
+   }
+   // FeatureProbe's pressed tail from the feature read fa (the full read's and the held read's, FeatureProbeHeld): the merged answer, the single peak, the patch list and each
+   // patch's pieces
+   RubberContact::TubeProbe FeaturePressed(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const CoreSurf::FeatAnswer &fa,
+                                           std::vector<RubberContact::TubeProbe> *const out)
+   {
+      using RubberContact::V3;
+      using RubberContact::TubeProbe;
+      using RubberContact::PatchPieceList;
+      TubeProbe pr;
       const RubberContact::BarNode &tn = fa.nodes[fa.top];
       pr.overlap = true;
       pr.delta = fa.delta;
@@ -823,6 +836,17 @@ namespace
          }
       }
       return pr;
+   }
+   // the held read (compact_contact, the held read for any number of features): FeatureProbe over the held features (CoreSurf::FeatureReadHeld), its pressed tail; overlap
+   // false: no held feature presses at c (the caller reads in full)
+   RubberContact::TubeProbe FeatureProbeHeld(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const double rho, const std::vector<int> &held,
+                                             std::vector<RubberContact::TubeProbe> &out)
+   {
+      thread_local CoreSurf::FeatAnswer fa;
+      CoreSurf::FeatureReadHeld(o, c, bs.R, rho, fa, held);
+      if (!fa.overlap)
+         return RubberContact::TubeProbe();
+      return FeaturePressed(o, bs, c, fa, &out);
    }
    // brief_radius: the read over the ball's feature list of object k with its query's centre and radius (FeatListOf)
    RubberContact::TubeProbe FeatureProbeOf(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const double rho, const SurfaceContact &it, const int k,
@@ -3762,25 +3786,55 @@ double ContactSurfaceHost::QueryRoom(const SurfaceContact &it, const RubberConta
    return q.ext - (c - q.c0).Length() - FinderRoom(q, k);
 }
 
-// compact_contact, step 3a piece 1 (runs/2026-12-08-surface-split/brief_held1.md): the radius about c within which the region of piece id piece stays this ball's read alone
-// (CoreSurf::HeldRegionRoom over the ball's feature list of this object, its query's centre and radius; the list taken as FeatListOf does, not counted as a read); -1 none.
-// Piece 2b (brief_held3.md): an edge's or a corner's piece, CoreSurf::HeldFeatRoom the same way
-double ContactSurfaceHost::HeldRoom(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, const int piece) const
+// compact_contact, the held set once per cycle (brief_heldA2): the ball's query this cycle (FinderBallQ: its centre c0 and its travel bound reach, the list margin's TravelBound,
+// ContactSystem ReachEnergy) and its feature list of this object (taken as FeatListOf does, not counted as a read); false / null: none (not a feature read, no query)
+static const std::vector<int> *HeldListOf(const SurfaceContact &it, const int k, const bool on, RubberContact::V3 &c0, double &reach)
 {
-   if (m_surface == nullptr || !FeatOn(m_coreObj))
-      return -1.0;
    const FinderBallQ *const q = static_cast<const FinderBallQ *>(it.finderQ);
-   const int k = FinderObjIndex();
-   const std::vector<int> *const l = q != nullptr && g_finder.on && k >= 0 && k < (int)q->featPer.size() && it.qObj == k ? &q->featPer[k] : nullptr;
-   const int f = FeatOfPc(piece);
-   if (l == nullptr || f < 0)
-      return -1.0;
-   const CoreSurf::Object &o = CoreSurf::TheWorld().objs[m_coreObj];
-   if (f >= (int)o.feat.regions.size())   // step 3a piece 2b (brief_held3.md): an edge's or a corner's (the read's edge radius, as FeatureProbe's)
-      return CoreSurf::HeldFeatRoom(o, f, c, bs.R, m_set.edgeRadiusMm * 1e-3, l, *q);
-   return CoreSurf::HeldRegionRoom(o, f, c, bs.R, l, *q);
+   if (!on || q == nullptr || !g_finder.on || !q->queried || k < 0 || k >= (int)q->featPer.size() || it.qObj != k)
+      return nullptr;
+   c0 = q->c0;
+   reach = q->reach;
+   return &q->featPer[(size_t)k];
+}
+bool ContactSurfaceHost::HeldQuery(const SurfaceContact &it, RubberContact::V3 &c0, double &reach) const
+{
+   return HeldListOf(it, FinderObjIndex(), m_surface != nullptr && FeatOn(m_coreObj), c0, reach) != nullptr;
+}
+// the held set for the cycle (CoreSurf::HeldSetReach over that list, about the query's centre within R + its travel bound); the list's length, -1 none (held cleared)
+int ContactSurfaceHost::HeldSet(const RubberContact::BallSI &bs, const SurfaceContact &it, std::vector<int> &held, RubberContact::V3 &c0, double &reach) const
+{
+   held.clear();
+   const std::vector<int> *const l = HeldListOf(it, FinderObjIndex(), m_surface != nullptr && FeatOn(m_coreObj), c0, reach);
+   if (l == nullptr || !CoreSurf::HeldSetReach(CoreSurf::TheWorld().objs[m_coreObj], c0, bs.R, reach, l, held))
+      return -1;
+   return (int)l->size();
+}
+// the step-start entries of a held record (heldplan piece B): FeatureStepPieces over its held features (a hump is its edge's, listed once) with the ball's query (its region test)
+void ContactSurfaceHost::HeldStepPieces(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, const int seg, const RubberContact::RidgeStart &rs,
+                                        const std::vector<int> &held, std::vector<RubberContact::StepPiece> &out) const
+{
+   out.clear();
+   if (m_surface == nullptr || !FeatOn(m_coreObj))
+      return;
+   thread_local std::vector<int> ids;
+   ids.clear();
+   for (const int h : held)
+      if ((h & 3) != CoreSurf::kHeldHump)
+         ids.push_back(h >> 2);
+   const FinderBallQ *const q = static_cast<const FinderBallQ *>(it.finderQ);
+   FeatureStepPieces(CoreSurf::TheWorld().objs[m_coreObj], bs.R, c, seg, rs, &ids, q != nullptr && g_finder.on ? q : nullptr, out);
 }
 
+// the held read at c over the held set (heldplan 3c): ProbePatches' answer and patch list from the held features alone (FeatureProbeHeld); overlap false: none presses
+RubberContact::TubeProbe ContactSurfaceHost::HeldProbePatches(const RubberContact::BallSI &bs, const SurfaceContact &, const RubberContact::V3 &c, const std::vector<int> &held,
+                                                              std::vector<RubberContact::TubeProbe> &out) const
+{
+   RubberContact::PatchPieces().Clear();   // (as ProbePatches)
+   if (m_surface == nullptr || !FeatOn(m_coreObj) || held.empty())
+      return RubberContact::TubeProbe();
+   return FeatureProbeHeld(CoreSurf::TheWorld().objs[m_coreObj], bs, c, m_set.edgeRadiusMm * 1e-3, held, out);
+}
 // local_hit build 2 (runs/2026-12-04-localhit/build2/brief.md): the faces the ball can press while its centre moves up to reach from c are ONE plane, of normal n. The ball's
 // face query (it.Faces, the list the step-start entries are built from, StepPieces) holds every face within R + room of c (QueryRoom), so
 // with reach inside the room every face within R + reach is listed. Unlike the step-start entries (a pressed face's neighbours past an uncut edge are none), every listed face

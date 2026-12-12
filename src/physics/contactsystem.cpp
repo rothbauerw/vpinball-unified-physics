@@ -2447,8 +2447,39 @@ struct ContactSystemImpl
       bool CycleNear(const V3 &c, const double R, const double reach, GroupStep::NearList &list, int &n) const override { return mp != nullptr && mp->GroupCycleNear(surface, c, R, reach, it != nullptr ? it->lbMove : 0.0, list, n); }   // (step 2b: the part's surface move bound this cycle)
       int CycleMisses(const V3 &c, const double R, const double dq, const std::vector<int> &list) const override { return mp != nullptr ? mp->GroupCycleMisses(surface, c, R, dq, list) : 0; }
       bool FixedSurface() const override { return mp == nullptr || mp->GroupSurfaceFixed(surface); }   // (the after-step check: a static surface, or a part's that never moves)
-      double HeldRoom(const V3 &c, const int piece) const override { return mp != nullptr ? -1.0 : r->HeldRoom(bs, *it, c, piece); }   // (compact_contact step 3a pieces 1, 2b: a held region's, edge's or corner's radius)
-      double HeldReff() const override { return mp != nullptr ? 0.0 : heldReff; }   // (step 3a piece 2b: a fixed surface's held radius)
+      bool HeldQuery(V3 &c0, double &reach) const override { return mp == nullptr && r->HeldQuery(*it, c0, reach); }   // (compact_contact: the ball's query this cycle, a fixed surface's)
+      int HeldSet(std::vector<int> &held, V3 &c0, double &reach) const override   // (compact_contact: the held set for the cycle, a fixed surface's)
+      {
+         if (mp != nullptr)
+         {
+            held.clear();
+            return -1;
+         }
+         return r->HeldSet(bs, *it, held, c0, reach);
+      }
+      // the step start of a held record (heldplan piece B): StartEntries' entries over the held features alone (ContactSurface::HeldStepPieces), from Probe's answer h at c
+      void HeldStartEntries(const V3 &c, const double, const std::vector<int> &held, GroupStep::Hit &h) const override
+      {
+         if (mp != nullptr)
+            return;
+         EntriesOf(c, h, &held);
+      }
+      // the held read (compact_contact, piece A): ProbeSeg's body with the read over the held set (ContactSurface::HeldProbePatches) in place of ProbePatches, the same tail;
+      // false: no held feature presses at c (nothing written but the caller's resets)
+      bool HeldRead(const V3 &c, const double R, const std::vector<int> &held, GroupStep::Hit &h) const override
+      {
+         if (mp != nullptr)
+            return false;
+         RubberContact::PeakTerms().clear();
+         RubberContact::OnePeak().s = 0.0;
+         thread_local std::vector<TubeProbe> plist;
+         const TubeProbe pr = r->HeldProbePatches(bs, *it, c, held, plist);
+         if (!pr.overlap)
+            return false;
+         ProbeTail(pr, plist, R, h);
+         h.seg = pr.seg;
+         return true;
+      }
       bool OnePlane(const V3 &c, const double R, const double reach, const V3 &n) const override   // (local_hit build 2: a static surface's faces in reach one plane)
       {
          if (mp != nullptr)
@@ -2482,6 +2513,11 @@ struct ContactSystemImpl
       {
          if (mp != nullptr)
             return;
+         EntriesOf(c, h, nullptr);
+      }
+      // the entries from h's patches and passes: over the ball's list (held null) or a held record's features (ContactSurface::StepPieces / HeldStepPieces)
+      void EntriesOf(const V3 &c, GroupStep::Hit &h, const std::vector<int> *const held) const
+      {
          const int seg = h.seg;
          thread_local RubberContact::RidgeStart rsS;   // (the probe's own patches and passes: the ridges)
          rsS.pieces.Clear();
@@ -2498,7 +2534,10 @@ struct ContactSystemImpl
          for (int j = 0; j < h.np; j++)
             rsS.passes.push_back(h.pk[j]);
          thread_local std::vector<RubberContact::StepPiece> ent;
-         r->StepPieces(bs, *it, c, seg, rsS, ent);
+         if (held != nullptr)
+            r->HeldStepPieces(bs, *it, c, seg, rsS, *held, ent);
+         else
+            r->StepPieces(bs, *it, c, seg, rsS, ent);
          GroupStep::pieceStats.lookups++;
          GroupStep::pieceStats.entries += (long)ent.size();
          h.ne = (int)ent.size();
@@ -2528,6 +2567,11 @@ struct ContactSystemImpl
          const TubeProbe pr = r->ProbePatches(bs, *it, c, plist, startPressed);
          RubberContact::EpProbeLap(RubberContact::kEpHit);   // (VPX_EVAL_PROF: the probe's tail)
          seg = pr.seg;
+         ProbeTail(pr, plist, R, h);
+      }
+      // ProbeSeg's tail from a fixed surface's read pr and its patch list (the full read's and the held read's): the hit's fields
+      void ProbeTail(const TubeProbe &pr, const std::vector<TubeProbe> &plist, const double R, GroupStep::Hit &h) const
+      {
          h.delta = pr.overlap ? pr.delta : (pr.dist > 0.0 ? R + pr.rho - pr.dist : -1.0);
          h.gapFloor = pr.gapFloor;   // (a feature read's 'not there': its gap's floor, for the far tests)
          h.n = pr.normal;
@@ -6342,20 +6386,22 @@ namespace
       h = FnvV(h, r != nullptr && r->on);
       if (r == nullptr || !r->on)
          return h;
-      h = FnvV(h, r->region);
       h = FnvV(h, r->open);
       h = FnvV(h, r->openEnd);
       h = FnvV(h, r->touch);
-      h = FnvV(h, r->feat);
       h = FnvV(h, r->c0);
       h = FnvV(h, r->gap2);
       h = FnvV(h, r->R);
-      for (int i = 0; i < 2; i++)
-         h = FnvV(h, r->v[i]);
-      h = FnvV(h, r->H.delta);
-      h = FnvV(h, r->H.n);
-      h = FnvV(h, r->H.seg);
-      h = FnvV(h, r->H.npc > 0 ? r->H.pc[0] : -1);
+      h = FnvV(h, (int)r->held.size());   // (the held set: its features and roles, heldplan risk 3)
+      for (const int x : r->held)
+         h = FnvV(h, x);
+      if (r->open)   // (an open record's answer: its start read)
+      {
+         h = FnvV(h, r->H.delta);
+         h = FnvV(h, r->H.n);
+         h = FnvV(h, r->H.seg);
+         h = FnvV(h, r->H.npc > 0 ? r->H.pc[0] : -1);
+      }
       h = FnvV(h, k.epoch);
       return h;
    }

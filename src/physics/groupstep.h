@@ -524,11 +524,13 @@ namespace GroupStep
          return *this;
       }
    };
-   // compact_contact's record of one item (Group::CompactBegin; its fields there). Step 3a piece 3 (brief_held4.md, StaticSurfaceDesign 11.5): a held record (region, edge, corner,
+   // compact_contact's record of one item (Group::CompactBegin; its fields there). Step 3a piece 3 (brief_held4.md, StaticSurfaceDesign 11.5): a held record (held set,
    // open) is a fixed surface contact's kept state between steps and cycles (SurfaceState::held, owned there; the group binds it, SetShapeItem), built only after an event: none yet,
-   // touching changed (touch), a trial outside its radius, the ball placed or the settings reloaded (contactsystem.cpp at the bind); the ball's radius R and, for an edge or a corner,
-   // the touch's held radius are inputs too
-   struct CompactRec { bool on = false, region = false, open = false, openEnd = false, touch = false; char feat = 0; Hit H; V3 c0, v[2]; double gap2 = 0.0, R = 0.0; };
+   // touching changed (touch), a trial outside its reach, the ball placed or the settings reloaded (contactsystem.cpp at the bind); the ball's radius R is an input too
+   // the held read for any number of features (heldplan 3a of 2026-12-11; brief_heldA2: taken once per cycle): held, the held set (id * 4 + role in the read's node order,
+   // Shape::HeldSet: every listed feature within R + reach of c0; no count limit, its storage reused by the record), c0 and gap2 = reach^2 the ball's query centre and travel
+   // bound that cycle; H an open record's start read; heldNow: this Eval's end and mid reads were both held (CompactOn; not the record's state)
+   struct CompactRec { bool on = false, open = false, openEnd = false, touch = false, heldNow = false; Hit H; V3 c0; double gap2 = 0.0, R = 0.0; std::vector<int> held; };
    // peak_slope (plan runs/2026-11-22-per-peak 2.5a): the merged depth's Hessian for a level form of peaks and passes, e = s25^0.4, s25 = sum s_i d_i^2.5:
    // H = (M - 1.5 e^0.5 gm gm^T) / e^1.5, M = sum s_i (1.5 d_i^0.5 n_i n_i^T - d_i^1.5 (I - n_i n_i^T - t_i t_i^T) / r_i) (r_i = 0: n_i does not turn; t_i a line piece's axis), gm the merged depth's gradient on
    // the ball's centre (-n grad). One peak with no turn: M = 1.5 d^0.5 n n^T = 1.5 e^0.5 gm gm^T, H = 0 (to the rounding of e = (d^2.5)^0.4). False: no pressed sum.
@@ -678,11 +680,18 @@ namespace GroupStep
       virtual bool RestCentre(const V3 & /*c*/, const double * /*move*/, V3 & /*out*/) const { return false; }
       // a part's surface that never moves (a bumper's body, a disc turning about its own axis): the after-step check takes it as a fixed surface (brief_aftercheck rule 2); a static shape is fixed by its part < 0
       virtual bool FixedSurface() const { return false; }
-      // compact_contact, step 3a piece 1: a static mesh read by its features whose read at c presses the region of piece id piece alone: how far the ball's centre may move from c
-      // with that region still its read alone, its foot inside it (ContactSurface::HeldRoom); <= 0 none
-      virtual double HeldRoom(const V3 & /*c*/, int /*piece*/) const { return -1.0; }
-      // step 3a piece 2b: the radius this touch holds (SurfaceShape::heldReff: a fixed surface touching at the cycle's start); 0 none (its read's radius then moves with c)
-      virtual double HeldReff() const { return 0.0; }
+      // compact_contact, the held read for any number of features (brief_heldA2: the set taken once per cycle): a static mesh read by its features. HeldQuery: the ball's query
+      // this cycle, its centre c0 and travel bound reach (false: none). HeldSet: the held set (held: id * 4 + role, every listed feature within R + reach of c0) with c0 and
+      // reach (ContactSurface::HeldSet); the list's length, -1 none. HeldRead: Probe's answer at c over the held set (ContactSurface::HeldProbePatches, then Probe's own tail);
+      // false: no held feature presses at c (the caller reads in full). HeldStartEntries: StartEntries over the held features alone (heldplan piece B)
+      virtual bool HeldQuery(V3 & /*c0*/, double & /*reach*/) const { return false; }
+      virtual int HeldSet(std::vector<int> &held, V3 & /*c0*/, double & /*reach*/) const
+      {
+         held.clear();
+         return -1;
+      }
+      virtual bool HeldRead(const V3 & /*c*/, double /*R*/, const std::vector<int> & /*held*/, Hit & /*h*/) const { return false; }
+      virtual void HeldStartEntries(const V3 &, const double, const std::vector<int> &, Hit &) const {}
       // local_hit build 2: every face the ball (radius R, centre c) can press while its centre moves up to reach is ONE plane of normal n (ContactSurface::OnePlane); false:
       // not one plane or unknown. Floor: a surface a ball rests on (the playfield; the local_hit counters' hit kinds)
       virtual bool OnePlane(const V3 & /*c*/, double /*R*/, double /*reach*/, const V3 & /*n*/) const { return false; }
@@ -845,10 +854,10 @@ namespace GroupStep
       // lastingRule ([Contact] lasting_rule): a ball contact that cannot open in its next vibration (E_vib < E_unload) sets no step limit by its clock (ChooseStep). false = today's steady test
       bool lastingRule = false;   // default off (user 2026-12-05, until decided)
       // compactContact ([Contact] compact_contact; step 3a piece 1, StaticSurfaceDesign 11, runs/2026-12-08-surface-split/brief_held1.md): with static_features, a ball pressed on
-      // one flat region of a static mesh at the attempt's start (CompactBegin) is read by the exact linear shift of that region's plane within its radius (Shape::HeldRoom; CompactRead)
-      // and takes one friction group with no patch work (Eval); piece 2 (brief_held2.md): a fixed
-      // surface pressing nothing at the start answers open with no read while the trial stays within its start gap (CompactBegin); piece 2b (brief_held3.md): one edge or one corner
-      // pressed alone by its closed form within its radius, the friction today's (CompactRead). false = today's reads
+      // static mesh at the attempt's start (CompactBegin) is read over its held set (any number of features, heldplan 3 of 2026-12-11; taken once per cycle, brief_heldA2) within
+      // the cycle's reach (Shape::HeldSet, HeldRead; CompactRead), its step starts too (HeldStart, HeldEntries), one region alone in reach with one friction group and no patch
+      // work (CompactOn); piece 2 (brief_held2.md): a fixed surface pressing nothing at the start
+      // answers open with no read while the trial stays within its start gap (CompactBegin). false = today's reads
       bool compactContact = true;   // default on while tested (step 3a pieces 1, 2, 2b; DevelopmentRules 6)
       // hitEvent ([Contact] hit_event; runs/2026-11-23-long-step/design.md 3.11 F1-F4): a predicted touch ends the group step at gap 0 (ChooseStep, TouchEnd); its hit is stepped
       // through as an event (EventRun: the whole group at tc / hitPoints per point, no step choice inside, a touch inside landed on its point and joined) until every member is open
@@ -5869,14 +5878,15 @@ namespace GroupStep
       std::vector<char> lhNew;
       std::vector<int> lhNearK;
       std::vector<double> lhNearD;
-      // compact_contact, step 3a piece 1: region, an item pressed on a static mesh's ONE flat region read by its features at the attempt's start. H its start read (no entries), c0
-      // ball a's centre there, gap2 the square of how far the centre may move from c0 with that region still its read alone (Shape::HeldRoom; CompactBegin); off once a read leaves it
-      // step 3a piece 2 (brief_held2.md, lead 26): open, a fixed surface pressing nothing at the attempt's start, gap0 = -d0 its start read's gap (the nearest listed point's distance
-      // less R, within the list's completeness: the unpressed read, FeatureProbe's rho_n); openEnd: its end read open too (no touch prediction reads its end gap's value)
-      // step 3a piece 2b (brief_held3.md, lead 26): feat 1 an edge (v[0], v[1] its ends), 2 a corner (v[0] its vertex), pressed alone at the start, read by its closed form at the
-      // ball's radius R within its radius (Shape::HeldRoom); the friction keeps today's path (CompactOn false)
-      // (CompactRec: namespace scope.) Step 3a piece 3: item k's record is cpP[k], a fixed surface's kept one bound by
-      // SetShapeItem, else (null) the group's own cpOwn[k], reset at Configure
+      // compact_contact (StaticSurfaceDesign 11, step 3a; the held read for any number of features, heldplan 3 of 2026-12-11, piece A): an item's record (CompactRec, namespace
+      // scope; its fields there). Held: a fixed surface pressed at the attempt's start, read by its features: its held set taken once per cycle (brief_heldA2; Shape::HeldSet:
+      // every listed feature the ball can reach this cycle, no count limit), c0 the ball's query centre, gap2 the square of its travel bound; each end and mid read is the read
+      // over that set (Shape::HeldRead: each held feature's own test, its node, the merge and patches every round; no list walk) while the trial stays within the cycle's reach;
+      // outside it the record ends (today's read for the rest of the attempt, counted: a fault of the reach bound); a trial where no held feature presses takes today's read
+      // (counted). The step's start: the written result or the held read, its entries over the held set (HeldEntries, HeldStart). Open (step 3a piece 2, brief_held2.md):
+      // a fixed surface pressing nothing at the attempt's start, gap0 = -d0 its start read's gap (the nearest listed point's distance less R, within the list's completeness: the
+      // unpressed read, FeatureProbe's rho_n), H that read; openEnd: its end read open too (no touch prediction reads its end gap's value). Step 3a piece 3: item k's record is
+      // cpP[k], a fixed surface's kept one bound by SetShapeItem, else (null) the group's own cpOwn[k], reset at Configure
       mutable Buf<CompactRec *> cpP;
       mutable std::vector<CompactRec> cpOwn;
       CompactRec &Rec(const int k) const
@@ -5888,44 +5898,31 @@ namespace GroupStep
             cpOwn.resize((size_t)ni);
          return cpOwn[(size_t)k];
       }
-      // step 3a piece 3: a held record (region, edge, corner; open never: built per step) stands at ball positions bs: on, its item's touch state and ball radius those it was built with (an edge's or a
-      // corner's held radius too), and the centre within its radius (|c - c0| < gap: the same one comparison as its reads)
-      bool HeldKeep(const int k, const CompactRec &r, const Ball *bs) const
+      // step 3a piece 3: a held record (open never: built per step) stands at ball positions bs: on, its item's touch state and ball radius those it was built with, the ball's
+      // query this cycle the one it was taken from (brief_heldA2: once per cycle) and the centre within its reach (|c - c0| < reach: the same one comparison as its reads).
+      // why (optional, where it does not stand): 1 a new cycle's query, 2 touch or radius changed, 3 the centre outside the reach
+      bool HeldKeep(const int k, const CompactRec &r, const Ball *bs, int *const why = nullptr) const
       {
-         if (!r.on || r.open || !(r.region || r.feat != 0))   // (lead review of phase 1: an open record is built again at every step's start from its fresh read, held2's rule:
-            return false;                                     // touch prediction reads its gap's value there, so that read stays a full read)
+         if (!r.on || r.open || r.held.empty())   // (lead review of phase 1: an open record is built again at every step's start from its fresh read, held2's rule:
+            return false;                         // touch prediction reads its gap's value there, so that read stays a full read)
          const Item &it = item[k];
-         if (it.touching != r.touch || bs[it.a].R != r.R || (!r.open && it.pmMulti) || (r.feat != 0 && shape[it.s]->HeldReff() != r.H.reff))
-            return false;
-         const V3 a = bs[it.a].c - r.c0;
-         return a.Dot(a) < r.gap2;
-      }
-      // step 3a piece 3 (brief_held5.md item 2): at a step's start, a carried held record whose remaining radius (gap - |c - c0|) is below the step's possible move is ended here, so
-      // the step's start read is the full read and CompactBegin builds the record again from it, centred here (counted). The step's possible move: the ball's cycle query volume
-      // (FinderCycleStart: centre cycC0, radius cycReach, at least the grouping's energy travel reachS; moved by CycleStillInside) holds the ball for the whole cycle, so a step
-      // from c moves it at most cycReach + |c - cycC0|. Not a correctness bound (a trial outside the radius falls back, counted): it only decides when the record is rebuilt
-      void HeldRefresh(const int k) const
-      {
-         if (!set.compactContact || !cycOn)
-            return;
-         const Item &it = item[k];
-         if (it.a < 0 || (size_t)it.a >= cycC0.size() || (size_t)it.a >= cycReach.size())
-            return;
-         CompactRec &r = Rec(k);
-         if (!HeldKeep(k, r, ball))
-            return;
-         const V3 c = ball[it.a].c;
-         const double left = std::sqrt(r.gap2) - (c - r.c0).Length();
-         const double move = cycReach[(size_t)it.a] + (c - cycC0[(size_t)it.a]).Length();
-         if (left >= move)
-            return;
-         r.on = false;
-         static std::atomic<long long> nRe { 0 };
-         CpCount(nRe, 1, "held records rebuilt at a step's start (remaining radius below the step's move bound; brief_held5.md item 2)", pfMs);
+         int w = 0;
+         V3 qc;
+         double qr = 0.0;
+         if (it.touching != r.touch || bs[it.a].R != r.R)
+            w = 2;
+         else if (!shape[it.s]->HeldQuery(qc, qr) || !(qc.x == r.c0.x && qc.y == r.c0.y && qc.z == r.c0.z) || !(qr * qr == r.gap2))
+            w = 1;
+         else if (const V3 a = bs[it.a].c - r.c0; !(a.Dot(a) < r.gap2))
+            w = 3;
+         if (why != nullptr)
+            *why = w;
+         return w == 0;
       }
       static bool CompactCheckOn() { static const bool on = []() { const char *const e = getenv("VPX_COMPACT_CHECK"); return e != nullptr && atoi(e) != 0; }(); return on; }
-      // VPX_COMPACT_CHECK (step 3a piece 1): a fixed surface's end + mid read pairs while compact_contact is on: 0 compact, 1 full (by the surface's read, those after a fall back
-      // included), 2 fell back (a record ended by a trial outside its radius or face), 3 open (piece 2: both open, or the mid open and the end read); logged together at 1, 2, 4, ... of their sum
+      // VPX_COMPACT_CHECK (step 3a piece 1): a fixed surface's end + mid read pairs while compact_contact is on: 0 held (both), 1 full (by the surface's read, those after a fall
+      // back and those with a read where no held feature pressed included), 2 fell back (a record ended by a trial outside its radius), 3 open (piece 2: both open, or the mid open
+      // and the end read); logged together at 1, 2, 4, ... of their sum
       static void CpTally(const int i, const unsigned ms)
       {
          static std::atomic<long long> n[4];
@@ -5943,40 +5940,35 @@ namespace GroupStep
          if (was == 0 || (c ^ was) > was)
             PLOGI << "compact_contact: " << c << " " << what << " (table time " << ms << " ms)";
       }
-      // compact_contact: item k's record from its start read h0 (fromNow: the step-start read with the other pieces' entries): open, ONE flat region, ONE edge or ONE corner
-      // (each below), no union, peaks, columns, per-patch zero or groups carried from the last step; the check mode tests each against today's read (VPX_COMPACT_CHECK)
+      // compact_contact: item k's record from its start read h0 (fromNow: the step-start read with the other pieces' entries): open (below) or held: a fixed surface touching
+      // and pressed at the start (any patches and pieces; no union, no columns), its held set for the cycle from the surface (Shape::HeldSet: every listed feature within R +
+      // the cycle's travel bound of the ball's query centre), kept while the cycle's query and the touch stand (HeldKeep). The check mode tests every read against today's (VPX_COMPACT_CHECK)
       void CompactBegin(const int k, const Hit &h0, const bool fromNow)
       {
          CompactRec &r = Rec(k);
          const Item &it = item[k];
-         static std::atomic<long long> nKept { 0 }, nEnd { 0 }, nBuilt { 0 };
-         if (set.compactContact && HeldKeep(k, r, ball))   // step 3a piece 3: a held record carried over (no event since it was built): kept, not built again
+         static std::atomic<long long> nKept { 0 }, nEnd { 0 }, nCyc { 0 }, nOut { 0 }, nBuilt { 0 }, nList { 0 }, nFeat { 0 }, nNone { 0 };
+         int why = 0;
+         if (set.compactContact && HeldKeep(k, r, ball, &why))   // step 3a piece 3: a held record carried over (no event since it was built): kept, not built again
          {
             CpCount(nKept, 1, "held records carried over at an attempt's start (step 3a piece 3)", pfMs);
             return;
          }
-         if (r.on && (r.region || r.feat != 0))
-            CpCount(nEnd, 1, "held records ended at an attempt's start (touch changed, centre outside the radius, ball radius or held radius changed)", pfMs);
+         if (r.on && !r.open)
+            CpCount(why == 1 ? nCyc : why == 3 ? nOut : nEnd, 1,
+                    why == 1   ? "held records ended at an attempt's start by a new cycle's query (taken again once per cycle)"
+                    : why == 3 ? "held records ended at an attempt's start with the ball outside its cycle's reach (a fault of the reach bound; target 0)"
+                               : "held records ended at an attempt's start (touch changed, ball radius changed)",
+                    pfMs);
          r.on = false;
          r.open = false;
          r.openEnd = false;   // (every field a record is hashed by is set at every build, none left from an earlier record: brief_snap.md item 1)
-         r.region = false;
-         r.feat = 0;
-         r.v[0] = r.v[1] = V3();
+         r.heldNow = false;
+         r.held.clear();
          r.touch = it.touching;
          r.R = ball[it.a].R;
          if (!set.compactContact || !fromNow)
             return;
-         struct Built   // (step 3a piece 3: a held record built here is counted)
-         {
-            const CompactRec &r;
-            const unsigned ms;
-            ~Built()
-            {
-               if (r.on && (r.region || r.feat != 0))
-                  CpCount(nBuilt, 1, "held records built, region / edge / corner (step 3a piece 3; open: built per step, not counted)", ms);
-            }
-         } built { r, pfMs };
          // step 3a piece 2, open (brief_held2.md; lead 26): a fixed surface not touching whose start read presses nothing, gap0 = -d0 > 0 (its nearest listed point's distance
          // less R; the list's completeness inside it: FeatureProbe's rho_n; -1 the probe's 'not there', not taken). A distance is 1-Lipschitz in c, so while |c - c0| < gap0 every
          // point of the surface is farther than R from c and the read presses nothing: its answer is open with no read (Eval takes it off on d1, dm <= 0, as the full read's).
@@ -5990,130 +5982,93 @@ namespace GroupStep
             r.on = true;
             r.open = true;
             r.openEnd = !tp;
-            r.region = false;
             r.H = h0;
             r.H.ne = 0;
             r.c0 = ball[it.a].c;
             r.gap2 = h0.delta * h0.delta;
             return;
          }
-         if (it.b >= 0 || it.s < 0 || !it.touching || it.pmMulti || shape[it.s] == nullptr || shape[it.s]->part >= 0)
+         if (it.b >= 0 || it.s < 0 || !it.touching || shape[it.s] == nullptr || shape[it.s]->part >= 0)
             return;
          if (eventMode && k < (int)evFz.size() && evFz[(size_t)k].on)
             return;
-         if (!(h0.delta > 0.0) || h0.npat != 1 || h0.npc != 1 || h0.pc[0] < 0 || h0.np != 0 || h0.nt != 0 || h0.nc != 0 || h0.grad != 1.0 || !(h0.pat[0].d > 0.0) || h0.pat[0].pn != 1)
+         if (!(h0.delta > 0.0) || h0.nt != 0 || h0.nc != 0)
             return;
-         const RubberContact::PieceGeo &g = h0.pd[0].g;
-         if (g.kind == 1 || g.kind == 2)   // step 3a piece 2b (brief_held3.md): ONE edge (kind 1, its segment) or ONE corner (kind 2, its point; a ring span's kind 2 the host refuses),
-         {                                 // its single peak (no own Hessian), the touch's held radius: the read's closed form within HeldRoom (CompactRead)
-            const double hr = shape[it.s]->HeldReff();
-            if (!(hr > 0.0) || h0.reff != hr || h0.one.s != 1.0 || h0.one.own >= 0 || h0.nh != 0 || h0.pat[0].grad != 1.0)
-               return;
-            const V3 c0 = ball[it.a].c;
-            const double gap = shape[it.s]->HeldRoom(c0, h0.pc[0]);
-            if (!(gap > 0.0))
-               return;
-            r.on = true;
-            r.region = false;
-            r.feat = (char)g.kind;
-            r.H = h0;
-            r.H.ne = 0;
-            r.c0 = c0;
-            r.gap2 = gap * gap;
-            r.R = ball[it.a].R;
-            r.v[0] = g.a;
-            r.v[1] = g.b;
+         // brief_heldA2: the set for the cycle, every listed feature within R + reach of the ball's query centre c0 (reach: the cycle's travel bound); the ball within it
+         V3 c0;
+         double reach = 0.0;
+         const int nl = shape[it.s]->HeldSet(r.held, c0, reach);
+         const V3 a = ball[it.a].c - c0;
+         if (nl < 0 || r.held.empty() || !(a.Dot(a) < reach * reach))
+         {
+            r.held.clear();
+            CpCount(nNone, 1, "held records not built (no list, a groove or curved feature in reach, none in reach, or the ball outside its cycle's reach)", pfMs);
             return;
          }
-         // step 3a piece 1 (StaticSurfaceDesign 11, brief_held1.md): ONE flat region (kind 4, static_features), the read's normal the region's (its inside); its depth
-         // d0 - n . (c - c0) exact while the read stays the region alone, its foot inside it: |c - c0| below HeldRoom (its outline, the other listed features, the list's reach)
-         if (g.kind != 4 || h0.curvDist != 0.0)
-            return;
-         if (g.reg == nullptr || std::fabs(g.reg->n.Dot(h0.n)) < 1.0 - 1e-9)
-            return;
-         const V3 c0 = ball[it.a].c;
-         const double gap = shape[it.s]->HeldRoom(c0, h0.pc[0]);
-         if (!(gap > 0.0))
-            return;
          r.on = true;
-         r.region = true;
-         r.H = h0;
-         r.H.ne = 0;
          r.c0 = c0;
-         r.gap2 = gap * gap;
+         r.gap2 = reach * reach;
+         CpCount(nBuilt, 1, "held records built (open: built per step, not counted)", pfMs);
+         CpCount(nList, nl, "listed features of the object at the held builds (sum)", pfMs);
+         CpCount(nFeat, (long long)r.held.size(), "held features in the records built (sum, humps included)", pfMs);
       }
-      // compact_contact: item k's reads at this move were compact (its record on at these positions; a read outside its region turns it off)
+      // compact_contact: item k's reads at this move were compact: a held record of one region alone in the cycle's reach (role 0, CoreSurf::kHeldRegion), both reads held this Eval (heldNow), the
+      // item's last step with one friction group (!pmMulti): one patch, one piece at the start, end and middle, so one friction group and no patch work (heldplan 3e)
       bool CompactOn(const int k) const
       {
          if (!set.compactContact)
             return false;
-         const CompactRec &r = Rec(k);   // (step 3a piece 3: a region's record held across steps)
-         return r.on && r.region && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on);
+         const CompactRec &r = Rec(k);
+         return r.on && r.heldNow && r.held.size() == 1 && (r.held[0] & 3) == 0 && !item[k].pmMulti && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on);
       }
-      // compact_contact: item k's read at the trial positions bs from its record (FrozenShift's arithmetic with no columns: each depth by its own normal); false = outside the
-      // record's region (today's read takes it)
-      bool CompactRead(const int k, const Ball *bs, Hit &h) const
+      // a probe's resets of a kept and reused hit (Probe's, and the held read's before it writes)
+      static void ProbeClear(Hit &hp)
+      {
+         hp.ne = 0;   // (step pieces: hits are kept and reused; only ProbeStart writes entries)
+         hp.kb = 0.0;
+         hp.ktb = 0.0;
+         hp.nc = 0;   // (hits are kept and reused: a fixed surface writes no columns, and must not inherit a carried one's)
+         hp.nh = 0;   // (the turning term's block: only the jet bumper's probes write it, skirt, ring and centre body)
+         hp.npat = 0;   // (patch_friction: a static surface writes its patches)
+         hp.one.s = 0.0;   // (push_average: a static surface writes its single peak)
+         hp.gapFloor = -1.0;   // (a static surface's 'not there' writes its gap's floor)
+         hp.off = false;       // (a switched-off surface says so)
+      }
+      // compact_contact: item k's read at the trial positions bs from its held record (Shape::HeldRead over its held set): 0 outside the cycle's reach (today's read takes it,
+      // the record ends), 1 the held read in h, 2 inside it but no held feature presses (today's read for this trial). Counted: the held features tested and those pressing
+      int CompactRead(const int k, const Ball *bs, Hit &h) const
       {
          const CompactRec &r = Rec(k);
-         const V3 c = bs[item[k].a].c;
-         const V3 a = c - r.c0;
+         const Item &it = item[k];
+         const Ball &A = bs[it.a];
+         const V3 a = A.c - r.c0;
          if (!(a.Dot(a) < r.gap2))
-            return false;
-         if (r.feat != 0)   // step 3a piece 2b: an edge's or a corner's closed form, the same arithmetic as FeatureRead / FeatureProbe / ProbeSeg (depth, normal, turning distance)
-         {
-            const V3 q = r.feat == 1 ? RubberContact::SegNearest(r.v[0], r.v[1], c) : r.v[0], dv = c - q;
-            const double dist = dv.Length(), d = r.R - dist;
-            const V3 n = dv / dist;
-            h = r.H;
-            h.n = n;
-            if (d > 0.0)   // pressed: its one node (FeatureRead's add), one patch, one piece; curvDist the probe's R - node depth
-            {
-               h.delta = d;
-               h.one.d = d;
-               h.one.r = dist;
-               h.one.n = n;
-               h.pat[0].d = d;
-               h.pat[0].n = n;
-               h.pd[0].d = d;
-               h.pd[0].n = n;
-               if (h.curvDist != 0.0)
-                  h.curvDist = r.R - d;
-               return true;
-            }
-            h.delta = r.R - dist;   // not pressed: FeatureProbe's nearest read of this feature (no patches, no peak; its seg the same); another listed feature may be the nearer one
-            h.npat = 0;             // there (not compared: both open)
-            h.npc = 0;
-            h.one.s = 0.0;
-            if (h.curvDist != 0.0)
-               h.curvDist = dist;
-            return true;
-         }
-         h = r.H;
-         h.delta += h.grad * -h.n.Dot(a);
-         const V3 rel = a * -1.0;
-         if (h.one.s != 0.0)
-            h.one.d += h.one.n.Dot(rel);
-         for (int j = 0; j < h.npat; j++)
-            h.pat[j].d += h.pat[j].grad * h.pat[j].n.Dot(rel);
-         for (int j = 0; j < h.npc; j++)
-            if (h.pd[j].d != -1.0)   // (-1: no data)
-               h.pd[j].d += h.pd[j].n.Dot(rel);
-         return true;
+            return 0;
+         ProbeClear(h);
+         const bool on = shape[it.s]->HeldRead(A.c, A.R, r.held, h);
+         static std::atomic<long long> nRd { 0 }, nTest { 0 }, nPress { 0 };
+         CpCount(nRd, 1, "held reads (end, mid, step and cycle starts)", pfMs);
+         CpCount(nTest, (long long)r.held.size(), "held features tested in the held reads (sum, humps included)", pfMs);
+         CpCount(nPress, on ? (long long)h.npc : 0, "held features pressing in the held reads (sum of pieces, humps included)", pfMs);
+         return on ? 1 : 2;
       }
+      // the check class of a held read h: 0 one piece, 2 several pieces in one patch, 3 several patches (1: open)
+      static int HeldClass(const Hit &h) { return h.npat > 1 ? 3 : h.npc > 1 ? 2 : 0; }
       // step 3a piece 3 (brief_held4.md): item k's read at the positions now (a step's start, SlowForces; the cycle's start, SetShapeItem: anyTouch, its touch state not set yet) IS
-      // its held record's read while the record stands (HeldKeep): no full read, no step pieces (entries none: no other feature presses within the radius). A region, an edge or a
-      // corner only: an open item's start read stays a read (touch prediction reads its gap's value). False: none, today's read
+      // its held record's read while the record stands (HeldKeep; the cycle's start: the last cycle's record, its set exact within its reach): no full read. Heldplan piece B
+      // (brief_heldA2): every record, a step start's entries over its held set (Shape::HeldStartEntries); the cycle start's read writes none (as Probe's). An open item's start read
+      // stays a read (touch prediction reads its gap's value). False: none, today's read
       bool HeldStart(const int k, Hit &h, const bool anyTouch = false) const
       {
          if (!set.compactContact)
             return false;
          CompactRec &r = Rec(k);
-         if (!r.on || r.open || (!r.region && r.feat == 0))
+         if (!r.on || r.open)
             return false;
          const Item &it = item[k];
          if (anyTouch)   // (the cycle's start: the touch state comes from this read; the record's radius makes its depth's sign the full read's)
          {
-            if (ball[it.a].R != r.R || (r.feat != 0 && shape[it.s]->HeldReff() != r.H.reff))
+            if (ball[it.a].R != r.R)
                return false;
             const V3 a = ball[it.a].c - r.c0;
             if (!(a.Dot(a) < r.gap2))
@@ -6121,21 +6076,45 @@ namespace GroupStep
          }
          else if (!HeldKeep(k, r, ball))
             return false;
-         if (!CompactRead(k, ball, h))
+         if (CompactRead(k, ball, h) != 1)
             return false;
          static std::atomic<long long> nStart { 0 };
          CpCount(nStart, 1, "held start reads (step 3a piece 3; cycle starts and step starts)", pfMs);
+         if (!anyTouch)
+            shape[it.s]->HeldStartEntries(ball[it.a].c, ball[it.a].R, r.held, h);
          if (CompactCheckOn())
-            CompactCheck(it, ball, h, anyTouch ? "cycle start" : "step start", r.feat == 1 ? 2 : r.feat == 2 ? 3 : 0);
+            CompactCheck(it, ball, h, anyTouch ? "cycle start" : "step start", HeldClass(h), !anyTouch);
          return true;
       }
-      // step 3a piece 2b (brief_held3.md): the first field the Eval reads in which hit a differs from hit b (lengths by more than 1e-12 m, unit vectors and the gradient by more
-      // than 1e-9, counts, ids and signs exactly), null none: depth, normal, gradient, held radius, turning distance, the one-peak terms (s, d, r, n, t, k2, own), the counts
-      // (peaks, Hessian, terms, columns, patches, pieces), each patch's depth, normal, gradient and pieces, each piece's id, depth and normal, the seg
+      // heldplan piece B (brief_heldA2): item k's step-start entries from its written result h over its held set (the record standing at the positions now: HeldKeep), in place
+      // of the list's (StartEntries); false: no record, the list's
+      bool HeldEntries(const int k, Hit &h) const
+      {
+         if (!set.compactContact)
+            return false;
+         const CompactRec &r = Rec(k);
+         if (!HeldKeep(k, r, ball))
+            return false;
+         const Item &it = item[k];
+         shape[it.s]->HeldStartEntries(ball[it.a].c, ball[it.a].R, r.held, h);
+         static std::atomic<long long> nEnt { 0 };
+         CpCount(nEnt, 1, "held step starts from a written result (entries over the held set)", pfMs);
+         if (CompactCheckOn())
+            CompactCheck(it, ball, h, "step start (written)", HeldClass(h), true);
+         return true;
+      }
+      // the first field in which hit a differs from hit b, null none (lengths by more than 1e-12 m, unit vectors and the gradient by more than 1e-9, counts, ids, signs and
+      // kinds exactly): every field the static read writes (SurfaceShape::ProbeTail, HitPatches, Held): depth, normal, gradient, the radius raw and held, kb, ktb, turning
+      // distance, the gap's floor, the counts (peaks, Hessian, terms, columns, patches, pieces), each peak and pass term (s, d, r, n, t, k2, own) or the one peak, each patch's
+      // depth, normal, gradient, pieces and its deepest piece's geometry (gk, ga, gb, gc, ktG, ktW, ktS), each piece's id, depth, normal, geometry and neighbours, the seg
       static const char *HeldDiff(const Hit &a, const Hit &b)
       {
          const auto L = [](const double x, const double y) { return !(std::fabs(x - y) <= 1e-12); };
          const auto U = [](const V3 &x, const V3 &y) { return !((x - y).Length() <= 1e-9); };
+         const auto P = [](const V3 &x, const V3 &y) { return !((x - y).Length() <= 1e-12); };
+         const auto T = [&](const RubberContact::PeakTerm &x, const RubberContact::PeakTerm &y) {
+            return x.s != y.s || L(x.d, y.d) || L(x.r, y.r) || U(x.n, y.n) || U(x.t, y.t) || L(x.k2, y.k2) || (x.own >= 0) != (y.own >= 0);
+         };
          if (L(a.delta, b.delta))
             return "delta";
          if (U(a.n, b.n))
@@ -6144,65 +6123,67 @@ namespace GroupStep
             return "grad";
          if (L(a.reff, b.reff))
             return "reff";
+         if (L(a.rawReff, b.rawReff))
+            return "rawReff";
+         if (L(a.kb, b.kb) || L(a.ktb, b.ktb))
+            return "kb / ktb";
          if (L(a.curvDist, b.curvDist))
             return "curvDist";
+         if (L(a.gapFloor, b.gapFloor))
+            return "gapFloor";
          if (a.np != b.np || a.nh != b.nh || a.nt != b.nt || a.nc != b.nc)
             return "np / nh / nt / nc";
-         if (a.one.s != b.one.s)
-            return "one.s";
-         if (a.one.s != 0.0)
-         {
-            if (L(a.one.d, b.one.d))
-               return "one.d";
-            if (L(a.one.r, b.one.r))
-               return "one.r";
-            if (U(a.one.n, b.one.n))
-               return "one.n";
-            if (U(a.one.t, b.one.t))
-               return "one.t";
-            if (L(a.one.k2, b.one.k2))
-               return "one.k2";
-            if ((a.one.own >= 0) != (b.one.own >= 0))
-               return "one.own";
-         }
+         if (a.np == 0 && T(a.one, b.one))
+            return "one";
+         for (int j = 0; j < a.np; j++)
+            if (T(a.pk[j], b.pk[j]))
+               return "pk";
          if (a.npat != b.npat || a.npc != b.npc)
             return "patches / pieces";
          for (int j = 0; j < a.npat; j++)
          {
-            if (L(a.pat[j].d, b.pat[j].d))
+            const HitPatch &x = a.pat[j], &y = b.pat[j];
+            if (L(x.d, y.d))
                return "patch d";
-            if (U(a.pat[j].n, b.pat[j].n))
+            if (U(x.n, y.n))
                return "patch n";
-            if (!(std::fabs(a.pat[j].grad - b.pat[j].grad) <= 1e-9))
+            if (!(std::fabs(x.grad - y.grad) <= 1e-9))
                return "patch grad";
-            if (a.pat[j].p0 != b.pat[j].p0 || a.pat[j].pn != b.pat[j].pn || a.pat[j].gk != b.pat[j].gk)
-               return "patch pieces / geometry";
+            if (x.p0 != y.p0 || x.pn != y.pn)
+               return "patch pieces";
+            if (x.gk != y.gk || P(x.ga, y.ga) || P(x.gb, y.gb) || x.gc != y.gc || x.ktG != y.ktG || L(x.ktW, y.ktW) || L(x.ktS, y.ktS))
+               return "patch geometry";
          }
          for (int j = 0; j < a.npc; j++)
          {
+            const RubberContact::PieceData &x = a.pd[j], &y = b.pd[j];
             if (a.pc[j] != b.pc[j])
                return "piece id";
-            if (L(a.pd[j].d, b.pd[j].d))
+            if (L(x.d, y.d))
                return "piece d";
-            if (U(a.pd[j].n, b.pd[j].n))
+            if (U(x.n, y.n))
                return "piece n";
+            if (x.g.kind != y.g.kind || P(x.g.a, y.g.a) || P(x.g.b, y.g.b) || P(x.g.c, y.g.c) || x.g.reg != y.g.reg || x.g.cur != y.g.cur)
+               return "piece geometry";
+            if (x.nbA != y.nbA || x.nbB != y.nbB || x.nbC != y.nbC || x.nbD != y.nbD)
+               return "piece neighbours";
          }
          if (a.seg != b.seg)
             return "seg";
          return nullptr;
       }
-      // VPX_COMPACT_CHECK (diagnostic): today's read beside a compact one; a miss = depth apart by more than 1e-12 m or the normal by more than 1e-9 (the first 20 logged)
-      // step 3a piece 2: counted by class (cls 0 a region, 1 open: the full read must press nothing too, a pressed one is a miss); piece 2b: 2 an edge, 3 a corner, every
-      // field the Eval reads compared (HeldDiff), the field logged
-      void CompactCheck(const Item &it, const Ball *bs, const Hit &hc, const char *where, const int cls) const
+      // VPX_COMPACT_CHECK (diagnostic): today's read beside a compact one, counted by class: 1 open (the full read must press nothing too, a pressed one is a miss); a held
+      // read (heldplan 4) 0 one piece, 2 several pieces in one patch, 3 several patches: every field the read writes compared (HeldDiff), the field logged; a miss = a field
+      // apart (the first 20 logged, then at 2^n)
+      void CompactCheck(const Item &it, const Ball *bs, const Hit &hc, const char *where, const int cls, const bool entries = false) const
       {
-         static std::atomic<long long> nChk { 0 }, nMiss { 0 }, nPieces { 0 }, nOpen { 0 }, nCls[4], nMissCls[4];
-         static const char *const clsChk[4] = { "compact reads checked, class region", "compact reads checked, class open", "compact reads checked, class edge",
-                                                "compact reads checked, class corner" };
-         static const char *const clsMiss[4] = { "check misses, class region", "check misses, class open", "check misses, class edge", "check misses, class corner" };
+         static std::atomic<long long> nChk { 0 }, nMiss { 0 }, nOpen { 0 }, nCls[4], nMissCls[4];
+         static const char *const clsChk[4] = { "compact reads checked, class one piece", "compact reads checked, class open", "compact reads checked, class several pieces in one patch",
+                                                "compact reads checked, class several patches" };
+         static const char *const clsMiss[4] = { "check misses, class one piece", "check misses, class open", "check misses, class several pieces in one patch",
+                                                 "check misses, class several patches" };
          Hit l;
-         Probe(it, bs, l, false);
-         const double dd = std::fabs(l.delta - hc.delta), dn = (l.n - hc.n).Length();
+         Probe(it, bs, l, false, entries);   // (a step start: today's step-start read, ProbeStart: its entries over the ball's list)
          CpCount(nChk, 1, "compact reads checked against today's read", pfMs);
          CpCount(nCls[cls], 1, clsChk[cls], pfMs);
          if (cls == 1)
@@ -6219,15 +6200,43 @@ namespace GroupStep
                CpCount(nOpen, 1, "checked reads both open (compact and today's depth <= 0: not compared)", pfMs);
             return;
          }
-         const bool pc = hc.delta > 0.0, pl = l.delta > 0.0;   // (lead review of phase 1: both unpressed = no force either way, not compared; pressed / unpressed apart = a miss)
-         if (!pc && !pl)
+         const char *fld = (hc.delta > 0.0) != (l.delta > 0.0) ? "pressed" : HeldDiff(hc, l);
+         if (fld == nullptr && entries)   // heldplan piece B: the step start's entries (each gap and normal, in order) against today's over the ball's list
          {
-            CpCount(nOpen, 1, "checked reads both open (compact and today's depth <= 0: not compared)", pfMs);
-            return;
+            // the held entries are today's restricted to the held set, in today's order: matched as a subsequence; each of today's left over is a listed feature off the held
+            // set: a miss where it lies within the reach left (gap < reach - |c - c0|: its feature within R + reach of c0, so it should be held), else beyond the cycle's reach
+            static std::atomic<long long> nEnt { 0 }, nEntMiss { 0 }, nEntOff { 0 }, nEntOffN { 0 };
+            CpCount(nEnt, 1, "step-start entries checked (held set against the ball's list)", pfMs);
+            const CompactRec &r = Rec((int)(&it - &item[0]));
+            const double left = std::sqrt(r.gap2) - (bs[it.a].c - r.c0).Length(), past = std::sqrt(r.gap2) + (bs[it.a].c - r.c0).Length();
+            int j = 0, off = 0, offIn = 0;
+            double gMin = INFINITY;
+            for (int x = 0; x < l.ne; x++)
+            {
+               if (j < hc.ne && !(std::fabs(hc.en[j].d - l.en[x].d) > 1e-12) && !((hc.en[j].n - l.en[x].n).Length() > 1e-9))
+               {
+                  j++;
+                  continue;
+               }
+               off++;
+               gMin = std::min(gMin, -l.en[x].d);
+               offIn += -l.en[x].d < left ? 1 : 0;
+            }
+            CpCount(nEntOff, off > 0 ? 1 : 0, "step starts whose list has entries off the held set (not a miss where beyond the cycle's reach)", pfMs);
+            CpCount(nEntOffN, off, "entries off the held set (sum)", pfMs);
+            if (j < hc.ne || offIn > 0)
+            {
+               fld = "entries";
+               CpCount(nEntMiss, 1, "check misses, step-start entries (held lacks one within the reach, or has one today lacks)", pfMs);
+            }
+            const long long c = nEntOff.load();
+            if (off > 0 && (fld != nullptr || c <= 10 || (c & (c - 1)) == 0))
+               PLOGW << "compact_contact check entries (" << where << (fld != nullptr ? ", MISS" : "") << "): ms " << pfMs << " ball " << it.a << " s " << it.s << " entries held " << hc.ne
+                     << " today " << l.ne << ", matched " << j << ", off the set " << off << " (within the reach left " << offIn << "), nearest off gap " << gMin * 1e6
+                     << " um; reach left " << left * 1e6 << " um, reach + |c - c0| " << past * 1e6 << " um";
+            if (fld != nullptr)
+               return;
          }
-         if (cls == 0)
-            CpCount(nPieces, l.npc != hc.npc || l.npat != hc.npat ? 1 : 0, "checked reads whose patches or pieces differ in number (not a miss: a coplanar or convex neighbour within R)", pfMs);
-         const char *const fld = pc != pl ? "pressed" : dd > 1e-12 ? "delta" : dn > 1e-9 ? "n" : cls >= 2 ? HeldDiff(hc, l) : nullptr;
          if (fld != nullptr)
          {
             CpCount(nMissCls[cls], 1, clsMiss[cls], pfMs);
@@ -6235,7 +6244,7 @@ namespace GroupStep
             if (c <= 20 || (c & (c - 1)) == 0)   // (the first 20, then running totals at 2^n)
                PLOGW << "compact_contact check MISS " << c << " (" << where << ", class " << cls << ", field " << fld << "): ms " << pfMs << " ball " << it.a << " s " << it.s << " c (" << bs[it.a].c.x << ", " << bs[it.a].c.y << ", " << bs[it.a].c.z
                      << ") depth compact " << hc.delta * 1e6 << " today " << l.delta * 1e6 << " um, n compact (" << hc.n.x << ", " << hc.n.y << ", " << hc.n.z << ") today (" << l.n.x << ", " << l.n.y << ", " << l.n.z
-                     << "), today's patches " << l.npat << " pieces " << l.npc << " first piece " << (l.npc > 0 ? l.pc[0] : -1) << " vs " << (hc.npc > 0 ? hc.pc[0] : -1);
+                     << "), patches " << hc.npat << " / " << l.npat << " pieces " << hc.npc << " / " << l.npc << " first piece " << (hc.npc > 0 ? hc.pc[0] : -1) << " / " << (l.npc > 0 ? l.pc[0] : -1);
          }
       }
       int evPoint = 0;   // (VPX_EVAL_COST: the point of the running event being stepped, from 1; 0 = an ordinary step)
@@ -6598,15 +6607,14 @@ namespace GroupStep
          {
             const Item &it = item[k];
             Hit &hp = hNow[k];   // kept: the step's start probes the same positions
-            HeldRefresh(k);   // (brief_held5.md item 2: a record near its edge ends here; CompactBegin builds it again from this full read)
-            if (HeldStart(k, hp))   // step 3a piece 3: a held record standing here: its read, no entries (counted by HeldStart)
-               ;
-            else if (const Hit *const w = Written(k, ReadStats::kStepStart))   // reads piece 1: the last Accept's written result, its step-start entries built from it (no probe)
+            if (const Hit *const w = Written(k, ReadStats::kStepStart))   // reads piece 1: the last Accept's written result, its step-start entries built from it (no probe)
             {
                hp = *w;
-               if (it.b < 0)
+               if (it.b < 0 && !HeldEntries(k, hp))   // (heldplan piece B: a held record standing here: its entries over its held set)
                   shape[it.s]->StartEntries(ball[it.a].c, ball[it.a].R, hp);
             }
+            else if (HeldStart(k, hp))   // step 3a piece 3: a held record standing here: its read and its entries over its held set (counted by HeldStart)
+               ;
             else
                Probe(it, ball, hp, false, true);   // (the step-start probe: a static surface's entries, step pieces)
             if (it.touching && hp.delta > 0.0)
@@ -8910,7 +8918,7 @@ namespace GroupStep
             CompactRec *const rp = k >= 0 && k < ni ? &Rec(k) : nullptr;
             if (rp != nullptr && rp->on)   // (step 3a piece 3: a held record stands across steps)
             {
-               static std::atomic<long long> nRead { 0 }, nOff { 0 }, nOpenR { 0 };
+               static std::atomic<long long> nRead { 0 }, nOff { 0 }, nOpenOff { 0 }, nOpenR { 0 };
                const CompactRec &r = *rp;
                const V3 a1 = b1[it.a].c - r.c0, am = bm[it.a].c - r.c0;
                // step 3a piece 2, open: the trial's end and middle inside gap0 (piece 3: the record held across steps, c0 not the step's start, so the middle is tested too); no
@@ -8939,22 +8947,42 @@ namespace GroupStep
                   }
                   return;
                }
-               if (!r.open && CompactRead(k, b1, h1) && CompactRead(k, bm, hm))
+               // a held record: the end and mid reads over its held set while the trial stays within its radius; a read where no held feature presses is today's (counted,
+               // the record kept); a trial outside the radius ends the record (today's reads for the rest of the attempt)
+               const int e1 = r.open ? 0 : CompactRead(k, b1, h1), em = e1 != 0 ? CompactRead(k, bm, hm) : 0;
+               if (e1 != 0 && em != 0)
                {
-                  if (rdK != nullptr)
-                     *rdK = ReadStats::kCompact;
-                  CpCount(nRead, 1, "compact read pairs (end + mid)", pfMs);
+                  static std::atomic<long long> nFull { 0 };
+                  if (e1 == 2)
+                  {
+                     const EpRead epr(false, 1);   // (VPX_EVAL_PROF: the end read)
+                     Probe(it, b1, h1, d0s[k] > 0.0);   // (room2: pressing at the step's start, StaticSurfaceDesign 11.3 rule c)
+                  }
+                  // (a held end read is the full read's own answer: a written result as the full read's, so the next step's start is today's: its entries from it)
+                  if (em == 2)
+                  {
+                     const EpRead epr(true, 1);   // (VPX_EVAL_PROF: the mid read)
+                     Probe(it, bm, hm, false);
+                  }
+                  rp->heldNow = e1 == 1 && em == 1;
+                  CpCount(nRead, rp->heldNow ? 1 : 0, "held read pairs (end + mid)", pfMs);
+                  CpCount(nFull, (e1 == 2 ? 1 : 0) + (em == 2 ? 1 : 0), "reads inside a held record's radius with no held feature pressing (today's read, the record kept)", pfMs);
                   if (CompactCheckOn())
                   {
-                     CpTally(0, pfMs);
-                     const int cls = r.feat == 1 ? 2 : r.feat == 2 ? 3 : 0;
-                     CompactCheck(it, b1, h1, "end", cls);
-                     CompactCheck(it, bm, hm, "mid", cls);
+                     CpTally(rp->heldNow ? 0 : 1, pfMs);
+                     if (e1 == 1)
+                        CompactCheck(it, b1, h1, "end", HeldClass(h1));
+                     if (em == 1)
+                        CompactCheck(it, bm, hm, "mid", HeldClass(hm));
                   }
                   return;
                }
                rp->on = false;
-               CpCount(nOff, 1, "compact records ended by a trial outside their region (today's read for the rest of the attempt)", pfMs);
+               rp->heldNow = false;
+               if (r.open)
+                  CpCount(nOpenOff, 1, "open records ended by a trial leaving their start gap (today's read for the rest of the attempt)", pfMs);
+               else
+                  CpCount(nOff, 1, "held records ended by a trial outside the cycle's reach (a fault of the reach bound, target 0; today's read for the rest of the attempt)", pfMs);
                if (CompactCheckOn())
                   CpTally(2, pfMs);
             }
@@ -9170,15 +9198,7 @@ namespace GroupStep
          if (EvalCostOn())   // (VPX_EVAL_COST: the row's geometry reads)
             ECost().probes++;
          const Ball &A = bs[it.a];
-         hp.ne = 0;   // (step pieces: hits are kept and reused; only ProbeStart writes entries)
-         hp.kb = 0.0;
-         hp.ktb = 0.0;
-         hp.nc = 0;   // (hits are kept and reused: a fixed surface writes no columns, and must not inherit a carried one's)
-         hp.nh = 0;   // (the turning term's block: only the jet bumper's probes write it, skirt, ring and centre body)
-         hp.npat = 0;   // (patch_friction: a static surface writes its patches)
-         hp.one.s = 0.0;   // (push_average: a static surface writes its single peak)
-         hp.gapFloor = -1.0;   // (a static surface's 'not there' writes its gap's floor)
-         hp.off = false;       // (a switched-off surface says so)
+         ProbeClear(hp);
          if (it.b < 0)
          {
             const Shape *const sh = shape[it.s];

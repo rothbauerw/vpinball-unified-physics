@@ -280,6 +280,15 @@ STATUS (lead 26, end of 2026-12-08; tree wt-bench-2 = 9f7e2682c + runs/2026-12-0
   crease) and its friction membership are decided ONLY after an event: a touch, a release, or a hand-over (11.4). A step that did not start at
   an event carries the last accepted round's result and its held set over (ReadsDesign 3: that round already read them at that position): no
   read, no deciding. Each round updates only the numbers (depth, normal, slopes, the crease's combined depth) in place.
+  CHANGED (user 2026-12-11, runs/2026-12-11-cup-cost/heldplan.md): the merge roles are not fixed between events. A ball seated in a faceted
+  cup presses ~3 faces at near-equal depth, so the deepest changes from round to round; each round runs the existing merge (MergeBars) on the
+  held nodes only (no list, no tests), bit-identical to the full read. 3b moves it to events when it deletes the friction groups. The held set
+  has no count limit (user 2026-12-11): it holds every feature that presses or can press in the step. Built so far was one feature only (3a
+  pieces 1-2): any count is the missing piece (lead's miss, user 2026-12-11).
+  DECIDED (user 2026-12-11, runs/2026-12-11-cup-cost/heldA2.md): the held set is chosen once per cycle from the ball's list (and at a touch
+  or release): every listed feature within R + the cycle's travel bound; each round tests and reads the held features only (own validity
+  test, formula, MergeBars). The step start is served from the held set; its step-clock entries cover held features only (a listed feature
+  beyond the cycle's reach cannot be touched this cycle). Gorgar kicker cup, one resting ball: 175 -> 105 us per contact cycle.
 11.6 (AGREED with the user 2026-12-09) Reuse, not new: compact_contact (groupstep.h ~786, 5767, 8362: one face's inside read by the plane's shift from CompactBegin) is this rule
   for one mesh face; it is generalised to held features and its face version deleted (it is off with features today: contactsettings.cpp 235).
 11.7 (AGREED with the user 2026-12-09; 50 / 80 ns are the lead's estimates, INFERRED) Targets (each piece measured with the same timers as prof.md): a held flat read under 50 ns, an edge or corner under 80, the read share of

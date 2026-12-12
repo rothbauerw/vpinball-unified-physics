@@ -3764,12 +3764,102 @@ namespace CoreSurf
          fflush(fp);
       }
    }
-   inline void FeatureRead(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, const std::vector<int> *const list = nullptr)
+   // an edge's foot parameter along it at c (0 at v0, 1 at v1; -1 a zero-length edge)
+   inline double EdgeT(const Object &o, const EdgeFeat &ef, const V3 &c)
    {
-      using RubberContact::BarNode;
+      const V3 &a = o.vtx[ef.v0], d = o.vtx[ef.v1] - a;
+      const double dd = d.Dot(d);
+      return dd > 0.0 ? (c - a).Dot(d) / dd : -1.0;
+   }
+   // held read for any number of features (runs/2026-12-11-cup-cost/heldplan.md 3, piece A): a held feature's role, the node kind it makes in FeatureRead, in the read's node order
+   // (regions, edges, corners, then humps; grooves and curves are never held). Packed into a record's list as id * 4 + role
+   enum HeldRole { kHeldRegion = 0, kHeldEdge = 1, kHeldCorner = 2, kHeldHump = 3 };
+   // feature i's node at c in its role (FeatureRead's per-kind arithmetic, the one copy: the full read calls it after its tests, the held read with none): false where the read
+   // drops it (a region, edge or corner: dist >= R or <= 1e-12; a hump: dist <= 1e-12 or not pressed). dv: c less the nearest point (an edge's, a corner's, a hump's)
+   inline bool FeatNodeAt(const Object &o, const int i, const int role, const V3 &c, const double R, RubberContact::BarNode &nd, V3 &dv)
+   {
+      const Features &ft = o.feat;
+      if (role == kHeldRegion)
+      {
+         const Region &rg = ft.regions[(size_t)i];
+         const double h = rg.n.Dot(c) - rg.d, dist = std::abs(h);
+         if (dist >= R || dist <= 1e-12)
+            return false;
+         nd = { R - dist, h < 0.0 ? rg.n * -1.0 : rg.n, 0, 0.0, V3(), 0.0 };
+         return true;
+      }
+      if (role == kHeldCorner)
+      {
+         dv = c - o.vtx[ft.corners[(size_t)(i - (int)ft.regions.size() - (int)ft.edges.size())]];
+         const double dist = dv.Length();
+         if (dist >= R || dist <= 1e-12)
+            return false;
+         nd = { R - dist, dv / dist, 0, dist, V3(), 0.0 };
+         return true;
+      }
+      const EdgeFeat &ef = ft.edges[(size_t)(i - (int)ft.regions.size())];
+      const V3 &a = o.vtx[ef.v0], &b = o.vtx[ef.v1];
+      const V3 q = RubberContact::SegNearest(a, b, c);
+      dv = c - q;
+      const double dist = dv.Length();
+      if (role == kHeldEdge ? dist >= R || dist <= 1e-12 : dist <= 1e-12 || R - dist <= 0.0)
+         return false;
+      const V3 ax = b - a;
+      if (role == kHeldEdge)
+         nd = { R - dist, dv / dist, 0, dist, ax / ax.Length(), 0.0 };
+      else
+      {
+         const double t = EdgeT(o, ef, c);
+         nd = { R - dist, dv / dist, 1, dist, t > 0.0 && t < 1.0 ? ax / ax.Length() : V3(), 0.0 };
+      }
+      return true;
+   }
+   // feature i's node at c in its role with its own test (FeatureRead's per-kind tests, the one copy: the full read and the held read call it): a region where it holds c's foot;
+   // an edge with its foot on its segment and c in its normal cone (piece 2b), not on a groove's side (piece 5a); a corner with c in its cone (beyond no incident edge's end), no
+   // incident region holding the foot and no groove holding c (piece 5a); a hump: FeatNodeAt's (its two regions pressing is the caller's test)
+   inline bool FeatTakeAt(const Object &o, const int i, const int role, const V3 &c, const double R, RubberContact::BarNode &nd, V3 &dv)
+   {
       const Features &ft = o.feat;
       const FeatLinks &L = ft.links;
-      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size(), GB = ft.GrooveBase(), CB = ft.CurveBase();
+      const int NR = (int)ft.regions.size();
+      if (role == kHeldRegion)
+         return FeatNodeAt(o, i, role, c, R, nd, dv) && RegionHolds(o, i, c);
+      if (role == kHeldEdge)
+      {
+         const int e = i - NR;
+         const EdgeFeat &ef = ft.edges[(size_t)e];
+         const double t = EdgeT(o, ef, c);
+         if (t < 0.0 || t > 1.0 || !FeatNodeAt(o, i, role, c, R, nd, dv))
+            return false;
+         return !(dv.Dot(L.tA[(size_t)e]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[(size_t)e]) > 0.0) || (L.gEdge[(size_t)e] >= 0 && dv.Dot(L.tG[(size_t)e]) > 0.0));
+      }
+      if (role == kHeldCorner)
+      {
+         if (!FeatNodeAt(o, i, role, c, R, nd, dv))
+            return false;
+         const auto regionHolds = [&](const int r) { return r >= 0 && RegionHolds(o, r, c); };
+         bool held = false;
+         const int k = i - NR - (int)ft.edges.size();
+         for (int x = L.cOff[k]; x < L.cOff[k + 1] && !held; x++)   // piece 2b: c beyond an incident edge's end (outside the corner's normal cone) or an incident region holds
+         {
+            const EdgeFeat &ef = ft.edges[L.cEdge[x] - NR];
+            const V3 d = ef.v0 == ft.corners[k] ? o.vtx[ef.v1] - o.vtx[ef.v0] : o.vtx[ef.v0] - o.vtx[ef.v1];
+            held = dv.Dot(d) > 0.0 || regionHolds(ef.ra) || regionHolds(ef.rb);
+         }
+         if (!held && L.gCorner[k] >= 0)   // piece 5a: a groove that holds c (an incident surface)
+            held = ft.grooves[L.gCorner[k]].Holds(c);
+         return !held;
+      }
+      return FeatNodeAt(o, i, role, c, R, nd, dv);
+   }
+   // the held read's diagnostic (VPX_COMPACT_CHECK counters only): the nodes the last FeatureReadHeld on this thread made (its held features pressing)
+   inline int &HeldPressing()
+   {
+      thread_local int n = 0;
+      return n;
+   }
+   inline void FeatAnswerClear(FeatAnswer &out)
+   {
       out.overlap = false;
       out.peaks = 0;
       out.delta = 0.0;   // piece 2b: no stale merged answer on a read that presses nothing
@@ -3789,10 +3879,18 @@ namespace CoreSurf
       out.ringKtWg.clear();
       out.ringDkg.clear();
       RubberContact::OwnTerms().clear();
+   }
+   inline void FeatureReadTail(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, const std::vector<RubberContact::BarNode> &nodes,
+                               const std::vector<int> &nodeFeat, const std::vector<std::pair<int, int>> &adj);
+   inline void FeatureRead(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, const std::vector<int> *const list = nullptr)
+   {
+      using RubberContact::BarNode;
+      const Features &ft = o.feat;
+      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size(), GB = ft.GrooveBase(), CB = ft.CurveBase();
+      FeatAnswerClear(out);
       thread_local std::vector<int> found, regNode, nodeFeat;
       thread_local std::vector<BarNode> nodes;
       thread_local std::vector<std::pair<int, int>> adj;
-      thread_local std::vector<RubberContact::PatchSum> patches;
       found.clear();
       nodes.clear();
       adj.clear();
@@ -3816,57 +3914,26 @@ namespace CoreSurf
          nodes.push_back({ R - dist, n, order, r, t, k2 });
          nodeFeat.push_back(id);
       };
-      for (const int i : found)   // regions
+      const auto addNode = [&](const int id, const BarNode &nd) {
+         nodes.push_back(nd);
+         nodeFeat.push_back(id);
+      };
+      BarNode nd;
+      V3 dv;
+      for (const int i : found)   // regions (each node with its own test: FeatTakeAt, the held read's too)
          if (i < NR)
          {
-            const Region &rg = ft.regions[i];
-            const double h = rg.n.Dot(c) - rg.d, dist = std::abs(h);
-            if (dist >= R || dist <= 1e-12 || !RegionHolds(o, i, c))
+            if (!FeatTakeAt(o, i, kHeldRegion, c, R, nd, dv))
                continue;
             regNode[i] = (int)nodes.size();
-            add(i, dist, h < 0.0 ? rg.n * -1.0 : rg.n, 0, 0.0, V3());
+            addNode(i, nd);
          }
-      const auto edgeT = [&o, &c](const EdgeFeat &ef) {
-         const V3 &a = o.vtx[ef.v0], d = o.vtx[ef.v1] - a;
-         const double dd = d.Dot(d);
-         return dd > 0.0 ? (c - a).Dot(d) / dd : -1.0;
-      };
-      const auto regionHolds = [&](const int r) { return r >= 0 && RegionHolds(o, r, c); };
       for (const int i : found)   // edges
-         if (i >= NR && i < NR + NE && !ft.Dead(i))
-         {
-            const EdgeFeat &ef = ft.edges[i - NR];
-            const double t = edgeT(ef);
-            if (t < 0.0 || t > 1.0)
-               continue;
-            const V3 &a = o.vtx[ef.v0], &b = o.vtx[ef.v1];
-            const V3 q = RubberContact::SegNearest(a, b, c), dv = c - q;
-            const double dist = dv.Length();
-            if (dist >= R || dist <= 1e-12 || dv.Dot(L.tA[i - NR]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[i - NR]) > 0.0) || (L.gEdge[i - NR] >= 0 && dv.Dot(L.tG[i - NR]) > 0.0))
-               continue;   // (piece 2b: c outside the edge's normal cone; piece 5a: or on a groove's side of it)
-            const V3 ax = b - a;
-            add(i, dist, dv / dist, 0, dist, ax / ax.Length());
-         }
+         if (i >= NR && i < NR + NE && !ft.Dead(i) && FeatTakeAt(o, i, kHeldEdge, c, R, nd, dv))
+            addNode(i, nd);
       for (const int i : found)   // corners
-         if (i >= NR + NE && i < GB && !ft.Dead(i))
-         {
-            const V3 &v = o.vtx[ft.corners[i - NR - NE]], dv = c - v;
-            const double dist = dv.Length();
-            if (dist >= R || dist <= 1e-12)
-               continue;
-            bool held = false;
-            const int k = i - NR - NE;
-            for (int x = L.cOff[k]; x < L.cOff[k + 1] && !held; x++)   // piece 2b: c beyond an incident edge's end (outside the corner's normal cone) or an incident region holds
-            {
-               const EdgeFeat &ef = ft.edges[L.cEdge[x] - NR];
-               const V3 d = ef.v0 == ft.corners[k] ? o.vtx[ef.v1] - o.vtx[ef.v0] : o.vtx[ef.v0] - o.vtx[ef.v1];
-               held = dv.Dot(d) > 0.0 || regionHolds(ef.ra) || regionHolds(ef.rb);
-            }
-            if (!held && L.gCorner[k] >= 0)   // piece 5a: a groove that holds c (an incident surface)
-               held = ft.grooves[L.gCorner[k]].Holds(c);
-            if (!held)
-               add(i, dist, dv / dist, 0, dist, V3());
-         }
+         if (i >= NR + NE && i < GB && !ft.Dead(i) && FeatTakeAt(o, i, kHeldCorner, c, R, nd, dv))
+            addNode(i, nd);
       for (const int i : found)   // piece 5a: grooves, where they hold c: depth rho + R - Rg, normal toward the axis, turning about it at -rho (lead decisions 2, 4)
          if (i >= GB && i < CB)
          {
@@ -4084,21 +4151,72 @@ namespace CoreSurf
             const EdgeFeat &ef = ft.edges[i - NR];
             if (ef.rb < 0 || regNode[ef.ra] < 0 || regNode[ef.rb] < 0 || ft.Dead(i))
                continue;
-            const V3 &a = o.vtx[ef.v0], &b = o.vtx[ef.v1];
-            const V3 q = RubberContact::SegNearest(a, b, c), dv = c - q;
-            const double dist = dv.Length();
-            if (dist <= 1e-12 || R - dist <= 0.0)
+            if (!FeatNodeAt(o, i, kHeldHump, c, R, nd, dv))
                continue;
-            const double t = edgeT(ef);
-            const V3 ax = b - a;
             const int k = (int)nodes.size();
-            add(i, dist, dv / dist, 1, dist, t > 0.0 && t < 1.0 ? ax / ax.Length() : V3());
+            addNode(i, nd);
             adj.emplace_back(k, regNode[ef.ra]);
             adj.emplace_back(k, regNode[ef.rb]);
          }
       for (const int i : found)
          if (i < NR)
             regNode[i] = -1;
+      FeatureReadTail(o, c, R, rho, out, nodes, nodeFeat, adj);
+   }
+   // the held read (heldplan 3c; brief_heldA2: the set taken once per cycle): FeatureRead over the held features only (held: id * 4 + role in the read's node order,
+   // CoreSurf::HeldSetReach), each node with its own test (FeatTakeAt, the full read's per-kind code), a hump where both its regions press this round, then the full read's own
+   // tail (MergeBars, Finish, the patches); no list walk, no box test (a feature makes a node only within R of c, where its box is too): the same answer as FeatureRead at every c
+   // within the cycle's reach of the set's centre (no feature off the set comes within R there; the check mode compares it)
+   inline void FeatureReadHeld(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, const std::vector<int> &held)
+   {
+      using RubberContact::BarNode;
+      const Features &ft = o.feat;
+      const int NR = (int)ft.regions.size();
+      FeatAnswerClear(out);
+      thread_local std::vector<int> regNode, nodeFeat;
+      thread_local std::vector<BarNode> nodes;
+      thread_local std::vector<std::pair<int, int>> adj;
+      nodes.clear();
+      adj.clear();
+      nodeFeat.clear();
+      out.within = (int)held.size();
+      if (regNode.size() < (size_t)NR)
+         regNode.resize(NR, -1);
+      BarNode nd;
+      V3 dv;
+      for (const int h : held)
+      {
+         const int i = h >> 2, role = h & 3;
+         if (role == kHeldHump)
+         {
+            const EdgeFeat &ef = ft.edges[(size_t)(i - NR)];
+            if (regNode[ef.ra] < 0 || regNode[ef.rb] < 0 || !FeatTakeAt(o, i, role, c, R, nd, dv))
+               continue;
+            const int k = (int)nodes.size();
+            nodes.push_back(nd);
+            nodeFeat.push_back(i);
+            adj.emplace_back(k, regNode[ef.ra]);
+            adj.emplace_back(k, regNode[ef.rb]);
+            continue;
+         }
+         if (!FeatTakeAt(o, i, role, c, R, nd, dv))
+            continue;
+         if (role == kHeldRegion)
+            regNode[i] = (int)nodes.size();
+         nodes.push_back(nd);
+         nodeFeat.push_back(i);
+      }
+      for (const int h : held)
+         if ((h & 3) == kHeldRegion)
+            regNode[h >> 2] = -1;
+      HeldPressing() = (int)nodes.size();
+      FeatureReadTail(o, c, R, rho, out, nodes, nodeFeat, adj);
+   }
+   // FeatureRead's tail from its nodes (the full read's and the held read's): the deepest, the merge into peaks and patches (MergeBars, Finish), each patch's deepest
+   inline void FeatureReadTail(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, const std::vector<RubberContact::BarNode> &nodes,
+                               const std::vector<int> &nodeFeat, const std::vector<std::pair<int, int>> &adj)
+   {
+      thread_local std::vector<RubberContact::PatchSum> patches;
       if (nodes.empty())
          return;
       out.overlap = true;
@@ -4188,7 +4306,7 @@ namespace CoreSurf
    // surface split (runs/2026-12-08-surface-split/brief_radius.md): exact within the radius rho it answers for: the nearest feature with distance < rho, or none (false, dist = rho).
    // Candidates: the list where it is complete for rho at c (the ball's query listed every feature whose box lies within r of its centre c0, so every feature within rho of c where
    // |c - c0| + rho <= r), else the object's tree queried at (c, rho) (FeatureRead's no-list read); fellBack: a list was given but not complete for rho (the caller counts it)
-   // FeatureNearest's one feature i (its own closed form at c; step 3a piece 1: also HeldRegionRoom's): where its nearest point is its own and nearer than best, best, q, n,
+   // FeatureNearest's one feature i (its own closed form at c): where its nearest point is its own and nearer than best, best, q, n,
    // id take it; else unchanged
    inline void NearestOne(const Object &o, const int i, const V3 &c, double &best, V3 &q, V3 &n, int &id)
    {
@@ -4284,208 +4402,90 @@ namespace CoreSurf
       dist = best;
       return id >= 0;
    }
-   // step 3a piece 1 (StaticSurfaceDesign 11; runs/2026-12-08-surface-split/brief_held1.md): the held region's radius. A ball (radius R) whose read at c0 presses region A alone,
-   // its foot inside A's outline, has the read A alone with its foot inside at every c with |c - c0| below the answer (each bound 1-Lipschitz in c):
-   // (a) where A holds the foot: its distance to A's outline (Outline2D::Nearest in A's plane, the projection 1-Lipschitz); with top rims on the outline (Region::over) the polygon
-   //     decides only outside each rim's band (CurveDecides), so also c0's distance from each band: a circle its radius band [bLo, bHi] or up to rPoly about its axis (the arc's
-   //     angle range left out: a wider set, a shorter bound), a loop its plan distance less its band; c0 inside a band: 0;
-   // (b) each other listed feature: its distance from c0 (NearestOne, the nearest-point read's closed form) less R. A feature whose nearest point is not its own there (a region
-   //     not holding the foot, a groove or surface past its edge) has it on its boundary's edges or ends, listed and taken here or farther than (c) allows;
-   // (c) the list's completeness: lq.Room(c0) - R (ListReach: an unlisted feature is farther than Room(c) from c).
-   // No list: 0 (no bound)
-   inline double HeldRegionRoom(const Object &o, const int A, const V3 &c0, const double R, const std::vector<int> *const list, const RubberContact::ListReach &lq)
+   // the held set for one cycle (brief_heldA2, user 2026-12-11; StaticSurfaceDesign 11.5 as changed 12-11): every listed feature the ball can reach this cycle, each as the node
+   // kind it makes in FeatureRead (held, cleared first: id * 4 + role, in the read's node order: the list's id order, then the humps): a region, edge or corner whose distance from
+   // c0 is below R + reach (c0, reach: the ball's query centre and the list margin's travel bound for the cycle, TravelBound: StaticSurfaceDesign 11.3 (7)-(8)); each crease edge so
+   // held whose two regions are held, as a hump too. No count limit. A region with a top rim (Region::over: its curve decides near the rim) by its plane distance (no more than its
+   // distance). Exact: a feature makes a node only within R of the centre c (its distance, 1-Lipschitz in c), so at every c within reach of c0 no feature off the set presses,
+   // and each round runs each held feature's own test (FeatTakeAt); the list holds every feature within R + reach of c0 (its query's extent is at least reach). Dead edges and
+   // corners are left out (the full read skips them). False (held cleared): no list, or a groove or curved feature's box within R + reach of c0 (never held: the full read reads it)
+   inline bool HeldSetReach(const Object &o, const V3 &c0, const double R, const double reach, const std::vector<int> *const list, std::vector<int> &held)
    {
-      if (list == nullptr || A < 0 || A >= (int)o.feat.regions.size())
-         return 0.0;
-      const Region &rg = o.feat.regions[(size_t)A];
-      const double qx = c0.Dot(rg.e1), qy = c0.Dot(rg.e2);
-      double x, y;
-      rg.out2.Nearest(qx, qy, x, y);
-      double gap = std::sqrt((qx - x) * (qx - x) + (qy - y) * (qy - y));   // (a)
-      for (const RubberContact::CurveShape *s : rg.over)
-      {
-         double b = INFINITY;
-         if (s->kind == 0)
-         {
-            const V3 dc = c0 - s->c;
-            const double dx = dc.Dot(s->e1), dy = dc.Dot(s->e2), rho = std::sqrt(dx * dx + dy * dy);
-            b = s->bLo > 0.0 ? std::max({ s->bLo - rho, rho - s->bHi, 0.0 }) : std::max(rho - s->rPoly, 0.0);
-         }
-         else if (s->kind == 4)
-         {
-            const RubberContact::RimLoop &L = *s->loop;
-            const V3 p(c0.x, c0.y, L.z);
-            double bd = INFINITY;
-            for (const RubberContact::LoopSeg &g : L.seg)
-            {
-               V3 q, tg;
-               RubberContact::LoopSegAt(g, L.z, RubberContact::LoopSegNearest(g, L.z, p, 0.0, g.len), q, tg);
-               bd = std::min(bd, (p - q).Length());
-            }
-            b = std::max(bd - L.band, 0.0);
-         }
-         gap = std::min(gap, b);   // (other kinds: CurveDecides never decides, no band)
-      }
-      double best = INFINITY;   // (b): the nearest other listed feature
-      V3 q, n;
-      int id = -1;
-      // (lead review of phase 1, Finding 2): an edge of A's own outline, convex from the ball's side (open, or its other region's in-plane direction t . n_ball <= 0), no groove
-      // on it: the read's normal-cone rule skips it while (c - v0) . tOwn > 0 (tOwn the unit in A's plane into A, L.tA / tB; linear in c, 1-Lipschitz), and its
-      // region across cannot hold c's foot there; so it bounds by max(that signed distance at c0, its distance - R). A's own corners: none of NearestOne's branches (edge ends);
-      // A holds c's foot within (a), so the read's corner rule skips them
-      const FeatLinks &L = o.feat.links;
-      const int NR = (int)o.feat.regions.size(), NE = (int)o.feat.edges.size();
-      const V3 nBall = rg.n.Dot(c0) - rg.d < 0.0 ? rg.n * -1.0 : rg.n;
-      for (const int i : *list)
-      {
-         if (i == A)
-            continue;
-         if (i >= NR && i < NR + NE && !o.feat.Dead(i))
-         {
-            const EdgeFeat &ef = o.feat.edges[(size_t)(i - NR)];
-            const int e = i - NR;
-            if ((ef.ra == A || ef.rb == A) && L.gEdge[e] < 0
-                && (ef.rb < 0 || (ef.ra == A ? L.tB[e] : L.tA[e]).Dot(nBall) <= 0.0))
-            {
-               const double sg = (c0 - o.vtx[ef.v0]).Dot(ef.ra == A ? L.tA[e] : L.tB[e]);
-               if (sg > 0.0)
-               {
-                  double bE = INFINITY;
-                  int idE = -1;
-                  NearestOne(o, i, c0, bE, q, n, idE);
-                  gap = std::min(gap, std::max(sg, bE - R));
-                  continue;
-               }
-            }
-         }
-         NearestOne(o, i, c0, best, q, n, id);
-      }
-      gap = std::min(gap, best - R);
-      return std::min(gap, lq.Room(c0) - R);   // (c)
-   }
-   // step 3a piece 2b (runs/2026-12-08-surface-split/brief_held3.md; StaticSurfaceDesign 11.4): the held edge's or corner's radius. A ball (radius R, edge radius rho) whose read at
-   // c0 presses edge or corner F alone keeps FeatureRead's branch decisions for F at every c with |c - c0| below the answer (each bound 1-Lipschitz in c), so the read there is F's
-   // closed form (groupstep CompactRead):
-   // (a) an edge: its foot inside the segment (the foot's distance to each end) and c in its normal cone ((c - q) . tA, tB <= 0: their planes, tA / tB unit and normal to the
-   //     edge; an unoriented side, zero, never fires); a corner: each incident edge's half-space (c - v) . d <= 0 (d from v along it, its plane's distance);
-   // (b) the turning branch (SurfaceShape::ProbeSeg: curvDist = dist while the raw reff < 0.999 R): FeatReff's blend against the nearer face is monotonic in the normal's angle to
-   //     it, so the branch flips where that angle crosses th* = 5 deg + 10 deg w* (w* the blend weight at 0.999 R: an edge sqrt(R1 R), w* = (rho / R) (1 / 0.998001 - 1); a corner
-   //     1 / (1 / R + w / rho), w* = (rho / R) (1 / 0.999 - 1); w* >= 1 never), and the ramp starts at 5 deg: both bound. An edge: the planes through its line at those angles
-   //     from each face's normal (its part normal to the edge); a corner: the cones of those half-angles about each incident region's normal, rho0 sin|alpha0 - th|. The ramp's
-   //     end at 15 deg moves only the raw reff, which no Eval field reads (Held: the touch's held radius), so it does not bound;
-   // (c) piece 1's terms: each other listed feature's distance (NearestOne) less R; an edge sharing a vertex with F (an incident edge of a corner, a neighbour at an edge's end):
-   //     max(sg, its distance - R), sg = -(c0 - v) . u (u its unit from the shared vertex v): its foot stays at v, its read skips it; the list's completeness lq.Room(c0) - R.
-   // None (0): no list; a groove on F (its holds test is not linear); F dead
-   inline double HeldFeatRoom(const Object &o, const int F, const V3 &c0, const double R, const double rho, const std::vector<int> *const list, const RubberContact::ListReach &lq)
-   {
+      held.clear();
       const Features &ft = o.feat;
-      const FeatLinks &L = ft.links;
       const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size(), GB = ft.GrooveBase();
-      if (list == nullptr || F < NR || F >= GB || ft.Dead(F) || !(rho > 0.0) || !(R > 0.0))
-         return 0.0;
-      const bool edge = F < NR + NE;
-      const double deg = M_PI / 180.0;
-      const double wS = (rho / R) * (edge ? 1.0 / 0.998001 - 1.0 : 1.0 / 0.999 - 1.0);
-      const int nTh = wS < 1.0 ? 2 : 1;
-      const double th[2] = { 5.0 * deg, (5.0 + 10.0 * wS) * deg };
-      double gap = INFINITY;
-      int va = -1, vb = -1;   // (F's vertices: an edge's ends; a corner's vertex in va)
-      V3 dv;
-      if (edge)
-      {
-         const int e = F - NR;
-         const EdgeFeat &ef = ft.edges[(size_t)e];
-         if (L.gEdge[(size_t)e] >= 0)
-            return 0.0;
-         va = ef.v0;
-         vb = ef.v1;
-         const V3 &a = o.vtx[(size_t)va], &b = o.vtx[(size_t)vb], d = b - a;
-         const double dd = d.Dot(d);
-         if (!(dd > 0.0))
-            return 0.0;
-         const double t = (c0 - a).Dot(d) / dd, len = std::sqrt(dd);
-         gap = std::min(t, 1.0 - t) * len;   // (a) the foot inside the segment
-         dv = c0 - RubberContact::SegNearest(a, b, c0);
-         if (L.tA[(size_t)e].Dot(L.tA[(size_t)e]) > 0.0)   // (a) the normal cone's planes
-            gap = std::min(gap, -dv.Dot(L.tA[(size_t)e]));
-         if (ef.rb >= 0 && L.tB[(size_t)e].Dot(L.tB[(size_t)e]) > 0.0)
-            gap = std::min(gap, -dv.Dot(L.tB[(size_t)e]));
-         const V3 ax = d / len;
-         for (int s = 0; s < (ef.rb >= 0 ? 2 : 1); s++)   // (b) the turning branch: the planes through the line at th from each face's normal
-         {
-            const V3 nf = s == 0 ? ef.na : ef.nb;
-            V3 nP = nf - ax * ax.Dot(nf);
-            const double nl = nP.Length();
-            if (!(nl > 0.0))
-               return 0.0;
-            nP = nP / nl;
-            const V3 bP = ax.Cross(nP);
-            for (int j = 0; j < nTh; j++)
-            {
-               const double sn = std::sin(th[j]), cs = std::cos(th[j]);
-               gap = std::min({ gap, std::fabs(dv.Dot(nP * -sn + bP * cs)), std::fabs(dv.Dot(nP * -sn - bP * cs)) });
-            }
-         }
-      }
-      else
-      {
-         const int k = F - NR - NE;
-         if (L.gCorner[(size_t)k] >= 0)
-            return 0.0;
-         va = ft.corners[(size_t)k];
-         const V3 &v = o.vtx[(size_t)va];
-         dv = c0 - v;
-         const double r0 = dv.Length();
-         if (!(r0 > 0.0))
-            return 0.0;
-         const V3 n0 = dv / r0;
-         for (int x = L.cOff[(size_t)k]; x < L.cOff[(size_t)k + 1]; x++)
-         {
-            const EdgeFeat &ef = ft.edges[(size_t)(L.cEdge[(size_t)x] - NR)];
-            const V3 d = ef.v0 == va ? o.vtx[(size_t)ef.v1] - o.vtx[(size_t)ef.v0] : o.vtx[(size_t)ef.v0] - o.vtx[(size_t)ef.v1];
-            const double dl = d.Length();
-            if (!(dl > 0.0))
-               return 0.0;
-            gap = std::min(gap, -dv.Dot(d) / dl);   // (a) the incident edge's half-space
-            for (int s = 0; s < (ef.rb >= 0 ? 2 : 1); s++)   // (b) the cones about each incident region's normal
-            {
-               const double al = std::acos(std::min(1.0, std::fabs(n0.Dot(s == 0 ? ef.na : ef.nb))));
-               for (int j = 0; j < nTh; j++)
-                  gap = std::min(gap, r0 * std::sin(std::fabs(al - th[j])));
-            }
-         }
-      }
-      gap = std::min(gap, dv.Length() - 2e-12);   // (the read's own 1e-12 floor on the distance)
-      double best = INFINITY;   // (c)
-      V3 q, n;
-      int id = -1;
+      if (list == nullptr || !(R > 0.0) || !(reach >= 0.0))
+         return false;
+      thread_local std::vector<char> mark;   // (by region id: held; cleared after)
+      if (mark.size() < (size_t)NR)
+         mark.resize((size_t)NR, 0);
+      const double lim = R + reach, lim2 = lim * lim;
+      bool none = false;
       for (const int i : *list)
       {
-         if (i == F)
+         V3 lo, hi;
+         FeatureBox(o, i, lo, hi);
+         if (!(RubberContact::BoxD2(lo, hi, c0) < lim2))   // (its box holds it: the feature is no nearer)
             continue;
-         if (i >= NR && i < NR + NE && !ft.Dead(i))
+         if (i >= GB)   // (a groove or curved feature in reach: no record)
          {
-            const EdgeFeat &e2 = ft.edges[(size_t)(i - NR)];
-            const int sv = e2.v0 == va || e2.v0 == vb ? e2.v0 : e2.v1 == va || e2.v1 == vb ? e2.v1 : -1;
-            if (sv >= 0)
+            none = true;
+            break;
+         }
+         if (i >= NR && ft.Dead(i))
+            continue;
+         double d2;
+         int role;
+         if (i < NR)
+         {
+            const Region &rg = ft.regions[(size_t)i];
+            const double h = rg.n.Dot(c0) - rg.d;
+            d2 = h * h;
+            if (rg.over.empty())   // (its foot outside the outline: the in-plane distance to it too)
             {
-               const V3 u = o.vtx[(size_t)(sv == e2.v0 ? e2.v1 : e2.v0)] - o.vtx[(size_t)sv];
-               const double ul = u.Length();
-               const double sg = ul > 0.0 ? -(c0 - o.vtx[(size_t)sv]).Dot(u) / ul : 0.0;
-               if (sg > 0.0)
+               const double qx = c0.Dot(rg.e1), qy = c0.Dot(rg.e2);
+               if (!rg.out2.Holds(qx, qy))
                {
-                  double bE = INFINITY;
-                  int idE = -1;
-                  NearestOne(o, i, c0, bE, q, n, idE);
-                  gap = std::min(gap, std::max(sg, bE - R));
-                  continue;
+                  double px, py;
+                  rg.out2.Nearest(qx, qy, px, py);
+                  d2 += (qx - px) * (qx - px) + (qy - py) * (qy - py);
                }
             }
+            role = kHeldRegion;
          }
-         NearestOne(o, i, c0, best, q, n, id);
+         else if (i < NR + NE)
+         {
+            const EdgeFeat &ef = ft.edges[(size_t)(i - NR)];
+            const V3 dv = c0 - RubberContact::SegNearest(o.vtx[ef.v0], o.vtx[ef.v1], c0);
+            d2 = dv.Dot(dv);
+            role = kHeldEdge;
+         }
+         else
+         {
+            const V3 dv = c0 - o.vtx[(size_t)ft.corners[(size_t)(i - NR - NE)]];
+            d2 = dv.Dot(dv);
+            role = kHeldCorner;
+         }
+         if (!(d2 < lim2))
+            continue;
+         held.push_back(i * 4 + role);
+         if (role == kHeldRegion)
+            mark[(size_t)i] = 1;
       }
-      gap = std::min(gap, best - R);
-      return std::min(gap, lq.Room(c0) - R);
+      const int nOwn = none ? 0 : (int)held.size();
+      for (int x = 0; x < nOwn; x++)   // the humps: a held crease edge between two held regions
+         if ((held[(size_t)x] & 3) == kHeldEdge)
+         {
+            const EdgeFeat &ef = ft.edges[(size_t)((held[(size_t)x] >> 2) - NR)];
+            if (ef.rb >= 0 && mark[(size_t)ef.ra] != 0 && mark[(size_t)ef.rb] != 0)
+               held.push_back((held[(size_t)x] & ~3) | kHeldHump);
+         }
+      for (const int h : held)
+         if ((h & 3) == kHeldRegion)
+            mark[(size_t)(h >> 2)] = 0;
+      if (none)
+         held.clear();
+      return !none;
    }
    inline int FeatOfMeshEdge(const Object &o, const int f, const int e)   // a mesh edge (face f, edge e): its edge feature if on an outline, else f's region
    {

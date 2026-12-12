@@ -162,10 +162,21 @@ public:
       RubberContact::PatchPieces().One(pr.overlap && pr.seg >= 0 ? pr.seg : RubberContact::PatchPieceList::kNoPiece, pr.delta, pr.normal);
       return pr;
    }
-   // compact_contact, step 3a piece 1 (runs/2026-12-08-surface-split/brief_held1.md): a static mesh read by its features whose read at c presses the region of piece id piece
-   // alone: how far the ball's centre may move from c with that region still pressed alone, its foot inside it (CoreSurf::HeldRegionRoom); piece 2b: an edge or a corner alone, its
-   // branch decisions unchanged (CoreSurf::HeldFeatRoom); <= 0 none (no list, not held)
-   virtual double HeldRoom(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, const RubberContact::V3 & /*c*/, int /*piece*/) const { return -1.0; }
+   // compact_contact, the held read for any number of features (heldplan 3b-c of 2026-12-11; brief_heldA2: the set taken once per cycle): a static mesh read by its features.
+   // HeldQuery: the ball's query this cycle, its centre c0 and the list margin's travel bound reach (false: none). HeldSet: the held set (held: id * 4 + role,
+   // CoreSurf::HeldSetReach over the ball's list: every listed feature within R + reach of c0) with c0 and reach; the list's length, -1 none (held cleared). HeldProbePatches:
+   // ProbePatches over the held set at c (CoreSurf::FeatureReadHeld, then the full read's pressed tail); overlap false: no held feature presses there (the caller reads in full).
+   // HeldStepPieces: StepPieces over the held features alone (the step start of a held record, heldplan piece B)
+   virtual bool HeldQuery(const SurfaceContact & /*it*/, RubberContact::V3 & /*c0*/, double & /*reach*/) const { return false; }
+   virtual int HeldSet(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, std::vector<int> &held, RubberContact::V3 & /*c0*/, double & /*reach*/) const
+   {
+      held.clear();
+      return -1;
+   }
+   virtual void HeldStepPieces(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, const RubberContact::V3 & /*c*/, int /*seg*/, const RubberContact::RidgeStart & /*rs*/,
+                               const std::vector<int> & /*held*/, std::vector<RubberContact::StepPiece> &out) const { out.clear(); }
+   virtual RubberContact::TubeProbe HeldProbePatches(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, const RubberContact::V3 & /*c*/, const std::vector<int> & /*held*/,
+                                                     std::vector<RubberContact::TubeProbe> & /*out*/) const { return RubberContact::TubeProbe(); }
    // local_hit (runs/2026-12-04-localhit build 2): every face the ball can press while its centre moves up to reach from c lies in ONE plane, whose normal is n (the held
    // plane of a local hit). False: not one plane, or unknown (not a static mesh, no query, the query's room short of reach)
    virtual bool OnePlane(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, const RubberContact::V3 & /*c*/, double /*reach*/, const RubberContact::V3 & /*n*/) const { return false; }
