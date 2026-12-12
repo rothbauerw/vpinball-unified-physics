@@ -11,6 +11,7 @@
 #include <memory>
 #include <map>
 #include <array>
+#include <algorithm>
 #include <cstdint>
 
 #include "physics/collide.h"
@@ -155,6 +156,38 @@ struct BallContact
    RowRange<SurfaceContact> Rows() { return { items.data(), items.data() + items.size() }; }
    RowRange<const SurfaceContact> Rows() const { return { items.data(), items.data() + items.size() }; }
    size_t RowCount() const { size_t n = 0; for (const SurfaceContact &it : items) n += it.r != nullptr && !it.outRow ? 1 : 0; return n; }
+   // contact identity P1 (ContactIdentityDesign 5.5): the ball's contact list, each entry one contact's friction memory tagged by the object it touches and its surface (ContactMem;
+   // moved here from SurfaceState and the global ball pair list). No size cap (trap 123); in write order; found by its tag. Saved with the entry (the snapshot copies it whole)
+   std::vector<ContactMem> mem;
+   ContactMem *MemFind(const void *const obj, const int surf)
+   {
+      for (ContactMem &m : mem)
+         if (m.obj == obj && m.surf == surf)
+            return &m;
+      return nullptr;
+   }
+   const ContactMem *MemFind(const void *const obj, const int surf) const { return const_cast<BallContact *>(this)->MemFind(obj, surf); }
+   // what a reader sees: the entry, or the defaults when none was written (a SurfaceState's defaults)
+   const ContactMem &MemOr(const void *const obj, const int surf) const
+   {
+      static const ContactMem none;
+      const ContactMem *const m = MemFind(obj, surf);
+      return m != nullptr ? *m : none;
+   }
+   // what a writer takes: the entry, made with the defaults when there is none, in its place in the tag order (obj, then surf: the list's order follows from what it holds, not from
+   // the order it was written in, so the snapshot self-test's step taken again (VPX_SNAPSHOT_TEST=3) ends with the same list)
+   ContactMem &Mem(const void *const obj, const int surf)
+   {
+      if (ContactMem *const m = MemFind(obj, surf))
+         return *m;
+      const auto at = std::find_if(mem.begin(), mem.end(), [obj, surf](const ContactMem &m) { return std::less<const void *>()(obj, m.obj) || (m.obj == obj && surf < m.surf); });
+      const auto m = mem.emplace(at);
+      m->obj = obj;
+      m->surf = surf;
+      return *m;
+   }
+   // every entry on obj (each surface of a row's object) erased: the row left or a new row starts (its SurfaceState started from the defaults)
+   void MemDrop(const void *const obj) { mem.erase(std::remove_if(mem.begin(), mem.end(), [obj](const ContactMem &m) { return m.obj == obj && m.surf != ContactMem::kBallPair; }), mem.end()); }
 };
 // the contact table: a row on r in the ball's solve (the host -> slot lookup); r need not be a host
 bool BallHasRow(const BallContact &e, const ContactSurface *r);   // (a caller's surface of any kind: a cast to find the host; not for step code)
@@ -166,17 +199,7 @@ class ContactSurfaceHost;
 bool ContactTraceOn();
 bool ContactTraceDetail();
 bool PairEligible(const HitBall *x);          // a ball the pair model can take part in
-// shear state of a ball-to-ball contact, kept between cycles (a few pairs at most)
-struct BallPairState
-{
-   const HitBall *a = nullptr, *b = nullptr;   // a < b by address
-   RubberContact::RubberState st;
-   bool inContact = false;
-   bool used = false;
-   double endDepth = -1.0, endHeld = 0.0;   // at the last cycle's end: how far inside, and what the pair held
-   KeptRead kr;                          // reads piece 4: the pair item's last written read of the cycle, for the next cycle's start
-};
-extern std::vector<BallPairState> g_ballPairs;
+// (a ball-to-ball contact's state between cycles is an entry of its lower-numbered ball's contact list, BallContact::mem: contact identity P1)
 class Primitive;
 // Lets the physics engine step a band with no ball on it, and finish up the one that had, once per cycle, before any displacement.
 class BandMover final : public MoverObject

@@ -14,6 +14,7 @@
 
 class ContactSurface;
 class HitObject;
+class HitBall;
 class ContactMovingPart;
 struct RubberObjectSettings;
 namespace GroupStep { struct Hit; struct CompactRec; }
@@ -53,25 +54,43 @@ struct KeptHeld
    ~KeptHeld();
 };
 
-// What the group step keeps of a touch between cycles, per surface: touching at the cycle's end, the shear spring's stretch then, and the effective radius it
-// took when it started: held for the life of the touch (ring_model; the law's energy is one function throughout).
-struct SurfaceState
+// contact identity P1 (ContactIdentityDesign 5.5, AGREED 2026-12-11: THE BALL holds the list; brief_cidp1): one contact's friction memory between cycles, an entry of the ball's
+// contact list (BallContact::mem), tagged by the object it touches. A storage move, nothing behaves differently: the fields below were SurfaceState's (per row and surface: touching
+// .. kReff) and a ball pair's record's (BallPairState: its RubberState st, inContact, used, endDepth, endHeld, kr, which was a global list, g_ballPairs). A ball-ball contact's entry is
+// held by the lower-numbered ball (Ball::m_id). An entry exists once a cycle wrote it; an absent one reads as the defaults (BallContact::MemOr). A row's entries go with the row
+// (TableFree, TableTake: a new row starts from no memory, as its SurfaceState did); a pair's entry goes when a cycle did not use it (ApplyReleases, as the record did)
+struct ContactMem
 {
-   bool touching = false;
+   static constexpr int kBallPair = -1;   // surf of a ball pair's entry
+   const void *obj = nullptr;     // the object touched: a ContactSurface (a static shape, a part's surface; surf its surface index), or the other ball (a HitBall, surf = kBallPair)
+   int surf = 0;
+   bool touching = false;         // a ball pair: in contact at the cycle's end (BallPairState::inContact)
    RubberContact::V3 xi;
    RubberContact::RollAngle ra;   // the rolling and twist springs' angles then (roll_model 1)
    bool lasting = false;          // lasting_rule: the contact was lasting at the last step (GroupStep::Item::lasting); read only while touching
    RubberContact::SlipMem sm;     // friction_edge: the last accepted step's grip / slip record (GroupStep::Item::sm); read only while touching
-   double reff = 0.0;
-   double kb = 0.0;         // the bend in series this touch started with (a part's surface)
-   double ktb = 0.0;        // and its bend across the normal, in series with the shear spring (a wire switch's bent wire)
+   double reff = 0.0;             // a surface: the effective radius the touch took when it started, held for the life of the touch (ring_model)
+   double kb = 0.0;               // the bend in series this touch started with (a part's surface)
+   double ktb = 0.0;              // and its bend across the normal, in series with the shear spring (a wire switch's bent wire)
+   bool kStored = false;          // plan 2.4's memory rule: xi, ra stored at kt1, kr1, kw1 (GroupStep::Item::kStored)
+   double kt1 = 0.0, kr1 = 0.0, kw1 = 0.0, kReff = 0.0;
+   // a ball pair's entry only (the rest of its record): its balls in the read's order (a < b by address, as before), whether this cycle used it, its depth and stored energy at the
+   // last cycle's end, its last written read of the cycle (reads piece 4)
+   const HitBall *pa = nullptr, *pb = nullptr;
+   bool used = false;
+   double endDepth = -1.0, endHeld = 0.0;
+   KeptRead kr;
+};
+
+// What the group step keeps of a touch between cycles, per surface, beside the ball's contact list (ContactMem: touching, the stretch, the held radius and stiffnesses moved there,
+// contact identity P1)
+struct SurfaceState
+{
    // patch_friction (plan 2.1): the memory kept on pieces at the cycle's end (GroupStep::Item::pm), whether its last step had 2 or more friction groups, and the ball's centre then
    // (a ball found elsewhere at the next cycle's start was moved outside a step: the list is cleared)
    std::vector<RubberContact::PieceMem> pm;
    bool pmMulti = false;
    double pmEs = 0.0, pmEr = 0.0;   // pmMulti: the springs' energy summed over the groups (GroupStep::Item::pmEs)
-   bool kStored = false;            // plan 2.4's memory rule: xi, ra stored at kt1, kr1, kw1 (GroupStep::Item::kStored)
-   double kt1 = 0.0, kr1 = 0.0, kw1 = 0.0, kReff = 0.0;
    bool pmLev = false;              // level_stiffness: pmEs, pmEr hold one group's springs at its level-form end stiffness (GroupStep::Item::pmLev)
    RubberContact::V3 pmC;
    KeptRead kr;                     // reads piece 4: this surface's last written read of the cycle, for the next cycle's start

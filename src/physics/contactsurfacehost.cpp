@@ -2423,8 +2423,6 @@ void ContactSurfaceHost::LinkWindows(const RubberContact::BallSI &bs, const Surf
 
 bool HitRubberContactHolds(const HitBall *ball);
 
-std::vector<BallPairState> g_ballPairs;
-
 // A ball the pair model can take part in: every ball except one held by a kicker (a state of its own, until the kicker is redesigned); the bat and the band are stepped
 // with the island, so their balls are members like any other.
 bool PairEligible(const HitBall *x)

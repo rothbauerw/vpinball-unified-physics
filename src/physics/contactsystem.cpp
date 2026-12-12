@@ -408,7 +408,7 @@ struct ContactSystemImpl
       std::vector<int> ballOrder;        // the bodies sorted along the table's x axis by their centre at the cycle start (SortBallsX; ball pair candidates)
       std::vector<std::pair<int, int>> near0;   // the ball pairs whose x intervals [x - R, x + R] overlap (i < j, in i, j order): every pair that may touch now (FindIslands)
       std::vector<double> near0Gap;             // each near0 pair's gap at the cycle start, |ci - cj| - Ri - Rj (m; FindIslands' seeds, read again by ReachEnergy: no step between)
-      std::vector<int> pairRec;                 // each pairs entry's record in g_ballPairs (index; -1 = none): found once when the seeds are made, set at creation (NewPair); erased only after the cycle
+      std::vector<int> pairRec;                 // each pairs entry's record (its number in g_pairRef, contact identity P1; -1 = none): found once when the seeds are made, set at creation (NewPair); erased only after the cycle
       std::vector<std::pair<const HitBall *, int>> ballBody;   // each body's ball -> its index in bodies, sorted by the ball (GatherBalls, once per cycle; BodyOf)
       uint64_t cycleNo = 0;                     // the contact cycle's number (g_contactCycle) for the step's own cycle; 0 = a lone ball's cycle (LoneReach, SleepParts): nothing stored is read
       bool regather = false;                    // the gather again after a push-out: the ball pair miss check is skipped (it ran on the positions the step left), its grouping still kept
@@ -793,6 +793,7 @@ struct ContactSystemImpl
    static int TableTake(BallContact &e, SurfaceContact &&it)
    {
       TableLookup(e);
+      e.MemDrop(it.r);   // (contact identity P1: a new row starts from no memory, as its SurfaceState did)
       size_t i = 0;
       while (i < e.items.size() && e.items[i].r != nullptr)
          i++;
@@ -815,6 +816,7 @@ struct ContactSystemImpl
       const int k = static_cast<const ContactHost *>(e.items[i].r)->m_tableIdx;
       if (k >= 0 && (size_t)k < e.slotOf.size() && e.slotOf[(size_t)k] == (int)i)
          e.slotOf[(size_t)k] = -1;
+      e.MemDrop(e.items[i].r);   // (contact identity P1: the row's friction memory goes with it, as its SurfaceState did)
       e.items[i] = SurfaceContact();
       e.slotUse[i]++;
    }
@@ -977,12 +979,15 @@ struct ContactSystemImpl
             Eb += w.boundE = 0.5 * w.bs.m * w.v.Dot(w.v) + 0.5 * w.bs.Inertia() * w.w.Dot(w.w) + (w.e != nullptr ? std::max(w.e->endStored, 0.0) : 0.0);
          af += w.boundA = w.gravAcc + w.magReach;
       }
-      for (const BallPairState &ps : g_ballPairs)   // (each record's two bodies by the cycle's ball -> body table, BodyOf)
-      {
-         const int ia = BodyOf(cy, ps.a), ib = BodyOf(cy, ps.b);
-         if (ia >= 0 && ib >= 0)
-            Eb += std::max(ps.endHeld, 0.0);   // (a record made at this cycle's start holds 0: the push-out leaves no new pair inside)
-      }
+      for (const BallContact &e : g_engaged)   // (each record's two bodies by the cycle's ball -> body table, BodyOf; the records on their balls' lists, contact identity P1)
+         for (const ContactMem &ps : e.mem)
+         {
+            if (ps.surf != ContactMem::kBallPair)
+               continue;
+            const int ia = BodyOf(cy, ps.pa), ib = BodyOf(cy, ps.pb);
+            if (ia >= 0 && ib >= 0)
+               Eb += std::max(ps.endHeld, 0.0);   // (a record made at this cycle's start holds 0: the push-out leaves no new pair inside)
+         }
       for (CullBand &cb : g_cullBands)
       {
          if (cb.host->m_set.band && cb.host->m_enabled)
@@ -1595,7 +1600,7 @@ struct ContactSystemImpl
       std::vector<double> pairHeld(cy.pairs.size(), 0.0);   // what each ball pair holds (its stored energy at the last cycle's end)
       for (size_t k = 0; k < cy.pairs.size(); k++)
          if (k < cy.pairRec.size() && cy.pairRec[k] >= 0)   // (its record, found when the seeds were made)
-            pairHeld[k] = std::max(g_ballPairs[(size_t)cy.pairRec[k]].endHeld, 0.0);
+            pairHeld[k] = std::max(PairMem(cy.pairRec[k]).endHeld, 0.0);
       const size_t nPairs0 = cy.pairs.size();
       std::vector<double> eb(nw), af(nw), hv(nw), ef(nw), sb(nw), wp(np), gw(nw), gh(nw);
       std::vector<int> np2(nw);   // the full feed: the grouped parts of each group (by its root ball); gw: their work and squash
@@ -2230,6 +2235,7 @@ struct ContactSystemImpl
       const int nw = (int)cy.bodies.size();
       cy.pairs.clear();
       cy.pairRec.clear();
+      g_pairRef.clear();   // (the numbers cy.pairRec holds: made again with it)
       cy.near0.clear();
       cy.near0Gap.clear();
       // the seed pairs: the pairs in contact now (gap <= 0, or a live pair state: it may hold stored energy), so ReachEnergy reads what they hold before the reach is known;
@@ -2245,18 +2251,20 @@ struct ContactSystemImpl
             if (gap <= 0.0)
                cy.pairs.push_back(pr);
          }
-         thread_local std::vector<std::pair<std::pair<int, int>, int>> recs;   // each live record's pair entry and its index in g_ballPairs: the record found once per cycle, here
+         thread_local std::vector<std::pair<std::pair<int, int>, int>> recs;   // each live record's pair entry and its number (g_pairRef): the record found once per cycle, here
          recs.clear();
-         for (size_t r = 0; r < g_ballPairs.size(); r++)   // a live pair state (its balls may be apart): both balls bodies this cycle
-         {
-            const BallPairState &ps = g_ballPairs[r];
-            const int ia = BodyOf(cy, ps.a), ib = BodyOf(cy, ps.b);
-            if (ia >= 0 && ib >= 0)
+         for (BallContact &e : g_engaged)   // a live pair state (its balls may be apart): both balls bodies this cycle (the records on their holding balls' lists, contact identity P1)
+            for (const ContactMem &ps : e.mem)
             {
-               cy.pairs.emplace_back(std::min(ia, ib), std::max(ia, ib));
-               recs.push_back({ { std::min(ia, ib), std::max(ia, ib) }, (int)r });
+               if (ps.surf != ContactMem::kBallPair)
+                  continue;
+               const int ia = BodyOf(cy, ps.pa), ib = BodyOf(cy, ps.pb);
+               if (ia >= 0 && ib >= 0)
+               {
+                  cy.pairs.emplace_back(std::min(ia, ib), std::max(ia, ib));
+                  recs.push_back({ { std::min(ia, ib), std::max(ia, ib) }, PairRefOf(&e, static_cast<const HitBall *>(ps.obj)) });
+               }
             }
-         }
          std::sort(cy.pairs.begin(), cy.pairs.end());   // (the every-pair loop's order)
          cy.pairs.erase(std::unique(cy.pairs.begin(), cy.pairs.end()), cy.pairs.end());
          cy.pairRec.assign(cy.pairs.size(), -1);
@@ -2644,24 +2652,40 @@ struct ContactSystemImpl
       }
    };
 
-   // a ball pair's state between cycles (a < b by address)
-   static BallPairState *FindPair(const HitBall *a, const HitBall *b)
+   // a ball pair's state between cycles (contact identity P1, ContactIdentityDesign 5.5): an entry of its lower-numbered ball's contact list (Ball::m_id), tagged by the other ball.
+   // Every ball of a pair is a body of the cycle, and every body has its entry (the gather makes bodies from the entries only)
+   static const HitBall *PairHolder(const HitBall *const a, const HitBall *const b)
    {
-      if (b < a)
-         std::swap(a, b);
-      for (BallPairState &p : g_ballPairs)
-         if (p.a == a && p.b == b)
-            return &p;
-      return nullptr;
+      int ia = 0, ib = 0;   // (the balls' own numbers, as the drop target's hit takes them)
+      a->m_pBall->get_ID(&ia);
+      b->m_pBall->get_ID(&ib);
+      return ia < ib ? a : b;
    }
-   // a new record for a pair that has none (its caller holds the cycle's lookup: the pair's entry, cy.pairRec); returns its index in g_ballPairs
+   static ContactMem *FindPair(const HitBall *const a, const HitBall *const b)
+   {
+      const HitBall *const h = PairHolder(a, b);
+      return h->m_contact != nullptr ? h->m_contact->MemFind(h == a ? b : a, ContactMem::kBallPair) : nullptr;
+   }
+   // the cycle's pair records by number (cy.pairRec, rec: as the index into the global pair list was): the holding entry and the other ball; made again with the seeds (FindIslands)
+   static inline std::vector<std::pair<BallContact *, const HitBall *>> g_pairRef;
+   static ContactMem &PairMem(const int rec)
+   {
+      const std::pair<BallContact *, const HitBall *> &r = g_pairRef[(size_t)rec];
+      return *r.first->MemFind(r.second, ContactMem::kBallPair);
+   }
+   static int PairRefOf(BallContact *const e, const HitBall *const other)
+   {
+      g_pairRef.emplace_back(e, other);
+      return (int)g_pairRef.size() - 1;
+   }
+   // a new record for a pair that has none (its caller holds the cycle's lookup: the pair's entry, cy.pairRec); returns its number this cycle
    static int NewPair(const HitBall *const a, const HitBall *const b)
    {
-      g_ballPairs.push_back(BallPairState());
-      BallPairState &p = g_ballPairs.back();
-      p.a = std::min(a, b);
-      p.b = std::max(a, b);
-      return (int)g_ballPairs.size() - 1;
+      const HitBall *const h = PairHolder(a, b), *const o = h == a ? b : a;
+      ContactMem &p = h->m_contact->Mem(o, ContactMem::kBallPair);
+      p.pa = std::min(a, b);
+      p.pb = std::max(a, b);
+      return PairRefOf(h->m_contact, o);
    }
 
    static bool IslandHasCord(const Cycle &cy, const ContactSystem::Islands::Island &isl)
@@ -2789,7 +2813,7 @@ struct ContactSystemImpl
             for (int s = 0; s < 1 + (int)it.gsMore.size(); s++)
             {
                const SurfaceState &st = it.Surf(s);
-               if (st.touching)
+               if (pb->m_contact->MemOr(r, s).touching)   // (the ball's contact list, contact identity P1)
                   a = std::max(a, r->MovingPart() == nullptr ? it.endDepth : st.kr.h != nullptr ? st.kr.h->delta : 0.0);
             }
             return a;
@@ -2798,8 +2822,8 @@ struct ContactSystemImpl
    }
    static double PushPairAllowed(const HitBall *const a, const HitBall *const b)
    {
-      const BallPairState *const ps = FindPair(a, b);
-      return ps != nullptr && ps->inContact ? std::max(ps->endDepth, 0.0) : 0.0;
+      const ContactMem *const ps = FindPair(a, b);
+      return ps != nullptr && ps->touching ? std::max(ps->endDepth, 0.0) : 0.0;
    }
    // one log line per push-out (the first 50 per table start, then counted only)
    static void PushLog(const std::string &line)
@@ -3172,13 +3196,16 @@ struct ContactSystemImpl
                      for (int s = 0; s < 1 + (int)it.gsMore.size(); s++)
                      {
                         SurfaceState &st = it.Surf(s);
-                        st.xi = V3();
-                        st.sm = RubberContact::SlipMem();
-                        st.ra = RubberContact::RollAngle();
+                        if (ContactMem *const m = w.e->MemFind(it.r, s))   // (the ball's contact list, contact identity P1: no entry is the defaults already)
+                        {
+                           m->xi = V3();
+                           m->sm = RubberContact::SlipMem();
+                           m->ra = RubberContact::RollAngle();
+                           m->kStored = false;
+                        }
                         st.pm.clear();
                         st.pmMulti = false;
                         st.pmLev = false;
-                        st.kStored = false;
                      }
                w.c = x[(size_t)q];
                moved = moved || dx.Length() > 0.0;
@@ -3204,14 +3231,16 @@ struct ContactSystemImpl
             }
          }
          if (ok)   // a moved ball's pairs: their stretch cleared
-            for (BallPairState &ps : g_ballPairs)
-               for (const int i : set)
-                  if (ps.a == cy.bodies[(size_t)i].pb || ps.b == cy.bodies[(size_t)i].pb)
-                  {
-                     ps.st.xi = V3();
-                     ps.st.sm = RubberContact::SlipMem();
-                     ps.st.ra = RubberContact::RollAngle();
-                  }
+            for (BallContact &e : g_engaged)   // (the records on their holding balls' lists, contact identity P1)
+               for (ContactMem &ps : e.mem)
+                  if (ps.surf == ContactMem::kBallPair)
+                     for (const int i : set)
+                        if (ps.pa == cy.bodies[(size_t)i].pb || ps.pb == cy.bodies[(size_t)i].pb)
+                        {
+                           ps.xi = V3();
+                           ps.sm = RubberContact::SlipMem();
+                           ps.ra = RubberContact::RollAngle();
+                        }
          o << " (" << s_pushOuts << " push-outs so far)";
          PushLog(o.str());
          for (const int i : set)
@@ -3340,7 +3369,7 @@ struct ContactSystemImpl
                if ((int)it.gsMore.size() < surfaces - 1)
                   it.gsMore.resize(surfaces - 1);
                for (int sf = 0; sf < surfaces && !joins; sf++)
-                  joins = it.Surf(sf).touching;
+                  joins = w.e->MemOr(it.r, sf).touching;   // (the ball's contact list, contact identity P1)
                if (!joins)
                {
                   joins = w.reachS < 0.0 || it.reachGap - mp->EnergyMove(w.c, 0.0, cy.dt, nullptr) <= w.reachS;
@@ -3564,15 +3593,19 @@ struct ContactSystemImpl
             {
                if (ring && it.NoFaces(w.c))
                {
-                  it.gs.touching = it.touching = false;
-                  it.gs.xi = V3();
-                  it.gs.sm = RubberContact::SlipMem();
-                  it.gs.ra = RubberContact::RollAngle();
+                  it.touching = false;
+                  if (ContactMem *const m = w.e->MemFind(it.r, 0))   // (the ball's contact list, contact identity P1: no entry is the defaults already)
+                  {
+                     m->touching = false;
+                     m->xi = V3();
+                     m->sm = RubberContact::SlipMem();
+                     m->ra = RubberContact::RollAngle();
+                     m->kStored = false;
+                     m->reff = 0.0;
+                  }
                   it.gs.pm.clear();
                   it.gs.pmMulti = false;
                   it.gs.pmLev = false;
-                  it.gs.kStored = false;
-                  it.gs.reff = 0.0;
                   continue;
                }
                if (it.partOut)   // (island reach: a part out of this ball's reach is solved elsewhere)
@@ -3593,9 +3626,10 @@ struct ContactSystemImpl
                   sh.rp = it.rp;
                   sh.layerM = it.hLayer;
                   sh.onlyBall = ib;
-                  sh.heldReff = it.Surf(sf).touching ? it.Surf(sf).reff : 0.0;   // (every island holds a touching surface's radius from touch start: ring, part and cord islands)
-                  sh.heldKb = mp != nullptr && it.Surf(sf).touching ? it.Surf(sf).kb : 0.0;
-                  sh.heldKtb = mp != nullptr && it.Surf(sf).touching ? it.Surf(sf).ktb : 0.0;
+                  const ContactMem &km = w.e->MemOr(it.r, sf);   // (the ball's contact list, contact identity P1)
+                  sh.heldReff = km.touching ? km.reff : 0.0;   // (every island holds a touching surface's radius from touch start: ring, part and cord islands)
+                  sh.heldKb = mp != nullptr && km.touching ? km.kb : 0.0;
+                  sh.heldKtb = mp != nullptr && km.touching ? km.ktb : 0.0;
                   if (hasPart && mp == nullptr && it.r->MovingPart() != nullptr)   // a part still on the old loop is a surface at its present pose in this cycle, its reaction left out, until it moves over (GroupStepDesign 3)
                   {
                      static const void *warned = nullptr;
@@ -3721,8 +3755,9 @@ struct ContactSystemImpl
             continue;
          const SurfaceShape *const sh = static_cast<const SurfaceShape *>((const GroupStep::Shape *)g.shape[it.s]);
          const SurfaceState &kept = sh->it->Surf(sh->surface);
+         const ContactMem &km = bodyOf[it.a]->e->MemOr(sh->it->r, sh->surface);   // (the touch's friction memory: the ball's contact list, contact identity P1)
          const GroupStep::V3 &cNow = g.ball[it.a].c;   // patch_friction: a ball moved outside a step since the cycle's end loses its piece memory (plan 2.1)
-         const bool pmKeep = kept.touching && !kept.pm.empty() && cNow.x == kept.pmC.x && cNow.y == kept.pmC.y && cNow.z == kept.pmC.z;
+         const bool pmKeep = km.touching && !kept.pm.empty() && cNow.x == kept.pmC.x && cNow.y == kept.pmC.y && cNow.z == kept.pmC.z;
          const int keptWhy = KeptWhy(kept.kr, cy.cycleNo, balls[it.a], cNow, sh->mp == nullptr, sh->mp != nullptr);   // reads piece 4 (ReadsDesign 2): the last cycle's read, if it stands
          if (keptWhy >= 0)
             GroupStep::readStats.inv[keptWhy]++;
@@ -3743,16 +3778,16 @@ struct ContactSystemImpl
             kh.epoch = g_keptEpoch;
             held = kh.r;
          }
-         g.SetShapeItem(k, kept.xi, kept.ra, pmKeep ? &kept.pm : nullptr, kept.pmMulti, keptWhy < 0 ? &keptNow : nullptr, held, kept.touching ? &kept.sm : nullptr);
-         it.lasting = it.touching && kept.touching && kept.lasting;   // (lasting_rule: kept with the stretch)
+         g.SetShapeItem(k, km.xi, km.ra, pmKeep ? &kept.pm : nullptr, kept.pmMulti, keptWhy < 0 ? &keptNow : nullptr, held, km.touching ? &km.sm : nullptr);
+         it.lasting = it.touching && km.touching && km.lasting;   // (lasting_rule: kept with the stretch)
          it.pmEs = kept.pmEs;   // (patch_friction: read only while pmMulti)
          it.pmEr = kept.pmEr;
          it.pmLev = pmKeep && kept.pmLev;   // (level_stiffness: with the piece memory)
-         it.kStored = pmKeep && kept.kStored;   // (plan 2.4: the stiffness the memory was stored at)
-         it.kt1 = kept.kt1;
-         it.kReff = kept.kReff;
-         it.kr1 = kept.kr1;
-         it.kw1 = kept.kw1;
+         it.kStored = pmKeep && km.kStored;   // (plan 2.4: the stiffness the memory was stored at)
+         it.kt1 = km.kt1;
+         it.kReff = km.kReff;
+         it.kr1 = km.kr1;
+         it.kw1 = km.kw1;
       }
       // each group ball pair's record (ReadsDesign 6): an island edge's from the cycle's pairs (cy.pairRec, found once at the seeds or made in the cycle); a pair that is no edge has none
       // at the cycle start (every record of two bodies is a seed, so an edge of their island), only one this group makes (pairNew)
@@ -3779,7 +3814,7 @@ struct ContactSystemImpl
             {
                // reads piece 4 (ReadsDesign 2): the pair's kept read, if it stands (both balls, same order), is the step's start read (Configure read it already)
                const GroupStep::Item &pi = g.item[k];
-               const KeptRead &kr = g_ballPairs[(size_t)rec].kr;
+               const KeptRead &kr = PairMem(rec).kr;
                int why = KeptWhy(kr, cy.cycleNo, balls[pi.a], g.ball[pi.a].c, false, false);
                if (why < 0 && kr.ballA != balls[pi.a])
                   why = GroupStep::ReadStats::kInvBall;
@@ -3816,15 +3851,15 @@ struct ContactSystemImpl
          else
          {
             const int rec = pairRecOf(it.a, it.b);
-            const BallPairState *const ps = rec >= 0 ? &g_ballPairs[(size_t)rec] : nullptr;
-            hitOn[k] = ps != nullptr && ps->inContact;
+            const ContactMem *const ps = rec >= 0 ? &PairMem(rec) : nullptr;
+            hitOn[k] = ps != nullptr && ps->touching;
             pairTouched[k] = it.touching ? 1 : 0;
             if (hitOn[k] && it.touching)
             {
-               it.xi = ps->st.xi;
-               it.sm = ps->st.sm;
-               it.ra = ps->st.ra;
-               it.lasting = ps->st.lasting;   // (lasting_rule: kept with the stretch)
+               it.xi = ps->xi;
+               it.sm = ps->sm;
+               it.ra = ps->ra;
+               it.lasting = ps->lasting;   // (lasting_rule: kept with the stretch)
             }
          }
       }
@@ -3963,9 +3998,9 @@ struct ContactSystemImpl
                A.eScale += 0.5 * held;
                B.eScale += 0.5 * held;
                const int rec = pairRecOf(g.item[k].a, g.item[k].b);
-               const double rise = held - (rec >= 0 ? g_ballPairs[(size_t)rec].endHeld : 0.0);
+               const double rise = held - (rec >= 0 ? PairMem(rec).endHeld : 0.0);
                if (rise > std::max(1e-3, 0.01 * (A.eScale + B.eScale)))
-                  EnergyRaise("between cycles", A.pb, "ball pair", rec >= 0 ? std::max(g_ballPairs[(size_t)rec].endDepth, 0.0) : 0.0, itemD[(size_t)k], rise);
+                  EnergyRaise("between cycles", A.pb, "ball pair", rec >= 0 ? std::max(PairMem(rec).endDepth, 0.0) : 0.0, itemD[(size_t)k], rise);
             }
       }
       // VPX_CORD_TRACE=<file>: per cycle the group's energy at its start and end, and what happened to the ball on the cord
@@ -4711,12 +4746,12 @@ struct ContactSystemImpl
                else
                   pairNew[key] = rec;
             }
-            BallPairState &ps = g_ballPairs[(size_t)rec];
-            ps.st.xi = gi.xi;   // every island, band or ring
-            ps.st.sm = gi.sm;
-            ps.st.ra = gi.ra;
-            ps.st.lasting = gi.touching && gi.lasting;
-            ps.inContact = gi.touching;
+            ContactMem &ps = PairMem(rec);   // (the record on its holding ball's list, contact identity P1)
+            ps.xi = gi.xi;   // every island, band or ring
+            ps.sm = gi.sm;
+            ps.ra = gi.ra;
+            ps.lasting = gi.touching && gi.lasting;
+            ps.touching = gi.touching;
             ps.used = true;
             KeepRead(ps.kr, g, k, cy.cycleNo, balls[gi.a], true);   // (reads piece 4: for the next cycle's start)
          }
@@ -4725,18 +4760,19 @@ struct ContactSystemImpl
          const SurfaceShape *const sh = static_cast<const SurfaceShape *>(g.shape[gi.s]);
          SurfaceContact &it = *const_cast<SurfaceContact *>(sh->it);
          SurfaceState &kept = it.Surf(sh->surface);
+         ContactMem &km = bodyOf[gi.a]->e->Mem(it.r, sh->surface);   // (the touch's friction memory: the ball's contact list, contact identity P1)
          KeepRead(kept.kr, g, k, cy.cycleNo, balls[gi.a], sh->mp == nullptr || ContactSystem::CycleS() - sh->mp->steppedS <= 1e-9);   // (reads piece 4: for the next cycle's start;
                                                                                                                                        // a part: not advanced alone after, PartAdvance's test)
          if (sh->mp != nullptr)
          {
             it.touching = sh->surface == 0 ? gi.touching : it.touching || gi.touching;
-            kept.reff = gi.touching ? gi.reff : 0.0;
-            kept.kb = gi.touching ? gi.kb : 0.0;
-            kept.ktb = gi.touching ? gi.ktb : 0.0;
+            km.reff = gi.touching ? gi.reff : 0.0;
+            km.kb = gi.touching ? gi.kb : 0.0;
+            km.ktb = gi.touching ? gi.ktb : 0.0;
          }
          else if (ring)
          {
-            it.gs.reff = gi.touching ? gi.reff : 0.0;
+            km.reff = gi.touching ? gi.reff : 0.0;   // (a ring's surface: 0, its only one)
             it.touching = hitOn[k];
          }
          else if (gi.touching && !it.touching)
@@ -4750,23 +4786,23 @@ struct ContactSystemImpl
          }
          if (!ring && sh->mp == nullptr)
             it.touching = gi.touching;
-         if (!ring && sh->mp == nullptr)   // a cord island: the radius held for the next cycle, as a ring island's (it.gs.reff above)
-            kept.reff = gi.touching ? gi.reff : 0.0;
-         kept.touching = gi.touching;
-         kept.xi = gi.xi;
-         kept.sm = gi.sm;
-         kept.ra = gi.ra;
-         kept.lasting = gi.touching && gi.lasting;
+         if (!ring && sh->mp == nullptr)   // a cord island: the radius held for the next cycle, as a ring island's (the ring's above)
+            km.reff = gi.touching ? gi.reff : 0.0;
+         km.touching = gi.touching;
+         km.xi = gi.xi;
+         km.sm = gi.sm;
+         km.ra = gi.ra;
+         km.lasting = gi.touching && gi.lasting;
          kept.pm = gi.pm;   // patch_friction: the piece memory, and where the ball was (a move outside a step clears it at the next cycle's start)
          kept.pmMulti = gi.pmMulti;
          kept.pmEs = gi.pmEs;
          kept.pmEr = gi.pmEr;
          kept.pmLev = gi.pmLev;
-         kept.kStored = gi.kStored;
-         kept.kt1 = gi.kt1;
-         kept.kReff = gi.kReff;
-         kept.kr1 = gi.kr1;
-         kept.kw1 = gi.kw1;
+         km.kStored = gi.kStored;
+         km.kt1 = gi.kt1;
+         km.kReff = gi.kReff;
+         km.kr1 = gi.kr1;
+         km.kw1 = gi.kw1;
          kept.pmC = g.ball[gi.a].c;
       }
       for (ContactSurfaceHost *const c : cords)
@@ -4878,7 +4914,7 @@ struct ContactSystemImpl
                if (const int rec = pairRecOf(g.item[k].a, g.item[k].b); rec >= 0)
                {
                   Body &A = *bodyOf[g.item[k].a], &B = *bodyOf[g.item[k].b];
-                  BallPairState &ps = g_ballPairs[(size_t)rec];
+                  ContactMem &ps = PairMem(rec);
                   ps.endDepth = A.bs.R + B.bs.R - (A.c - B.c).Length();
                   ps.endHeld = itemJ[(size_t)k];
                   A.endPair += 0.5 * ps.endHeld;
@@ -4991,11 +5027,8 @@ struct ContactSystemImpl
       for (const auto &r : cy.releases)
          Release(r.first, r.second);
       cy.releases.clear();
-      for (size_t i = 0; i < g_ballPairs.size();)
-         if (!g_ballPairs[i].used)
-            g_ballPairs.erase(g_ballPairs.begin() + (long)i);
-         else
-            i++;
+      for (BallContact &e : g_engaged)   // (the records on their holding balls' lists, contact identity P1)
+         e.mem.erase(std::remove_if(e.mem.begin(), e.mem.end(), [](const ContactMem &m) { return m.surf == ContactMem::kBallPair && !m.used; }), e.mem.end());
    }
 
    // The events of the step, then those the parts queued, in the order they happened (a script may move or delete balls: the queue is taken first)
@@ -5306,9 +5339,10 @@ struct ContactSystemImpl
             }
          }
       }
-      for (BallPairState &p : g_ballPairs)
-         if (p.a != nullptr && p.b != nullptr && p.a->m_sleepGroup != 0 && p.b->m_sleepGroup != 0)
-            p.used = true;
+      for (BallContact &e : g_engaged)   // (the records on their holding balls' lists, contact identity P1)
+         for (ContactMem &p : e.mem)
+            if (p.surf == ContactMem::kBallPair && p.pa != nullptr && p.pb != nullptr && p.pa->m_sleepGroup != 0 && p.pb->m_sleepGroup != 0)
+               p.used = true;
    }
    // After an island's step: its balls' holds at the cycle's end, the slow-creep notice, and the sleep itself
    static void SleepConsider(Cycle &cy, const ContactSystem::Islands::Island &isl)
@@ -5493,8 +5527,10 @@ void ContactSystemImpl::StepBalls(const double dt)
    cy.hitEvents.clear();
    cy.partHits.clear();
    cy.hitFloor = std::min(0.5f, g_pplayer->m_physics->HitSpeedMin());
-   for (BallPairState &p : g_ballPairs)
-      p.used = false;
+   for (BallContact &e : g_engaged)   // (the ball pairs' records on their holding balls' lists, contact identity P1)
+      for (ContactMem &p : e.mem)
+         if (p.surf == ContactMem::kBallPair)
+            p.used = false;
    cy.rpBall = RubberParams();
    cy.rpBall.eMpa = cy.cs->ballEMpa * 0.5;
    cy.rpBall.nu = cy.cs->ballNu;
@@ -6126,8 +6162,7 @@ namespace
    struct StartSnap
    {
       std::vector<BallSnap> balls;
-      std::vector<BallContact> contacts;
-      std::vector<BallPairState> pairs;
+      std::vector<BallContact> contacts;   // (each with its contact list, the ball pairs' records included: contact identity P1)
       std::vector<PartSnap> parts;
       std::vector<ContactSystemImpl::BandSnap> bands;     // band_path bands (ContactSystemImpl::BandSave)
       std::vector<ContactSystemImpl::SleepGroup> sleep;   // pile sleep
@@ -6188,7 +6223,6 @@ void ContactSystem::SaveStart()
    size_t k = 0;
    for (const BallContact &e : g_engaged)
       s.contacts[k++] = e;
-   s.pairs = g_ballPairs;
    size_t np = 0;
    for (ContactHost *const o : ContactSystemImpl::Hosts())
       if (ContactMovingPart *const mp = o->MovingPart())
@@ -6259,7 +6293,6 @@ static void RestoreSnap()
          g_qe.snap++;   // one entry per ball net (0 expected): the list is one entry per ball, it changes only with a ball added or removed
       PLOGW << "Snapshot: the engaged list changed since it was taken (" << s.contacts.size() << " -> " << g_engaged.size() << "): contacts not restored";
    }
-   g_ballPairs = s.pairs;
    if (!g_snapSkipParts)
    {
       for (const PartSnap &p : s.parts)
@@ -6296,7 +6329,10 @@ void ContactSystem::EndTable()
    for (const BallContact &e : g_engaged)
       if (g_pplayer == nullptr || std::none_of(g_pplayer->m_vball.begin(), g_pplayer->m_vball.end(), [&e](const Ball *b) { return &b->m_hitBall == e.ball; }))
          notInPlay++;
-   PLOGI << "Contact system: play end: " << g_engaged.size() << " ball entries (" << notInPlay << " of balls not in play), " << g_ballPairs.size() << " ball pairs, "
+   size_t pairs = 0;   // (the ball pairs' records on their holding balls' lists, contact identity P1)
+   for (const BallContact &e : g_engaged)
+      pairs += (size_t)std::count_if(e.mem.begin(), e.mem.end(), [](const ContactMem &m) { return m.surf == ContactMem::kBallPair; });
+   PLOGI << "Contact system: play end: " << g_engaged.size() << " ball entries (" << notInPlay << " of balls not in play), " << pairs << " ball pairs, "
          << ContactSystemImpl::g_sleep.size() << " sleep groups: cleared";
    PLOGI << "Overlap check: play end: " << g_overlapTotal << " free balls found inside a moving part (0 expected; the first 200 are the 'Overlap t=' warnings)";
    g_overlapTotal = 0;
@@ -6309,7 +6345,6 @@ void ContactSystem::EndTable()
          b->m_hitBall.m_own.set = false;   // (an editor ball: the next play loads it from its floats)
       }
    g_engaged.clear();
-   g_ballPairs.clear();
    g_placed.clear();
    g_deferred.clear();   // (events of the last step: their parts are gone)
    ContactSystemImpl::g_coilBooked.clear();
@@ -6375,6 +6410,23 @@ namespace
       h = FnvV(h, m.set);
       return FnvV(h, m.slip);
    }
+   // reads piece 4: a kept read, field by field (its read's depth, normal and face only, as FnvHeld takes a read; the rest of the read is a copy of what was read at c)
+   uint64_t FnvKept(uint64_t h, const KeptRead &k)
+   {
+      h = FnvV(h, k.h != nullptr);
+      if (k.h != nullptr)
+      {
+         h = FnvV(h, k.h->delta);
+         h = FnvV(h, k.h->n);
+         h = FnvV(h, k.h->seg);
+      }
+      h = FnvV(h, k.c);
+      h = FnvV(h, k.c2);
+      h = FnvV(h, k.ballA);
+      h = FnvV(h, k.cycle);
+      h = FnvV(h, k.epoch);
+      return FnvV(h, k.full);
+   }
    uint64_t FnvSurfMemory(uint64_t h, const SurfaceState &s)
    {
       h = FnvV(h, s.pm.size());
@@ -6390,18 +6442,12 @@ namespace
          h = FnvV(h, m.sg);
          h = FnvSlipMem(h, m.sm);
       }
-      h = FnvSlipMem(h, s.sm);
-      h = FnvV(h, s.pmMulti);
+      h = FnvV(h, s.pmMulti);   // (sm, kStored, kt1, kr1, kw1, kReff: the ball's contact list, hashed with it; contact identity P1)
       h = FnvV(h, s.pmEs);
       h = FnvV(h, s.pmEr);
-      h = FnvV(h, s.kStored);
-      h = FnvV(h, s.kt1);
-      h = FnvV(h, s.kr1);
-      h = FnvV(h, s.kw1);
-      h = FnvV(h, s.kReff);
       h = FnvV(h, s.pmLev);
       h = FnvV(h, s.pmC);
-      return h;
+      return FnvKept(h, s.kr);   // (the kept read, new to the hash: the o8 check, C14)
    }
    // step 3a piece 3: a kept held record, field by field (its read's depth, normal and piece only: the rest of it is a copy of a read taken at c0)
    uint64_t FnvHeld(uint64_t h, const KeptHeld &k)
@@ -6450,50 +6496,48 @@ namespace
          f.contacts = FnvV(f.contacts, e.steps);
          for (const SurfaceContact &it : e.Rows())
          {
-            f.contacts = FnvV(f.contacts, it.gs.touching);
-            f.contacts = FnvV(f.contacts, it.gs.xi);
-            if (it.gs.ra.th.Dot(it.gs.ra.th) + it.gs.ra.tw * it.gs.ra.tw > 0.0)
-            {
-               f.contacts = FnvV(f.contacts, it.gs.ra.th);
-               f.contacts = FnvV(f.contacts, it.gs.ra.tw);
-            }
-            f.contacts = FnvV(f.contacts, it.gs.reff);
-            f.contacts = FnvV(f.contacts, it.gs.kb);
-            f.contacts = FnvV(f.contacts, it.gs.ktb);
             f.contacts = FnvV(f.contacts, it.touching);
             f.contacts = FnvV(f.contacts, it.partTouching);
             f.contacts = FnvV(f.contacts, it.fnLast);
             f.memory = FnvV(f.memory, it.endDepth);
             f.memory = FnvV(f.memory, it.endHeld);
-            for (const SurfaceState &s : it.gsMore)   // what the contacts hash takes of gs, for the other surfaces (the same ra rule)
-            {
-               f.memory = FnvV(f.memory, s.touching);
-               f.memory = FnvV(f.memory, s.xi);
-               if (s.ra.th.Dot(s.ra.th) + s.ra.tw * s.ra.tw > 0.0)
-               {
-                  f.memory = FnvV(f.memory, s.ra.th);
-                  f.memory = FnvV(f.memory, s.ra.tw);
-               }
-               f.memory = FnvV(f.memory, s.reff);
-               f.memory = FnvV(f.memory, s.kb);
-               f.memory = FnvV(f.memory, s.ktb);
-            }
             f.memory = FnvSurfMemory(f.memory, it.gs);
             for (const SurfaceState &s : it.gsMore)
                f.memory = FnvSurfMemory(f.memory, s);
             f.memory = FnvHeld(f.memory, it.gs.held);   // (step 3a piece 3: the held record; a fixed surface's or a slide mesh's (one surface): gs only)
          }
-      }
-      for (const BallPairState &p : g_ballPairs)
-      {
-         f.pairs = FnvV(f.pairs, p.st.xi);
-         f.pairs = FnvSlipMem(f.pairs, p.st.sm);
-         if (p.st.ra.th.Dot(p.st.ra.th) + p.st.ra.tw * p.st.ra.tw > 0.0)
+         // contact identity P1 (ContactIdentityDesign 5.5; the o8 check, C14): the ball's contact list, its length and every entry in order, every field (lasting and a ball pair's
+         // end depth, stored energy and kept read new to the hash); a surface's entry with the contacts, a ball pair's with the pairs, as before
+         f.contacts = FnvV(f.contacts, e.mem.size());
+         for (const ContactMem &m : e.mem)
          {
-            f.pairs = FnvV(f.pairs, p.st.ra.th);
-            f.pairs = FnvV(f.pairs, p.st.ra.tw);
+            uint64_t &h = m.surf == ContactMem::kBallPair ? f.pairs : f.contacts;
+            h = FnvV(h, m.obj);
+            h = FnvV(h, m.surf);
+            h = FnvV(h, m.touching);
+            h = FnvV(h, m.xi);
+            if (m.ra.th.Dot(m.ra.th) + m.ra.tw * m.ra.tw > 0.0)   // (as before: the roll angles when not zero)
+            {
+               h = FnvV(h, m.ra.th);
+               h = FnvV(h, m.ra.tw);
+            }
+            h = FnvV(h, m.lasting);
+            h = FnvSlipMem(h, m.sm);
+            h = FnvV(h, m.reff);
+            h = FnvV(h, m.kb);
+            h = FnvV(h, m.ktb);
+            h = FnvV(h, m.kStored);
+            h = FnvV(h, m.kt1);
+            h = FnvV(h, m.kr1);
+            h = FnvV(h, m.kw1);
+            h = FnvV(h, m.kReff);
+            h = FnvV(h, m.pa);
+            h = FnvV(h, m.pb);
+            h = FnvV(h, m.used);
+            h = FnvV(h, m.endDepth);
+            h = FnvV(h, m.endHeld);
+            h = FnvKept(h, m.kr);
          }
-         f.pairs = FnvV(f.pairs, p.inContact);
       }
       ContactMovingPart::State st;
       for (ContactHost *const o : ContactSystemImpl::Hosts())
@@ -6575,17 +6619,28 @@ namespace
       bool pmLev = false;
       RubberContact::V3 pmC;
       RubberContact::SlipMem sm;   // (friction_edge's record)
+      bool had = false;            // contact identity P1: sm, kStored, kt1 .. kReff are the ball's contact list's (BallContact::mem): its entry was there (else they are the defaults),
+      const void *obj = nullptr;   // and its tag (the row's object then; a free slot: none)
    };
-   void MemTake(SurfMem &m, const SurfaceState &s)
+   void MemTake(SurfMem &m, const SurfaceState &s, const BallContact &e, const void *const obj, const int surf)
    {
-      m.sm = s.sm;
-      m.pm = s.pm; m.pmMulti = s.pmMulti; m.pmEs = s.pmEs; m.pmEr = s.pmEr; m.kStored = s.kStored; m.kt1 = s.kt1; m.kr1 = s.kr1; m.kw1 = s.kw1; m.kReff = s.kReff;
+      const ContactMem *const km = e.MemFind(obj, surf);
+      const ContactMem &k = km != nullptr ? *km : e.MemOr(obj, surf);
+      m.had = km != nullptr;
+      m.obj = obj;
+      m.sm = k.sm;
+      m.pm = s.pm; m.pmMulti = s.pmMulti; m.pmEs = s.pmEs; m.pmEr = s.pmEr; m.kStored = k.kStored; m.kt1 = k.kt1; m.kr1 = k.kr1; m.kw1 = k.kw1; m.kReff = k.kReff;
       m.pmLev = s.pmLev; m.pmC = s.pmC;
    }
-   void MemPut(SurfaceState &s, const SurfMem &m)
+   void MemPut(SurfaceState &s, BallContact &e, const int surf, const SurfMem &m)
    {
-      s.sm = m.sm;
-      s.pm = m.pm; s.pmMulti = m.pmMulti; s.pmEs = m.pmEs; s.pmEr = m.pmEr; s.kStored = m.kStored; s.kt1 = m.kt1; s.kr1 = m.kr1; s.kw1 = m.kw1; s.kReff = m.kReff;
+      ContactMem *const k = m.obj == nullptr ? nullptr : m.had ? &e.Mem(m.obj, surf) : e.MemFind(m.obj, surf);   // (no entry then and none now: the defaults stand)
+      if (k != nullptr)
+      {
+         k->sm = m.sm;
+         k->kStored = m.kStored; k->kt1 = m.kt1; k->kr1 = m.kr1; k->kw1 = m.kw1; k->kReff = m.kReff;
+      }
+      s.pm = m.pm; s.pmMulti = m.pmMulti; s.pmEs = m.pmEs; s.pmEr = m.pmEr;
       s.pmLev = m.pmLev; s.pmC = m.pmC;
    }
    struct MemScratch
@@ -6613,7 +6668,7 @@ namespace
             {
                if (n >= sc.surf.size())
                   sc.surf.emplace_back();
-               MemTake(sc.surf[n++], it.Surf((int)s));
+               MemTake(sc.surf[n++], it.Surf((int)s), e, it.r, (int)s);
             }
          }
       }
@@ -6647,7 +6702,7 @@ namespace
                bad++;
             else
                for (size_t s = 0; s < ns; s++)
-                  MemPut(it.Surf((int)s), sc.surf[n + s]);
+                  MemPut(it.Surf((int)s), e, (int)s, sc.surf[n + s]);
             n += ns;
          }
       }
