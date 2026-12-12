@@ -168,6 +168,7 @@ public:
    // ProbePatches over the held set at c (CoreSurf::FeatureReadHeld, then the full read's pressed tail); overlap false: no held feature presses there (the caller reads in full).
    // HeldStepPieces: StepPieces over the held features alone (the step start of a held record, heldplan piece B)
    virtual bool HeldQuery(const SurfaceContact & /*it*/, RubberContact::V3 & /*c0*/, double & /*reach*/) const { return false; }
+   virtual bool HeldTube() const { return false; }   // (brief_heldB: a static tube's held record, the check's source)
    virtual int HeldSet(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, std::vector<int> &held, RubberContact::V3 & /*c0*/, double & /*reach*/) const
    {
       held.clear();

@@ -2448,8 +2448,9 @@ struct ContactSystemImpl
       int CycleMisses(const V3 &c, const double R, const double dq, const std::vector<int> &list) const override { return mp != nullptr ? mp->GroupCycleMisses(surface, c, R, dq, list) : 0; }
       bool FixedSurface() const override { return mp == nullptr || mp->GroupSurfaceFixed(surface); }   // (the after-step check: a static surface, or a part's that never moves)
       bool HeldSlide() const override { return mp != nullptr && mp->GroupHeldSlide(surface); }   // (compact_contact: a slide mesh read by its features, brief_heldC)
-      // compact_contact: the ball's query this cycle: a fixed surface's (its finder query), a slide mesh's its cycle list l (rest-frame centre, margin less R); a hinged part, rubber
-      // or wire: none
+      bool HeldTube() const override { return mp == nullptr && r != nullptr && r->HeldTube(); }   // (compact_contact: a static tube, brief_heldB)
+      // compact_contact: the ball's query this cycle: a fixed surface's (its finder query), a slide mesh's its cycle list l (rest-frame centre, margin less R); a static tube's
+      // its finder query too (brief_heldB, its segment list); a hinged part or wire: none
       bool HeldQuery(V3 &c0, double &reach, const GroupStep::NearList *const l) const override
       {
          if (mp == nullptr)

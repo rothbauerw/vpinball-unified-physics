@@ -3774,6 +3774,8 @@ namespace CoreSurf
    // held read for any number of features (runs/2026-12-11-cup-cost/heldplan.md 3, piece A): a held feature's role, the node kind it makes in FeatureRead, in the read's node order
    // (regions, edges, corners, then humps; grooves and curves are never held). Packed into a record's list as id * 4 + role
    enum HeldRole { kHeldRegion = 0, kHeldEdge = 1, kHeldCorner = 2, kHeldHump = 3 };
+   // (brief_heldB: a static tube's record takes the same kinds, its segments line nodes and its joints point nodes: RubberContact::TubeHeldRole)
+   static_assert(kHeldEdge == RubberContact::kTubeHeldSeg && kHeldCorner == RubberContact::kTubeHeldJoint, "one record's node kinds");
    // feature i's node at c in its role (FeatureRead's per-kind arithmetic, the one copy: the full read calls it after its tests, the held read with none): false where the read
    // drops it (a region, edge or corner: dist >= R or <= 1e-12; a hump: dist <= 1e-12 or not pressed). dv: c less the nearest point (an edge's, a corner's, a hump's)
    inline bool FeatNodeAt(const Object &o, const int i, const int role, const V3 &c, const double R, RubberContact::BarNode &nd, V3 &dv)

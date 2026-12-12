@@ -686,7 +686,9 @@ namespace GroupStep
       // false: no held feature presses at c (the caller reads in full). HeldStartEntries: StartEntries over the held features alone (heldplan piece B)
       // brief_heldC (user 2026-12-11): a slide mesh read by its features (HeldSlide) takes the same held read at its rest-frame centre (RestCentre): its query is its cycle list
       // l (c0 the list's rest-frame centre, reach its margin less R: the part's own slide move in the cycle included), HeldRead reads at its part's trial coordinates (trial)
+      // brief_heldB (user 2026-12-11): a static tube (a rubber's centreline, not a cord band) takes the same record, its segments and joints as nodes (HeldTube: the check's source)
       virtual bool HeldSlide() const { return false; }
+      virtual bool HeldTube() const { return false; }
       virtual bool HeldQuery(V3 & /*c0*/, double & /*reach*/, const NearList * /*l*/) const { return false; }
       virtual int HeldSet(std::vector<int> &held, V3 & /*c0*/, double & /*reach*/, const NearList * /*l*/) const
       {
@@ -6210,19 +6212,24 @@ namespace GroupStep
       // VPX_COMPACT_CHECK (diagnostic): today's read beside a compact one, counted by class: 1 open (the full read must press nothing too, a pressed one is a miss); a held
       // read (heldplan 4) 0 one piece, 2 several pieces in one patch, 3 several patches: every field the read writes compared (HeldDiff), the field logged; a miss = a field
       // apart (the first 20 logged, then at 2^n)
-      // brief_heldC: source 'slide' (a slide mesh's record, its read at the trial's coordinates q: qEnd, qMid; null where they are) counted apart from the fixed surfaces' ('static')
+      // brief_heldC: source 'slide' (a slide mesh's record, its read at the trial's coordinates q: qEnd, qMid; null where they are) counted apart from the fixed surfaces' ('static');
+      // brief_heldB: source 'tube' (a static tube's record: Shape::HeldTube) apart too
       void CompactCheck(const Item &it, const Ball *bs, const Hit &hc, const char *where, const int cls, const bool entries = false, const double *const q = nullptr) const
       {
-         static std::atomic<long long> nChk { 0 }, nMiss { 0 }, nOpen { 0 }, nCls[2][4], nMissCls[2][4];
-         static const char *const clsChk[2][4] = { { "compact reads checked, class one piece", "compact reads checked, class open", "compact reads checked, class several pieces in one patch",
+         static std::atomic<long long> nChk { 0 }, nMiss { 0 }, nOpen { 0 }, nCls[3][4], nMissCls[3][4];
+         static const char *const clsChk[3][4] = { { "compact reads checked, class one piece", "compact reads checked, class open", "compact reads checked, class several pieces in one patch",
                                                      "compact reads checked, class several patches" },
                                                    { "compact reads checked, source slide, class one piece", "compact reads checked, source slide, class open",
-                                                     "compact reads checked, source slide, class several pieces in one patch", "compact reads checked, source slide, class several patches" } };
-         static const char *const clsMiss[2][4] = { { "check misses, class one piece", "check misses, class open", "check misses, class several pieces in one patch",
+                                                     "compact reads checked, source slide, class several pieces in one patch", "compact reads checked, source slide, class several patches" },
+                                                   { "compact reads checked, source tube, class one piece", "compact reads checked, source tube, class open",
+                                                     "compact reads checked, source tube, class several pieces in one patch", "compact reads checked, source tube, class several patches" } };
+         static const char *const clsMiss[3][4] = { { "check misses, class one piece", "check misses, class open", "check misses, class several pieces in one patch",
                                                       "check misses, class several patches" },
                                                     { "check misses, source slide, class one piece", "check misses, source slide, class open",
-                                                      "check misses, source slide, class several pieces in one patch", "check misses, source slide, class several patches" } };
-         const int src = shape[it.s]->part >= 0 ? 1 : 0;
+                                                      "check misses, source slide, class several pieces in one patch", "check misses, source slide, class several patches" },
+                                                    { "check misses, source tube, class one piece", "check misses, source tube, class open",
+                                                      "check misses, source tube, class several pieces in one patch", "check misses, source tube, class several patches" } };
+         const int src = shape[it.s]->part >= 0 ? 1 : shape[it.s]->HeldTube() ? 2 : 0;   // (brief_heldB: source 'tube', a static tube's record)
          Hit l;
          shape[it.s]->trial = HeldMove(it, q);   // (a slide mesh: today's read at the same coordinates)
          // (a slide mesh outside an attempt, a step start: today's read on its cycle list, as the attempt's reads that wrote its result; the tree's node order differs)

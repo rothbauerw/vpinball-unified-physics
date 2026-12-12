@@ -2290,6 +2290,12 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
          allSegs[(size_t)i] = i;
       segs = &allSegs;
    }
+   TubeStepPieces(bs, c, seg, *segs, out);
+}
+// StepPieces' tube entries over segs (index order): the ball's list, or a held record's segments (HeldStepPieces)
+void ContactSurfaceHost::TubeStepPieces(const RubberContact::BallSI &bs, const RubberContact::V3 &c, const int seg, const std::vector<int> &segs, std::vector<RubberContact::StepPiece> &out) const
+{
+   using RubberContact::V3;
    const RubberContact::TubePre &pre = m_tubePre;
    bool open = false, holds = false;
    double b2 = INFINITY;
@@ -2307,7 +2313,7 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
       holds = false;
       b2 = INFINITY;
    };
-   for (const int i : *segs)   // (index order)
+   for (const int i : segs)   // (index order)
    {
       bool join = open && i == prev + 1;
       if (join)   // the joint i between segments i - 1 and i: straight, or c not on the side the line bends toward
@@ -3802,15 +3808,37 @@ static const std::vector<int> *HeldListOf(const SurfaceContact &it, const int k,
    reach = q->reach;
    return &q->featPer[(size_t)k];
 }
+// brief_heldB: a static tube's (not a cord band's) ball query this cycle: its centre c0 and travel bound reach, the query its segment list is made from (SegsFor); false: none
+bool ContactSurfaceHost::TubeHeldQuery(const SurfaceContact &it, RubberContact::V3 &c0, double &reach) const
+{
+   const FinderBallQ *const q = static_cast<const FinderBallQ *>(it.finderQ);
+   if (m_surface != nullptr || !SegsOn() || m_ptsSI.size() < 2 || q == nullptr || !q->queried || !(q->R > 0.0))
+      return false;
+   c0 = q->c0;
+   reach = q->reach;
+   return true;
+}
 bool ContactSurfaceHost::HeldQuery(const SurfaceContact &it, RubberContact::V3 &c0, double &reach) const
 {
-   return HeldListOf(it, FinderObjIndex(), m_surface != nullptr && FeatOn(m_coreObj), c0, reach) != nullptr;
+   if (m_surface == nullptr)
+      return TubeHeldQuery(it, c0, reach);
+   return HeldListOf(it, FinderObjIndex(), FeatOn(m_coreObj), c0, reach) != nullptr;
 }
-// the held set for the cycle (CoreSurf::HeldSetReach over that list, about the query's centre within R + its travel bound); the list's length, -1 none (held cleared)
+// the held set for the cycle (CoreSurf::HeldSetReach over that list, about the query's centre within R + its travel bound); the list's length, -1 none (held cleared).
+// brief_heldB: a static tube's from its segment list (SegsFor at c0: the cycle's query, the one search), every listed segment and joint within R + rho + reach of c0 (TubeHeldSet)
 int ContactSurfaceHost::HeldSet(const RubberContact::BallSI &bs, const SurfaceContact &it, std::vector<int> &held, RubberContact::V3 &c0, double &reach) const
 {
    held.clear();
-   const std::vector<int> *const l = HeldListOf(it, FinderObjIndex(), m_surface != nullptr && FeatOn(m_coreObj), c0, reach);
+   if (m_surface == nullptr)
+   {
+      if (!TubeHeldQuery(it, c0, reach) || !(reach >= 0.0))
+         return -1;
+      const double lim = bs.R + m_radiusSI + reach;
+      const std::vector<int> &segs = SegsFor(it, c0, lim);
+      RubberContact::TubeHeldSet(m_ptsSI.data(), (int)m_ptsSI.size(), m_tubePre, c0, lim, segs, held);
+      return held.empty() ? -1 : (int)segs.size();
+   }
+   const std::vector<int> *const l = HeldListOf(it, FinderObjIndex(), FeatOn(m_coreObj), c0, reach);
    if (l == nullptr || !CoreSurf::HeldSetReach(CoreSurf::TheWorld().objs[m_coreObj], c0, bs.R, reach, l, held))
       return -1;
    return (int)l->size();
@@ -3820,10 +3848,20 @@ void ContactSurfaceHost::HeldStepPieces(const RubberContact::BallSI &bs, const S
                                         const std::vector<int> &held, std::vector<RubberContact::StepPiece> &out) const
 {
    out.clear();
-   if (m_surface == nullptr || !FeatOn(m_coreObj))
-      return;
    thread_local std::vector<int> ids;
    ids.clear();
+   if (m_surface == nullptr)   // brief_heldB: a static tube's entries over its held segments (index order)
+   {
+      if (CordModel())
+         return;
+      for (const int h : held)
+         if ((h & 3) == RubberContact::kTubeHeldSeg)
+            ids.push_back(h >> 2);
+      TubeStepPieces(bs, c, seg, ids, out);
+      return;
+   }
+   if (!FeatOn(m_coreObj))
+      return;
    for (const int h : held)
       if ((h & 3) != CoreSurf::kHeldHump)
          ids.push_back(h >> 2);
@@ -3836,7 +3874,18 @@ RubberContact::TubeProbe ContactSurfaceHost::HeldProbePatches(const RubberContac
                                                               std::vector<RubberContact::TubeProbe> &out) const
 {
    RubberContact::PatchPieces().Clear();   // (as ProbePatches)
-   if (m_surface == nullptr || !FeatOn(m_coreObj) || held.empty())
+   if (held.empty())
+      return RubberContact::TubeProbe();
+   if (m_surface == nullptr)   // brief_heldB: a static tube's held read (BarsTubeHeld: the held segments' probe, then BarsTube over the held nodes)
+   {
+      if (CordModel())
+         return RubberContact::TubeProbe();
+      RubberContact::EpProbeLap(RubberContact::kEpTube);   // (VPX_EVAL_PROF: a tube's probe)
+      if (RubberContact::EpHook().in)
+         RubberContact::EpHook().tube++;
+      return RubberContact::BarsTubeHeld(bs, m_ptsSI.data(), (int)m_ptsSI.size(), m_radiusSI, c, m_tubePre, held, &out);
+   }
+   if (!FeatOn(m_coreObj))
       return RubberContact::TubeProbe();
    return FeatureProbeHeld(CoreSurf::TheWorld().objs[m_coreObj], bs, c, m_set.edgeRadiusMm * 1e-3, held, out);
 }

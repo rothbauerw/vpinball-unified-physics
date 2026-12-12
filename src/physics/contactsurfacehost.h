@@ -212,6 +212,7 @@ public:
    RubberContact::TubeProbe ProbeList(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> *out, bool startPressed) const;   // ProbePatch's answer; out (optional): the patch list; startPressed: FeatureProbe's (StaticSurfaceDesign 11.3 rule c)
    double QueryRoom(const SurfaceContact &it, const RubberContact::V3 &c) const;   // local_hit (OnePlane): a static mesh's room in the ball's face query (-1 none)
    bool HeldQuery(const SurfaceContact &it, RubberContact::V3 &c0, double &reach) const override;   // compact_contact: the ball's query this cycle (centre, travel bound)
+   bool HeldTube() const override { return m_surface == nullptr && !CordModel(); }   // brief_heldB: a static tube (not a cord band)
    int HeldSet(const RubberContact::BallSI &bs, const SurfaceContact &it, std::vector<int> &held, RubberContact::V3 &c0, double &reach) const override;   // compact_contact: the held set for the cycle (CoreSurf::HeldSetReach)
    void HeldStepPieces(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, int seg, const RubberContact::RidgeStart &rs, const std::vector<int> &held,
                        std::vector<RubberContact::StepPiece> &out) const override;   // the step-start entries over the held features (heldplan piece B)
@@ -375,6 +376,8 @@ private:
    void SegQuery(void *t, const RubberContact::V3 &c0, double cov) const;   // t: a TubeSegQ; every segment whose centreline lies within cov of c0, in index order
    const std::vector<int> &SegsFor(const SurfaceContact &it, const RubberContact::V3 &c, double need, double *covAt = nullptr) const;   // the ball's segments, every one within need of c among them (re-queried if not)
    RubberContact::TubeProbe ProbeSegs(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, double need, const std::vector<int> *&segs) const;   // ProbeTube's exact answer from the list
+   void TubeStepPieces(const RubberContact::BallSI &bs, const RubberContact::V3 &c, int seg, const std::vector<int> &segs, std::vector<RubberContact::StepPiece> &out) const;   // StepPieces' tube entries over segs
+   bool TubeHeldQuery(const SurfaceContact &it, RubberContact::V3 &c0, double &reach) const;   // compact_contact (brief_heldB): a static tube's ball query this cycle
    std::vector<RubberContact::V3> m_ptsSI; // the same in metres (pivot-free world frame), for the solve
    double m_radiusSI = 0.0;                // tube radius, m
    float m_radius;               // tube radius, VPX units
