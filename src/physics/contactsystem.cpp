@@ -4513,7 +4513,8 @@ struct ContactSystemImpl
             if (FILE *const f = fopen(statsPath, "w"))
             {
                fprintf(f, "cycles %ld us/cycle %.2f max %.0f steps %ld rounds %ld halvings %ld energysteps %ld failed %ld balls %d\n", n, us / n, usMax, steps, rounds, halv, eSteps, fails, g.nb);
-               fprintf(f, "pieces lookups %ld entries %ld stepsset %ld\n", GroupStep::pieceStats.lookups, GroupStep::pieceStats.entries, GroupStep::pieceStats.set);   // (shared_step_only counters)
+               fprintf(f, "pieces lookups %ld entries %ld stepsset %ld cid_touch %ld\n", GroupStep::pieceStats.lookups, GroupStep::pieceStats.entries, GroupStep::pieceStats.set,
+                       GroupStep::pieceStats.cidTouch);   // (shared_step_only counters; contact_identity piece 2a: steps set by a touching item's entry)
                {   // (friction_edge, KinkDesign 4: accepted steps' edge stops (moves cut at a bend) and the most in one step, switches grip -> slip and slip -> grip, back-crossings held on grip,
                   // grip groups trimmed at mu N and their excess impulse (N s), negative slip losses (energy made: count, uJ, most in one step), the largest force change at a switch / mu N,
                   // groups past the item's slots)

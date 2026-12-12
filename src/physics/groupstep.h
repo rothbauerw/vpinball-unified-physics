@@ -270,6 +270,7 @@ namespace GroupStep
    struct PieceStats
    {
       long lookups = 0, entries = 0, set = 0;
+      long cidTouch = 0;   // contact_identity (piece 2a): steps set by a touching item's entry's predicted touch
    };
    inline PieceStats pieceStats;
    // reads piece 1 counters (ReadsDesign 3, 4; always on, cheap; logged every 1000 contact cycles and at the table's end, ContactSystem): each caller's reads probed or taken
@@ -856,6 +857,11 @@ namespace GroupStep
       // limit, else the phase law of the touch it lands as (rule 6): h <= sqrt(12 epsRest / A) / om at dE = max(squash at the arrival speed, static squash F(dE) = mRed a), om its
       // stiffness's rate, A = sqrt((va / om)^2 + (a / om^2)^2) the swing it lands with. false = today's rule (arrivals slower than vSteady and within d: the steady clock, rule 7)
       bool slowTouch = true;   // default on while tested
+      // contactIdentity ([Contact] contact_identity; ContactIdentityDesign 8, P0 RESULTS (f), piece 2a): a step ends when a static surface's held surface, or an edge shared by two
+      // of its pressed patches, starts pressing. true = a touching item's entries (Hit::en) take the untouched item's touch prediction (ChooseStep: predict(), 4.3), TouchEnd
+      // checks them; a piece that lets go ends no step (the law's push and friction limit fall continuously to 0 at depth 0, so it stays in its contact for the rest of the
+      // step harmlessly; user 2026-12-11); false = today (no prediction for a touching item's entries)
+      bool contactIdentity = true;   // default on while tested
       // lastingRule ([Contact] lasting_rule): a ball contact that cannot open in its next vibration (E_vib < E_unload) sets no step limit by its clock (ChooseStep). false = today's steady test
       bool lastingRule = false;   // default off (user 2026-12-05, until decided)
       // compactContact ([Contact] compact_contact; step 3a piece 1, StaticSurfaceDesign 11, runs/2026-12-08-surface-split/brief_held1.md): with static_features, a ball pressed on
@@ -5849,6 +5855,7 @@ namespace GroupStep
          int cc[7] = {};          // (a term: one column, the union's column 0, with the term's own slope)
          double cn[7] = {};
          bool past = false;       // (Step: went back this step, past or dipping (TouchEnd): its end traced on each later solve)
+         bool cid = false;        // contact_identity (piece 2a): a touching item's entry
       };
       mutable std::vector<TouchPred> tpList;
       mutable long tpStamp = -1;
@@ -6902,7 +6909,13 @@ namespace GroupStep
                // heldA), aPoint the surface point's acceleration, its columns' point speeds (the ones that give vs) times the part's coordinate accelerations now (PartAccel, 2.2);
                // the centripetal part of a turning point left out (2.2: 2.3's re-solve takes it)
                bool tpDone = false;
-               const int tpKind = !tpOn || it.touching ? -1 : it.b >= 0 ? tkPair : it.s < 0 || shape[it.s] == nullptr ? -1 : shape[it.s]->part >= 0 ? tkPart : nq == 0 ? tkFixed : -1;
+               // contact_identity (ContactIdentityDesign 8, P0 RESULTS (f), piece 2a): a step ends when a held surface, or an edge shared by two pressed patches, starts
+               // pressing. A touching item's entry (a surface not pressed at the step's start, a ridge between two pressed patches, a pass about to let go) takes the prediction
+               // an untouched item's surface takes (predict(), 4.3 within d). A pressed piece that lets go ends no step (user 2026-12-11, brief cidp2a4): the law's push and its
+               // friction limit mu N both fall continuously to 0 at depth 0, so a piece that comes out mid-step stays in its contact for the rest of the step with no force and
+               // no jump. hit_event keeps its per-object events (none of this under it)
+               const bool cid = set.contactIdentity && !ev && it.touching && e >= 0;
+               const int tpKind = !tpOn || (it.touching && !cid) ? -1 : it.b >= 0 ? tkPair : it.s < 0 || shape[it.s] == nullptr ? -1 : shape[it.s]->part >= 0 ? tkPart : nq == 0 ? tkFixed : -1;
                const double *const qAcc = tpKind == tkPart && nq > 0 ? PartAccel(shape[it.s]->part) : nullptr;
                // the root rule for one touch (gap, closing speed v, closing acceleration a): false = not an event (J5, J7; slowTouch: J5 alone); d the law's squash at the arrival speed, t the root
                const auto predict = [&](const double gap, const double v, const double a, double &d, double &t) {
@@ -6994,6 +7007,7 @@ namespace GroupStep
                         tp.cn[j] = hp.c[j].V().Dot(n);
                      }
                      tp.nc = tpKind == tkPart ? nq : 0;
+                     tp.cid = cid;
                      record(tp);
                      tpDone = true;
                   }
@@ -7131,6 +7145,8 @@ namespace GroupStep
             pieceStats.set++;
          if (dg.rule != 9 && dg.rule != 19)   // (touch_predict: a later limit took the step)
             tpSet = -1;
+         if (tpSet >= 0 && tpList[(size_t)tpSet].cid)   // (contact_identity counter: a touching item's entry set the step)
+            pieceStats.cidTouch++;
          if (dg.rule == 8 && springPart >= 0)   // (touch_predict: the cord-ball's predicted touch set the step)
          {
             touchStats.cordPred++;
@@ -7233,7 +7249,7 @@ namespace GroupStep
             static const char *const kKind[4] = { "fixed", "part", "pair", "term" };
             const int s = item[p.k].s;
             fprintf(tf, "%u,%s,%d,%.4f,%.5f,%.5g,%.4f,%d,%.4f,%.4f,%.5f,%s,%s\n", phaseMs, p.kind == tkPair || s < 0 ? "ball_pair" : shape[s]->Name().c_str(), p.e, p.gap * 1e6, p.v,
-                    p.a, d * 1e6, backs, h * 1e6, gEnd * 1e6, vEnd, out, kKind[p.kind]);
+                    p.a, d * 1e6, backs, h * 1e6, gEnd * 1e6, vEnd, out, p.cid ? "touching" : kKind[p.kind]);   // (contact_identity: its kind)
          };
          if (stage >= 2)
             return 0.0;
