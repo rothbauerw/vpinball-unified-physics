@@ -3691,6 +3691,7 @@ namespace CoreSurf
       // piece 4: the read's nodes (pressed features, then the humps of pressed creases), each one's feature and patch (MergeBars' NodePatch; 0 every node for one patch; -1 none), the deepest
       std::vector<RubberContact::BarNode> nodes;
       std::vector<int> nodeFeat, nodePatch;
+      std::vector<std::pair<int, int>> adj;   // contact identity 2b-1: the read's pressed links (MergeBars' adj: a hump node first, one of its two regions' nodes second)
       int top = -1;
       // ring contact (StaticSurfaceDesign 8 R4, 10.3): each pressed span of a circle edge: its node in nodes (one contact), its feature, its span, its Gauss nodes [n0 .. n0 + nn)
       // (3 per piece) and per node the load's depth d_k = (F_k / kH)^(2/3) (kH the contact's, at reffRef) and line grip stiffness per shear modulus ktW, its slope ktWg (S3: d ktW / dc,
@@ -3874,6 +3875,7 @@ namespace CoreSurf
       out.nodes.clear();
       out.nodeFeat.clear();
       out.nodePatch.clear();
+      out.adj.clear();
       out.top = -1;
       out.rings.clear();
       out.ringDk.clear();
@@ -4225,6 +4227,7 @@ namespace CoreSurf
       const int top = RubberContact::DeepestNode(nodes);
       out.nodes.assign(nodes.begin(), nodes.end());   // piece 4 (capacity reused)
       out.nodeFeat.assign(nodeFeat.begin(), nodeFeat.end());
+      out.adj.assign(adj.begin(), adj.end());   // (contact identity 2b-1: the pressed links, before MergeBars)
       out.nodePatch.assign(nodes.size(), 0);
       out.top = top;
       const auto probeOf = [&](const int x, double &delta, V3 &n, double &reff, double &reffFar) {
@@ -4411,16 +4414,21 @@ namespace CoreSurf
    // distance). Exact: a feature makes a node only within R of the centre c (its distance, 1-Lipschitz in c), so at every c within reach of c0 no feature off the set presses,
    // and each round runs each held feature's own test (FeatTakeAt); the list holds every feature within R + reach of c0 (its query's extent is at least reach). Dead edges and
    // corners are left out (the full read skips them). False (held cleared): no list, or a groove or curved feature's box within R + reach of c0 (never held: the full read reads it)
-   inline bool HeldSetReach(const Object &o, const V3 &c0, const double R, const double reach, const std::vector<int> *const list, std::vector<int> &held)
+   // links (contact identity 2b-1 matching by adjacency, brief_cidp2b1m; optional): the held set's links, each held edge with each of its held regions and each held corner
+   // with each of its held edges, as read piece ids (kFeatPiece + id, smaller first, sorted; ContactList::HeldLinks); cleared first, none where false
+   inline bool HeldSetReach(const Object &o, const V3 &c0, const double R, const double reach, const std::vector<int> *const list, std::vector<int> &held,
+                            std::vector<std::pair<int, int>> *const links = nullptr)
    {
       held.clear();
+      if (links != nullptr)
+         links->clear();
       const Features &ft = o.feat;
       const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size(), GB = ft.GrooveBase();
       if (list == nullptr || !(R > 0.0) || !(reach >= 0.0))
          return false;
-      thread_local std::vector<char> mark;   // (by region id: held; cleared after)
-      if (mark.size() < (size_t)NR)
-         mark.resize((size_t)NR, 0);
+      thread_local std::vector<char> mark;   // (by region and edge id: held; cleared after)
+      if (mark.size() < (size_t)(NR + NE))
+         mark.resize((size_t)(NR + NE), 0);
       const double lim = R + reach, lim2 = lim * lim;
       bool none = false;
       for (const int i : *list)
@@ -4471,7 +4479,7 @@ namespace CoreSurf
          if (!(d2 < lim2))
             continue;
          held.push_back(i * 4 + role);
-         if (role == kHeldRegion)
+         if (role != kHeldCorner)
             mark[(size_t)i] = 1;
       }
       const int nOwn = none ? 0 : (int)held.size();
@@ -4482,8 +4490,32 @@ namespace CoreSurf
             if (ef.rb >= 0 && mark[(size_t)ef.ra] != 0 && mark[(size_t)ef.rb] != 0)
                held.push_back((held[(size_t)x] & ~3) | kHeldHump);
          }
+      if (links != nullptr && !none)   // (the held set's links: an edge's held regions, a corner's held edges; a hump is its edge's)
+      {
+         for (int x = 0; x < nOwn; x++)
+         {
+            const int i = held[(size_t)x] >> 2, role = held[(size_t)x] & 3;
+            if (role == kHeldEdge)
+            {
+               const EdgeFeat &ef = ft.edges[(size_t)(i - NR)];
+               if (mark[(size_t)ef.ra] != 0)
+                  links->push_back({ kFeatPiece + ef.ra, kFeatPiece + i });
+               if (ef.rb >= 0 && mark[(size_t)ef.rb] != 0)
+                  links->push_back({ kFeatPiece + ef.rb, kFeatPiece + i });
+            }
+            else if (role == kHeldCorner)
+            {
+               const int k = i - NR - NE;
+               for (int y = ft.links.cOff[(size_t)k]; y < ft.links.cOff[(size_t)k + 1]; y++)
+                  if (mark[(size_t)ft.links.cEdge[(size_t)y]] != 0)
+                     links->push_back({ kFeatPiece + ft.links.cEdge[(size_t)y], kFeatPiece + i });
+            }
+         }
+         std::sort(links->begin(), links->end());
+         links->erase(std::unique(links->begin(), links->end()), links->end());
+      }
       for (const int h : held)
-         if ((h & 3) == kHeldRegion)
+         if ((h & 3) != kHeldCorner)
             mark[(size_t)(h >> 2)] = 0;
       if (none)
          held.clear();

@@ -45,6 +45,7 @@
 
 #include "physics/contactlaw.h"
 #include "physics/rubbercontact.h"
+#include "physics/contactlist.h"
 #include "physics/pairform.h"
 #include "physics/partrecords.h"
 
@@ -453,6 +454,9 @@ namespace GroupStep
       int npc = 0;
       InList<int, 16> pc;
       InList<RubberContact::PieceData, 16> pd;   // level_stiffness: each piece's depth (from the object's zero, as pat's), normal, geometry and neighbours (parallel to pc)
+      int nn = 0, nl = 0;     // contact identity 2b-1 (ContactList): a static surface's pressed nodes (nd) and pressed links (lk, node indices) before MergeBars; 0 every other read
+      InList<ContactList::Node, 4> nd;
+      InList<ContactList::Link, 4> lk;
       int ne = 0;              // step pieces: the step-start probe's entries (en): the object's other convex pieces and ridges for the step rule; 0 from every other probe
       InList<HitEntry, 8> en;
       int seg = -1;            // a static surface's probe: the face or segment its answer comes from (-1 none), so its step-start entries can be built from a written result (Shape::StartEntries)
@@ -479,6 +483,14 @@ namespace GroupStep
             pc[j] = o.pc[j];
             pd[j] = o.pd[j];
          }
+         nn = o.nn;   // (contact identity 2b-1)
+         nd.Fit(nn);
+         for (int j = 0; j < nn; j++)
+            nd[j] = o.nd[j];
+         nl = o.nl;
+         lk.Fit(nl);
+         for (int j = 0; j < nl; j++)
+            lk[j] = o.lk[j];
          np = o.np;
          pk.Fit(np);
          for (int j = 0; j < np; j++)
@@ -531,7 +543,8 @@ namespace GroupStep
    // the held read for any number of features (heldplan 3a of 2026-12-11; brief_heldA2: taken once per cycle): held, the held set (id * 4 + role in the read's node order,
    // Shape::HeldSet: every listed feature within R + reach of c0; no count limit, its storage reused by the record), c0 and gap2 = reach^2 the ball's query centre and travel
    // bound that cycle; H an open record's start read; heldNow: this Eval's end and mid reads were both held (CompactOn; not the record's state)
-   struct CompactRec { bool on = false, open = false, openEnd = false, touch = false, heldNow = false; Hit H; V3 c0; double gap2 = 0.0, R = 0.0; std::vector<int> held; };
+   // links (contact identity 2b-1 matching by adjacency, brief_cidp2b1m): the held set's links (ContactList::HeldLinks, built with held; empty where held is), read by the contacts' matching
+   struct CompactRec { bool on = false, open = false, openEnd = false, touch = false, heldNow = false; Hit H; V3 c0; double gap2 = 0.0, R = 0.0; std::vector<int> held; std::vector<std::pair<int, int>> links; };
    // peak_slope (plan runs/2026-11-22-per-peak 2.5a): the merged depth's Hessian for a level form of peaks and passes, e = s25^0.4, s25 = sum s_i d_i^2.5:
    // H = (M - 1.5 e^0.5 gm gm^T) / e^1.5, M = sum s_i (1.5 d_i^0.5 n_i n_i^T - d_i^1.5 (I - n_i n_i^T - t_i t_i^T) / r_i) (r_i = 0: n_i does not turn; t_i a line piece's axis), gm the merged depth's gradient on
    // the ball's centre (-n grad). One peak with no turn: M = 1.5 d^0.5 n n^T = 1.5 e^0.5 gm gm^T, H = 0 (to the rounding of e = (d^2.5)^0.4). False: no pressed sum.
@@ -1515,6 +1528,7 @@ namespace GroupStep
       double kt1 = 0.0, kr1 = 0.0, kw1 = 0.0;
       double kReff = 0.0;                        // (diagnostics: the contact's reff when kt1 .. were stored)
       bool pmLev = false;                        // level_stiffness: that step had one friction group on the level form (B-lin): pmEs, pmEr hold its springs at its end stiffness
+      std::vector<ContactList::Entry> cl;        // contact identity 2b-1: a fixed static surface's contacts at the last accepted step's end (ContactListAccept; ContactMem::cl between cycles)
       double ShearE(const double d) const { return pmMulti || pmLev ? pmEs : 0.5 * Kt(d) * xi.Dot(xi); }
       double RollE(const double d) const { return pmMulti || pmLev ? pmEr : 0.5 * Kr(d) * ra.th.Dot(ra.th) + 0.5 * Ktw(d) * ra.tw * ra.tw; }
       // [Contact] the elastic seam (multi-contact piece 1): the contact's stored energy at a place of the ball, V of its depth. The energy books read it here.
@@ -5997,6 +6011,7 @@ namespace GroupStep
          r.openEnd = false;   // (every field a record is hashed by is set at every build, none left from an earlier record: brief_snap.md item 1)
          r.heldNow = false;
          r.held.clear();
+         r.links.clear();
          r.touch = it.touching;
          r.R = ball[it.a].R;
          if (!set.compactContact || !fromNow)
@@ -6032,6 +6047,7 @@ namespace GroupStep
          // brief_heldC: a slide mesh's from its cycle list (its rest frame; reach widened by the part's own slide move in the cycle, lbMove)
          V3 c0;
          double reach = 0.0;
+         ContactList::HeldLinks().clear();   // (contact identity 2b-1: a fixed surface's held set writes its links)
          const int nl = shape[it.s]->HeldSet(r.held, c0, reach, HeldList(k));
          const V3 a = HeldC(it, ball[it.a].c, nullptr) - c0;
          if (nl < 0 || r.held.empty() || !(a.Dot(a) < reach * reach))
@@ -6043,6 +6059,7 @@ namespace GroupStep
          r.on = true;
          r.c0 = c0;
          r.gap2 = reach * reach;
+         r.links.assign(ContactList::HeldLinks().begin(), ContactList::HeldLinks().end());
          CpCount(nBuilt, 1, "held records built (open: built per step, not counted)", pfMs);
          CpCount(nList, nl, "listed features of the object at the held builds (sum)", pfMs);
          CpCount(nFeat, (long long)r.held.size(), "held features in the records built (sum, humps included)", pfMs);
@@ -6065,6 +6082,7 @@ namespace GroupStep
          hp.nc = 0;   // (hits are kept and reused: a fixed surface writes no columns, and must not inherit a carried one's)
          hp.nh = 0;   // (the turning term's block: only the jet bumper's probes write it, skirt, ring and centre body)
          hp.npat = 0;   // (patch_friction: a static surface writes its patches)
+         hp.nn = hp.nl = 0;   // (contact identity 2b-1: a static surface writes its pressed nodes)
          hp.one.s = 0.0;   // (push_average: a static surface writes its single peak)
          hp.gapFloor = -1.0;   // (a static surface's 'not there' writes its gap's floor)
          hp.off = false;       // (a switched-off surface says so)
@@ -14784,6 +14802,57 @@ namespace GroupStep
             }
       }
 
+      // VPX_CONTACT_LIST=<csv> (contact identity 2b-1, a diagnostic, read once; off: nothing changes): one row per accepted step per fixed static surface item with contacts
+      // before or now (ContactListAccept): t_ms, ball, object, contacts now, the event's counts (same, kept, join, split, near, born, ended; all 0 but same: no event), then per
+      // contact its number, how it came (ContactList::Entry::how), depth um, normal, surfaces (kind:id, the read's piece id less 2^28: a feature's index, a ring span's after them; '+')
+      static FILE *ContactListFile()
+      {
+         static FILE *const tf = []() -> FILE * {
+            const char *const e = getenv("VPX_CONTACT_LIST");
+            FILE *const o = e != nullptr && *e ? fopen(e, "w") : nullptr;
+            if (o != nullptr)
+               fprintf(o, "t_ms,ball,object,n,same,kept,join,split,near,born,ended,contacts\n");
+            return o;
+         }();
+         return tf;
+      }
+      // contact identity piece 2b-1 (brief_cidp2b1; ContactIdentityDesign 5.5, 8 P0 RESULTS (a), P2; P6Design 3.2-3.3), after an accepted step: each fixed static surface item
+      // pressing at the step's end forms its contacts from its end read's pressed nodes (Hit::nd chained through Hit::lk, ContactList::Form) and matches them to its list
+      // (Item::cl, ContactList::Match: an event when the contacts' surfaces changed; a contact continues only onto the same surface or one linked to it in the item's held set,
+      // CompactRec::links: none without a held record); an item not pressing ends its list. With no written end read (a joined item, a read not
+      // taken) the list stands until a later accepted step's. Traced only: no force reads the list (2b-2, 2b-3)
+      void ContactListAccept()
+      {
+         FILE *const tf = ContactListFile();
+         thread_local std::vector<ContactList::Entry> cur;
+         for (int k = 0; k < ni; k++)
+         {
+            Item &it = item[k];
+            if (it.b >= 0 || it.s < 0 || shape[it.s] == nullptr || shape[it.s]->part >= 0)
+               continue;
+            const Hit *const w = !farNow[k] && ie[k].d1 > 0.0 ? WrittenPeek(k) : nullptr;
+            if (w == nullptr && !farNow[k] && ie[k].d1 > 0.0)
+               continue;   // (pressing, no end read: the list stands)
+            if (w == nullptr && it.cl.empty())
+               continue;
+            cur.clear();
+            if (w != nullptr)
+               ContactList::Form(w->nd, w->nn, w->lk, w->nl, ball[it.a].c, cur);
+            const ContactList::Counts n = ContactList::Match(it.cl, cur, ball[it.a].c, Rec(k).links);   // (continuity only onto a linked surface: the record's held set's links)
+            if (tf != nullptr && (n.ended > 0 || !cur.empty()))
+            {
+               fprintf(tf, "%u,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,", phaseMs, it.a, shape[it.s]->Name().c_str(), (int)cur.size(), n.same, n.kept, n.join, n.split, n.point, n.born, n.ended);
+               for (const ContactList::Entry &e : cur)
+               {
+                  fprintf(tf, " #%d%c %.4f (%.4f %.4f %.4f) ", e.serial, e.how, e.d * 1e6, e.n.x, e.n.y, e.n.z);
+                  for (size_t j = 0; j < e.surfs.size(); j++)
+                     fprintf(tf, "%s%d:%d", j > 0 ? "+" : "", e.surfs[j].kind, e.surfs[j].id - (1 << 28));   // (less CoreSurf::kFeatPiece)
+               }
+               fprintf(tf, "\n");
+            }
+            it.cl.assign(cur.begin(), cur.end());
+         }
+      }
       void Accept(double h, bool onStop)
       {
          EpScope eps(epAccept);   // (VPX_EVAL_PROF)
@@ -14955,6 +15024,8 @@ namespace GroupStep
                wSt[k] = stamp;
             }
          }
+         if (set.contactIdentity)   // (contact identity 2b-1: the contacts formed and matched at the step's end, from the written end reads above; traced only)
+            ContactListAccept();
          books.driveJ += driveW;
          books.steps++;
          books.rounds += lastRounds;

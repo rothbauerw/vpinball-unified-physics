@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "physics/rubbercontact.h"
+#include "physics/contactlist.h"
 
 #include <cstdint>
 
@@ -80,6 +81,9 @@ struct ContactMem
    bool used = false;
    double endDepth = -1.0, endHeld = 0.0;
    KeptRead kr;
+   // contact identity 2b-1 (ContactIdentityDesign 5.5, brief_cidp2b1): a static surface's contacts with the ball at the cycle's last accepted step's end (GroupStep::Item::cl),
+   // formed and matched at events (ContactList); empty while not touching, and under contact_identity 0
+   std::vector<ContactList::Entry> cl;
 };
 
 // What the group step keeps of a touch between cycles, per surface, beside the ball's contact list (ContactMem: touching, the stretch, the held radius and stiffnesses moved there,

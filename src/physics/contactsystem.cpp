@@ -2504,6 +2504,8 @@ struct ContactSystemImpl
          }
          RubberContact::PeakTerms().clear();
          RubberContact::OnePeak().s = 0.0;
+         ContactList::PressedNodes().nodes.clear();   // (contact identity 2b-1: a feature read writes its pressed nodes; every other read none)
+         ContactList::PressedNodes().links.clear();
          thread_local std::vector<TubeProbe> plist;
          const TubeProbe pr = r->HeldProbePatches(bs, *it, c, held, plist);
          if (!pr.overlap)
@@ -2595,6 +2597,8 @@ struct ContactSystemImpl
          }
          RubberContact::PeakTerms().clear();   // the level form's peaks and passes (the per-peak slope; the ridge arrival's passes), written by MergeBars at 2 or more peaks
          RubberContact::OnePeak().s = 0.0;     // (push_average: the single peak, written by MergeBars at exactly 1)
+         ContactList::PressedNodes().nodes.clear();   // (contact identity 2b-1: a feature read writes its pressed nodes; every other read none)
+         ContactList::PressedNodes().links.clear();
          thread_local std::vector<TubeProbe> plist;   // the patch list and each patch's pieces beside the merged answer (ProbePatches)
          const TubeProbe pr = r->ProbePatches(bs, *it, c, plist, startPressed);
          RubberContact::EpProbeLap(RubberContact::kEpHit);   // (VPX_EVAL_PROF: the probe's tail)
@@ -2613,6 +2617,19 @@ struct ContactSystemImpl
          h.nh = 0;   // (ring contact: only OwnHessHit below writes it for a fixed surface)
          h.npat = 0;
          h.npc = 0;
+         h.nn = h.nl = 0;   // (contact identity 2b-1: the read's pressed nodes and links, ContactList::PressedNodes)
+         if (pr.overlap)
+         {
+            const ContactList::Pressed &pn = ContactList::PressedNodes();
+            h.nn = (int)pn.nodes.size();
+            h.nd.Fit(h.nn);
+            for (int j = 0; j < h.nn; j++)
+               h.nd[j] = pn.nodes[(size_t)j];
+            h.nl = (int)pn.links.size();
+            h.lk.Fit(h.nl);
+            for (int j = 0; j < h.nl; j++)
+               h.lk[j] = pn.links[(size_t)j];
+         }
          if (pr.overlap)
             HitPatches(plist, h);   // (one copy: contactmovingpart.h, the translating mesh writes its patches with it)
          if (pr.overlap)
@@ -3788,6 +3805,10 @@ struct ContactSystemImpl
          it.kReff = km.kReff;
          it.kr1 = km.kr1;
          it.kw1 = km.kw1;
+         if (km.touching)   // (contact identity 2b-1: the static surface's contacts, the ball's list's; none while not touching)
+            it.cl = km.cl;
+         else
+            it.cl.clear();
       }
       // each group ball pair's record (ReadsDesign 6): an island edge's from the cycle's pairs (cy.pairRec, found once at the seeds or made in the cycle); a pair that is no edge has none
       // at the cycle start (every record of two bodies is a seed, so an edge of their island), only one this group makes (pairNew)
@@ -4804,6 +4825,7 @@ struct ContactSystemImpl
          km.kReff = gi.kReff;
          km.kr1 = gi.kr1;
          km.kw1 = gi.kw1;
+         km.cl = gi.cl;   // (contact identity 2b-1: its contacts at the last accepted step's end)
          kept.pmC = g.ball[gi.a].c;
       }
       for (ContactSurfaceHost *const c : cords)
@@ -6538,6 +6560,28 @@ namespace
             h = FnvV(h, m.endDepth);
             h = FnvV(h, m.endHeld);
             h = FnvKept(h, m.kr);
+            h = FnvV(h, m.cl.size());   // (contact identity 2b-1: the static surface's contacts, every field)
+            for (const ContactList::Entry &q : m.cl)
+            {
+               h = FnvV(h, q.serial);
+               h = FnvV(h, q.surfs.size());
+               for (const ContactList::Surf &u : q.surfs)
+               {
+                  h = FnvV(h, u.id);
+                  h = FnvV(h, u.kind);
+               }
+               h = FnvV(h, q.p);
+               h = FnvV(h, q.n);
+               h = FnvV(h, q.c);
+               h = FnvV(h, q.d);
+               h = FnvV(h, q.xi);
+               h = FnvV(h, q.ra.th);
+               h = FnvV(h, q.ra.tw);
+               h = FnvV(h, q.kt);
+               h = FnvV(h, q.kr);
+               h = FnvV(h, q.kw);
+               h = FnvV(h, q.how);
+            }
          }
       }
       ContactMovingPart::State st;
@@ -6622,6 +6666,7 @@ namespace
       RubberContact::SlipMem sm;   // (friction_edge's record)
       bool had = false;            // contact identity P1: sm, kStored, kt1 .. kReff are the ball's contact list's (BallContact::mem): its entry was there (else they are the defaults),
       const void *obj = nullptr;   // and its tag (the row's object then; a free slot: none)
+      std::vector<ContactList::Entry> cl;   // (contact identity 2b-1: the entry's contacts, as sm)
    };
    void MemTake(SurfMem &m, const SurfaceState &s, const BallContact &e, const void *const obj, const int surf)
    {
@@ -6630,6 +6675,7 @@ namespace
       m.had = km != nullptr;
       m.obj = obj;
       m.sm = k.sm;
+      m.cl = k.cl;
       m.pm = s.pm; m.pmMulti = s.pmMulti; m.pmEs = s.pmEs; m.pmEr = s.pmEr; m.kStored = k.kStored; m.kt1 = k.kt1; m.kr1 = k.kr1; m.kw1 = k.kw1; m.kReff = k.kReff;
       m.pmLev = s.pmLev; m.pmC = s.pmC;
    }
@@ -6639,6 +6685,7 @@ namespace
       if (k != nullptr)
       {
          k->sm = m.sm;
+         k->cl = m.cl;
          k->kStored = m.kStored; k->kt1 = m.kt1; k->kr1 = m.kr1; k->kw1 = m.kw1; k->kReff = m.kReff;
       }
       s.pm = m.pm; s.pmMulti = m.pmMulti; s.pmEs = m.pmEs; s.pmEr = m.pmEr;

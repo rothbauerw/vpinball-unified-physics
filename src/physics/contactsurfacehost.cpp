@@ -727,6 +727,37 @@ namespace
          RubberContact::OnePeak() = RubberContact::PeakTerm { 1.0, tn.d, tn.r, tn.n, tn.t, tn.k2 };
          RubberContact::OnePeak().own = tn.own;   // (ring contact R4: its own M, OwnTerms(); GroupStep::OwnTake / OwnHessHit)
       }
+      {   // contact identity 2b-1 (ContactList, brief_cidp2b1): the read's pressed nodes and pressed links before MergeBars (each node's piece id, kind, own depth, normal, gradient
+          // length and point), for the contacts formed at events (the static surface's probe copies them into its hit: GroupStep::Hit::nd, lk)
+         const CoreSurf::Features &ft = o.feat;
+         const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size(), GB = ft.GrooveBase(), CB = ft.CurveBase();
+         ContactList::Pressed &pn = ContactList::PressedNodes();
+         pn.nodes.resize(fa.nodes.size());
+         pn.links.resize(fa.adj.size());
+         for (size_t x = 0; x < fa.nodes.size(); x++)
+         {
+            const RubberContact::BarNode &b = fa.nodes[x];
+            const int f = fa.nodeFeat[x];
+            ContactList::Node &q = pn.nodes[x];
+            q.id = FeatPc(f);
+            q.kind = f < NR ? ContactList::kRegion : f < NR + NE ? ContactList::kEdge : f < GB ? ContactList::kCorner : f < CB ? ContactList::kGroove : ContactList::kCurve;
+            q.d = b.d;
+            q.n = b.n;
+            q.g = b.own >= 0 ? RubberContact::OwnTerms()[(size_t)b.own].g : 1.0;
+            q.p = c - b.n * (bs.R - b.d);
+         }
+         for (size_t j = 0; j < fa.adj.size(); j++)   // (a link's first node is the hump: a crease edge pressed between its two pressed regions)
+         {
+            pn.links[j] = ContactList::Link { fa.adj[j].first, fa.adj[j].second };
+            pn.nodes[(size_t)fa.adj[j].first].kind = ContactList::kHump;
+         }
+         for (const CoreSurf::FeatAnswer::Ring &r : fa.rings)   // (a ring span: its node, its span's id as its friction patch's)
+            if (r.node >= 0)
+            {
+               pn.nodes[(size_t)r.node].id = CoreSurf::RingPieceId(ft, r.feat, r.span);
+               pn.nodes[(size_t)r.node].kind = ContactList::kRing;
+            }
+      }
       if (out == nullptr)
          return pr;
       const CoreSurf::Features &ft = o.feat;
@@ -3837,7 +3868,7 @@ int ContactSurfaceHost::HeldSet(const RubberContact::BallSI &bs, const SurfaceCo
       return held.empty() ? -1 : (int)segs.size();
    }
    const std::vector<int> *const l = HeldListOf(it, FinderObjIndex(), FeatOn(m_coreObj), c0, reach);
-   if (l == nullptr || !CoreSurf::HeldSetReach(CoreSurf::TheWorld().objs[m_coreObj], c0, bs.R, reach, l, held))
+   if (l == nullptr || !CoreSurf::HeldSetReach(CoreSurf::TheWorld().objs[m_coreObj], c0, bs.R, reach, l, held, &ContactList::HeldLinks()))   // (its links: contact identity 2b-1)
       return -1;
    return (int)l->size();
 }
