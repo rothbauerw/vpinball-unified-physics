@@ -135,9 +135,11 @@ namespace HingeModel
          for (int sf = 0; sf < gp.Surfaces(); sf++)
          {
             GroupStep::Hit h;
-            gp.ProbeSurface(sf, c, R, 0.0, h);
-            double d = h.delta;
-            V3 n = h.n;
+            double dDeep = -INFINITY;   // (wire_bars: the deepest piece's own depth and normal, ProbeBars; wireplan 3g)
+            V3 nDeep;
+            gp.ProbeSurface(sf, c, R, 0.0, h, &dDeep, &nDeep);
+            double d = gp.wireBars ? dDeep : h.delta;
+            V3 n = gp.wireBars ? nDeep : h.n;
             if (h.nt > 0)   // (the union's terms: the deepest piece)
             {
                d = -INFINITY;
@@ -184,12 +186,13 @@ namespace HingeModel
             h.off = true;   // (switched off: the far test's infinite gap)
             h.npat = 0;   // (no depth and no patches: no friction group either)
             h.npc = 0;
+            h.ne = 0;     // (wire_bars: no entries either)
          }
       }
       // patch_friction (P3): a wire shape's patch geometry is in the body frame (HingeGroup::Part::TermPatches): the ball's centre there at the part's angle moved by move
       bool GroupRestCentre(int, const V3 &c, const double *const move, V3 &out) const override
       {
-         if (!gp.pieceSum)
+         if (!gp.Listed())
             return false;
          out = gp.BodyCentre(c, move != nullptr ? move[0] : 0.0);
          return true;
@@ -198,12 +201,12 @@ namespace HingeModel
       void GroupLinkWindows(const int surface, const V3 &c0b, const V3 &c1b, const double R, std::vector<RubberContact::LinkWindow> &out) const override
       {
          out.clear();
-         if (gp.pieceSum && collidable)
+         if (gp.Listed() && collidable)
             gp.LinkWindows(surface, c0b, c1b, R, out);
       }
       bool GroupCycleNear(const int surface, const V3 &c, const double R, const double reach, double /*move: its pieces are exact at every angle in the range CycleTurn set*/, GroupStep::NearList &list, int &n) const override
       {
-         if (!gp.pieceSum)
+         if (!gp.Listed())
             return false;
          list.r = -1.0;   // (exact pieces, no centre)
          list.floorC0 = c;   // (the far test's floor, brief_aftercheck2 rule 5: HingeGroup's ProbeSurface)

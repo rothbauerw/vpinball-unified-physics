@@ -266,6 +266,8 @@ namespace GroupStep
    {
       double d;      // its depth as Hit::delta (> 0 pressed, < 0 the gap)
       V3 n;          // its normal (surface -> ball centre): the closing speed is -v . n
+      double slope = 0.0;   // wire_bars (wireplan 3f): a part's piece, its depth's slope on the part's coordinate (the Hit's column 0): the closing speed -v . n + slope * rate (own set)
+      bool own = false;     // wire_bars: slope is the entry's own (a hinge read's piece); false: the item's point speed as before (a fixed surface's, a slide mesh's entries)
    };
    // step pieces counters (always on, cheap; written to the VPX_GROUP_STATS file): step-start lookups of a static surface, entries they built, steps an entry set
    struct PieceStats
@@ -595,6 +597,29 @@ namespace GroupStep
          for (int i = 0; i < 3; i++)
             h.tn[i][p] = -(hc[i] - nv[i] * nd) / h.grad;
       }
+   }
+   // The turning term of a rotating column (to-do 62; runs/2026-12-11-cup-cost/turnplan.md 1): a contact on a body that turns by q about the fixed axis E through P. Its depth is
+   // the body's own depth at the ball's centre taken into the body, D(c, q) = Dw(P + Rot(-q)(c - P)), so with r = c - P, U = E x r (how the body-frame centre moves per radian,
+   // negated) and G = -n grad the depth's gradient on the centre (Dw's Hessian Hw on the centre, world): the slope dD/dq = n . U grad (the probe's column slope x grad) and the
+   // Hessian over (centre, q): H_cc = Hw, H_cq = E x G - Hw U (the normal turning with q and the lever moving with c), H_qq = U^T Hw U - (E x G) . U. Exact for any depth that turns
+   // rigidly with the body: every node of a merged level form turns with it, so the merged 3 x 3 lifts the same way. hs: rows and columns centre x, y, z, then q (Hit::hs, nh 4)
+   inline void TurnHess(const double Hw[3][3], const V3 &n, const double grad, const V3 &E, const V3 &P, const V3 &c, double hs[5][5])
+   {
+      const V3 U = E.Cross(c - P), EG = E.Cross(n * -grad);
+      const double u[3] = { U.x, U.y, U.z }, eg[3] = { EG.x, EG.y, EG.z };
+      double uHu = 0.0;
+      for (int p = 0; p < 3; p++)
+      {
+         double hu = 0.0;
+         for (int q = 0; q < 3; q++)
+         {
+            hs[p][q] = Hw[p][q];
+            hu += Hw[p][q] * u[q];
+         }
+         hs[p][3] = hs[3][p] = eg[p] - hu;
+         uHu += u[p] * hu;
+      }
+      hs[3][3] = uHu - (eg[0] * u[0] + eg[1] * u[1] + eg[2] * u[2]);
    }
    // ring contact (StaticSurfaceDesign 8 R4, lead F-b): a static read's terms index the thread-local own Hessians (RubberContact::OwnTerms, the read's); once copied into a hit
    // (h.pk[0 .. np), h.one) each own term's M goes into the hit's own store (HitPeaks::own) and its index is renumbered there, so a kept hit reads its own. A hit with no ring: nOwn 0
@@ -1456,6 +1481,9 @@ namespace GroupStep
       virtual bool FreedByStep() { return false; }                       // a body with no unknown: the forces of the step just solved take it off, so it has one and the step is solved again
       // the balls' reaction on it in this evaluation, before its Eval: per coordinate (one with no unknown too), and the force on the whole part (a pivot's friction goes with its load). Only a part carrying a surface hears it
       virtual void Loads(const double *, const V3 &) {}
+      // with the Jacobian, after Loads and before its Eval in the same evaluation: the slope of that force on the part over every unknown, rows x, y, z of stride `stride`, nU
+      // columns (dF null: no Jacobian). Read in that Eval only (a pivot's sliding friction limit on its load)
+      virtual void LoadSlope(const double * /*dF*/, int /*stride*/, int /*nU*/) {}
       // the step taken (after an Eval at the solution, before the group moves its balls); onStop: it ended on the hard stop. Its drive work and losses of the
       // step, and whether a ball went through it
       virtual void Accept(const double *x, int off, double h, bool onStop, double &driveJ, double &lossJ, bool &through) = 0;
@@ -2985,7 +3013,7 @@ namespace GroupStep
             WipeEachUse(b);
          for (Buf<Hit> *b : { &hNow, &h1c, &hmc, &h0s, &hW, &hL })
             WipeEachUse(b);
-         for (Buf<double> *b : { &d0s, &x, &resS, &stpS, &xPrevS, &stpPrevS, &trialS, &zeroS, &esRes, &xpS, &rpS, &rmS, &qEnd, &qMid, &qF, &fieldE0, &mlJii, &mlWork, &mlGm, &mlDq, &mlIm, &mlOut, &mlWg, &mlSnap, &mlDmis, &evX })
+         for (Buf<double> *b : { &d0s, &x, &resS, &stpS, &xPrevS, &stpPrevS, &trialS, &zeroS, &esRes, &xpS, &rpS, &rmS, &qEnd, &qMid, &qF, &fieldE0, &mlJii, &mlWork, &mlGm, &mlDq, &mlIm, &mlOut, &mlWg, &mlSnap, &mlDmis, &loadDF, &loadSnap, &evX })
             WipeEachUse(b);
          WipeEachUse(&mlCt);
          for (Buf<Ball> *b : { &b1r, &bmr, &evB1, &evBm, &esB0 })
@@ -3491,6 +3519,8 @@ namespace GroupStep
             mlWg.Grow((size_t)np * (size_t)jStride);
             mlSnap.Grow(7 * (size_t)jStride);
             mlDmis.Grow((size_t)jStride);
+            loadDF.Grow((size_t)np * 3 * (size_t)jStride);
+            loadSnap.Grow(3 * (size_t)jStride);
             paX.Grow(nU);   // (touch_predict piece 2: PartAccel's own move, rows and Jacobian, so the solve's are not touched)
             paRes.Grow(nU);
             paJ.Grow(nU * nU);
@@ -6764,9 +6794,12 @@ namespace GroupStep
             // normal and turning distance; e: its entry, -1 the object (runs/2026-11-22-ringcap design 2.5)
             int kLast = -1;   // (lasting_rule: the item's test, -1 not tested, 0 a hit, 1 lasting, and its energies: its entries follow it)
             double kEVib = 0.0, kEUnload = 0.0;
-            const auto one = [&](const double delta, const V3 &n, const double curvDist, const int e) {
-               const V3 vr = it.b >= 0 ? A.v - ball[it.b].v : A.v - vs;
-               const double dDot = -vr.Dot(n);   // closing speed
+            // eSlope, eOwn (wire_bars, wireplan 3f): a hinge read's entry (e >= 0, nq > 0, HitEntry::own), its depth's slope on column 0: its closing speed -v . n + eSlope * rate (as a
+            // term's), not the object's point; every other entry as before
+            const auto one = [&](const double delta, const V3 &n, const double curvDist, const int e, const double eSlope, const bool eOwn) {
+               const bool partEntry = e >= 0 && nq > 0 && eOwn;
+               const V3 vr = it.b >= 0 ? A.v - ball[it.b].v : partEntry ? A.v : A.v - vs;
+               const double dDot = partEntry ? -vr.Dot(n) + eSlope * part[shape[it.s]->part]->Coord(hp.c[0].coord).rate : -vr.Dot(n);   // closing speed
                const V3 vt = vr - n * vr.Dot(n);   // the relative velocity across the normal (the turning rule's, below)
                // gapTurn (Settings): the gap's acceleration s'' = aRel . n + |vt|^2 / curvDist; turnAcc the second term (0 with no turning distance or the setting off)
                const double turnAcc = set.gapTurn && curvDist > 0.0 ? vt.Dot(vt) / curvDist : 0.0;
@@ -7006,7 +7039,7 @@ namespace GroupStep
                   V3 aPt;
                   for (int j = 0; qAcc != nullptr && j < nq; j++)
                      aPt = aPt + hp.c[j].V() * qAcc[hp.c[j].coord];
-                  const double a0 = qAcc != nullptr ? -aRelNow.Dot(n) + aPt.Dot(n) : -aRelNow.Dot(n);
+                  const double a0 = qAcc != nullptr ? -aRelNow.Dot(n) + (partEntry ? eSlope * qAcc[hp.c[0].coord] : aPt.Dot(n)) : -aRelNow.Dot(n);   // (wire_bars: a part's entry by its slope, as a term's)
                   // slowTouch 4.1: the gap's own acceleration, the steady test's s'' = aRel . n + |vt|^2 / curvDist with the sign of closing (turnAcc: 0 with no turning distance)
                   const double gap = -delta, a = set.slowTouch ? a0 - turnAcc : a0;
                   double d = 0.0, t = 0.0;
@@ -7026,6 +7059,12 @@ namespace GroupStep
                      }
                      tp.nc = tpKind == tkPart ? nq : 0;
                      tp.cid = cid;
+                     if (tpKind == tkPart && partEntry)   // (wire_bars: a part's entry carries column 0 with its own slope, as a term's record)
+                     {
+                        tp.nc = 1;
+                        tp.cc[0] = coordOff[shape[it.s]->part] + hp.c[0].coord;
+                        tp.cn[0] = eSlope;
+                     }
                      record(tp);
                      tpDone = true;
                   }
@@ -7126,9 +7165,9 @@ namespace GroupStep
                      lim(set.turnMaxRad * curvDist / sp, 4);
                }
             };
-            one(hp.delta, hp.n, hp.curvDist, -1);
+            one(hp.delta, hp.n, hp.curvDist, -1, 0.0, false);
             for (int e = 0; e < hp.ne; e++)   // (an item whose own answer is out of reach is still read for its entries)
-               one(hp.en[e].d, hp.en[e].n, 0.0, e);
+               one(hp.en[e].d, hp.en[e].n, 0.0, e, hp.en[e].slope, hp.en[e].own);
          }
          // touch_predict design 3.8b: each part's armed stops listed for the Step's end check (no PartAccel, no time limit)
          for (int p = 0; tpOn && p < np; p++)
@@ -8562,6 +8601,9 @@ namespace GroupStep
       Buf<CoordInfo> ci;
       Buf<double> qEnd, qMid, qF;
       Buf<V3> loadF;
+      // with the Jacobian: loadF's slope over every unknown, per part 3 rows (x, y, z) of stride jStride: the sum of its contacts' force slopes as the touching ball's own
+      // rows take them (h d(force on the part)/du, / h); loadSnap: a contact's ball rows before its terms (LoadSlope; a pivot's Coulomb limit goes with this load)
+      Buf<double> loadDF, loadSnap;
       // a massless coordinate (CoordInfo invM 0 with an unknown; runs/2026-11-19-standup-p2/design.md section 3): any this attempt (CoordsNow); each one's row slope at the last
       // Eval with the Jacobian (the line search's units, CoordRes2); per part the work the contacts' step-mean reaction does on it in an Eval (the energy correction); scratch
       bool anyMassless = false;
@@ -10643,6 +10685,8 @@ namespace GroupStep
                qF[c] = 0.0;
             for (int p = 0; p < np; p++)
                loadF[p] = V3();
+            for (int u = 0; J && u < np * 3 * jStride; u++)
+               loadDF[u] = 0.0;
             for (int p = 0; anyMassless && p < np; p++)
             {
                mlWork[p] = 0.0;
@@ -10955,7 +10999,12 @@ namespace GroupStep
             const bool slideCol = nq == 1 && hm.c[0].w[0] == 0.0 && hm.c[0].w[1] == 0.0 && hm.c[0].w[2] == 0.0;
             // P3 (runs/2026-11-23-hinge-patch q0..q4): also a terms contact (a wire shape, one rotating column), its patches from the terms (HingeGroup TermPatches), its geometry in
             // the body frame (RestCentre); each group's point speed V_g, load N_g and slope kv_g its own (below); one group: today's arithmetic
-            const bool pfPath = !pr && (terms ? nq == 1 : nq == 0 || slideCol) && (h0.npat > 0 || h1.npat > 0);
+            // wire_bars (wireplan 3a): a hinge side read as bars (one rotating column, no terms), keyed on the hinge read itself: its shape has a body frame (RestCentre: only a
+            // listed hinge side today), so a rotating part that someday writes patches in another frame (a bat, a disc) does not take this path unnoticed (turnplan 4); its patches in the
+            // body frame as a terms contact's
+            V3 rcBody;
+            const bool hingeCol = nq == 1 && !slideCol && !terms && shape[it.s] != nullptr && shape[it.s]->RestCentre(A.c, nullptr, rcBody);
+            const bool pfPath = !pr && (terms ? nq == 1 : nq == 0 || slideCol || hingeCol) && (h0.npat > 0 || h1.npat > 0);
             V3 fc0 = A.c, fc1 = b1[it.a].c, fcm = bm[it.a].c;   // (a static surface: the world centres)
             if (pfPath && nq > 0)
             {
@@ -10983,8 +11032,8 @@ namespace GroupStep
             if (ngF > 0 && !cpt && LevelOn(L))
                for (int g = 0; g < ngF; g++)
                   BLinGroup(L, h0, h1, g, fc0, fc1, blS[g]);
-            if (ngF > 0 && LevelOn(L) && terms && nq > 0)   // P3 code 2: a wire shape's pieces are in the body frame (TermPatches), so B-lin's slopes are too: turned to world at the
-            {                                               // end angle, v_j = s . (RestCentre(c1 + e_j) - RestCentre(c1)) (the frame's rows; no slope on the angle's column, as SlideMesh)
+            if (ngF > 0 && LevelOn(L) && nq > 0 && (terms || hingeCol))   // P3 code 2: a wire shape's pieces are in the body frame (TermPatches, ProbeBars), so B-lin's slopes are too: turned to world at the
+            {                                                            // end angle, v_j = s . (RestCentre(c1 + e_j) - RestCentre(c1)) (the frame's rows; no slope on the angle's column, as SlideMesh)
                const Shape *const shR = shape[it.s];
                const double *const mvE = (const double *)qEnd + coordOff[shR->part];
                V3 ex[3];
@@ -11005,7 +11054,7 @@ namespace GroupStep
                      blS[g].s075 = toW(blS[g].s075);
                   }
             }
-            if (terms && pfPath)   // P3 code 2 counters (always on)
+            if ((terms || hingeCol) && pfPath)   // P3 code 2 counters (always on)
             {
                static std::atomic<long long> nHingePf { 0 }, nHingeMulti { 0 };
                PfCount(nHingePf, 1, "hinge contacts on the per-patch path (per Eval)", pfMs);
@@ -12079,6 +12128,9 @@ namespace GroupStep
                   ix[p] = (p < 3 ? 6 * it.a : 6 * it.b) + p % 3;
                for (int j = 0; j < nq; j++)
                   ix[3 + j] = cUnk[qc0 + hm.c[j].coord];
+               // a carried surface: the ball's force rows before this contact's terms (its slope on the part's load, loadDF, is their change below)
+               for (int k = 0; nq > 0 && k < 3; k++)
+                  std::memcpy((double *)loadSnap + (size_t)k * jStride, J[6 * it.a + k], sizeof(double) * (size_t)nU);
                // g1: the END depth d1's gradient over the unknowns (d1 = h1.delta: the end probe's own gradient, ModelStandards 3e), taken once per contact and read by every
                // d1 slope below (the push's kn gd g1^T, N's slope kn g1 / h, the friction's, twist's and rolling's d1 terms; several friction groups: each group's own end
                // gradient G.gm). The ball's centre -n1 grad1, a ball pair's second ball +n1 (as gm), the columns' slope x grad1
@@ -13009,6 +13061,18 @@ namespace GroupStep
                   }
                }
                }
+               // the part's load (loadF += gd N + Ft, the force on it): its slope over every unknown is the change this contact made to the ball's force rows, which
+               // take h d(-force on the ball)/du = h d(force on the part)/du (one ball: a pair has no carried columns)
+               if (nq > 0)
+               {
+                  double *const dL = (double *)loadDF + (size_t)shape[it.s]->part * 3 * jStride;
+                  for (int k = 0; k < 3; k++)
+                  {
+                     const double *const row = J[6 * it.a + k], *const sn = (const double *)loadSnap + (size_t)k * jStride;
+                     for (int u = 0; u < nU; u++)
+                        dL[(size_t)k * jStride + u] += (row[u] - sn[u]) / h;
+                  }
+               }
                // a massless column: the slope of the work its contact's mean reaction does on it, qf q (MasslessEnergy), over every unknown: q dqf/du + qf on its own.
                // dqf/du: the normal push -gd N by the slope a coordinate with mass takes in its row (h d(gd N)/du, above), the shear's and the spins' by their change to the row
                for (int j = 0; j < nq; j++)
@@ -13050,7 +13114,10 @@ namespace GroupStep
          if (carried)
             for (int p = 0; p < np; p++)
                if (part[p]->NumCoords() > 0)
+               {
                   part[p]->Loads((const double *)qF + coordOff[p], loadF[p]);
+                  part[p]->LoadSlope(J ? (const double *)loadDF + (size_t)p * 3 * jStride : nullptr, jStride, nU);
+               }
          struct EcParts   // VPX_EVAL_COST (diagnostic): the parts' own Eval, booked apart from the rest after the loop
          {
             const bool on = EvalCostOn();

@@ -195,7 +195,7 @@ namespace
          const ContactSettings &cs = ContactSettings::Get();
          m_model->gp.dynRatio = cs.muDynamicRatio;
          m_model->gp.SetPinMemory(cs.pinMemory);
-         m_model->gp.SetPieceSum(cs.hingePieceSum);
+         m_model->gp.SetPieceSum(cs.hingePieceSum, cs.wireBars);
       }
       void Publish() override
       {

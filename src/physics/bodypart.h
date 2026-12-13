@@ -134,7 +134,9 @@ namespace GroupStep
       virtual double AxisViscous(int axis) const = 0;
       virtual double AxisDriveForce(int axis) const = 0;               // a held force, its work counted
       virtual double AxisFrictionLimit(int axis, double at, double r, const V3 &load) const = 0;   // load: the balls' force on the part
+      virtual V3 AxisFrictionLimitSlope(int axis, double at, double r, const V3 &load) const = 0;   // d AxisFrictionLimit / d load
       virtual double AxisPinStiffness(int axis, double at, double r, const V3 &load) const = 0;   // the pin's stick spring, Nm/rad
+      virtual V3 AxisPinStiffnessSlope(int axis, double at, double r, const V3 &load) const = 0;   // d AxisPinStiffness / d load
 
    protected:
       ~BodyAxisOwner() = default;
@@ -156,6 +158,8 @@ namespace GroupStep
       // the pin's law: a stick spring in its hole (it holds to the static limit, slides at dynRatio times it)
       double dynRatio = 0.85;   // [Contact] mu_dynamic_ratio
       bool pinMemory = true;    // [Contact] pin_memory: the step's friction limit is the static one if the pin held at the end of the last step (pinHolds), else dynRatio times it (PinStep); false = chosen at each guess
+      const double *gLoadDF = nullptr;   // AxisLoadSlope: gBallF's slope for this evaluation (null: none), its stride and columns
+      int gLoadStride = 0, gLoadNU = 0;
       // the owner, at the table's start: a part at rest there holds (pin_memory 1; pin_design.md 2.5); 0 as before (not holding)
       void SetPinMemory(const bool on)
       {
@@ -218,6 +222,13 @@ namespace GroupStep
       bool Stuck() const { return pinHolds; }   // (the pin's spring holds)
       int PinStop() const { return pinStop; }
       double PinSpringJ() const { return 0.5 * pinK * pinS * pinS; }
+      // with the Jacobian, the slope of the balls' force on the part (gBallF) over every unknown (rows x, y, z, stride, nU columns), as the group's LoadSlope gives it; read by the next AxisEval only
+      void AxisLoadSlope(const double *dF, const int stride, const int nU)
+      {
+         gLoadDF = dF;
+         gLoadStride = stride;
+         gLoadNU = nU;
+      }
       // the one-pass bound's Hertz stops (one-pass bound, design.md AGREED item 5b): past a stop the force that presses the body onto it at its touch, F (its stored force there: weight
       // and springs' preload, at the lever), squashes it by d <= (5 E / (2 k))^0.4 and gives F d; the body is on one stop at a time, so the largest F (5 / (2 k))^0.4 of its stops (J^0.6)
       double HertzSquashA() const
@@ -266,6 +277,8 @@ namespace GroupStep
       void AxisEval(const double *x, const int d, const double h, double *Res, Jac J)
       {
          gDrive = gViscous = gFriction = 0.0;
+         const double *const dF = gLoadDF;   // (this evaluation's only)
+         gLoadDF = nullptr;
          if (AxisDof() == 0)
             return;
          const double dq = x[d], r = dq / h, qm = q + 0.5 * dq;
@@ -278,6 +291,17 @@ namespace GroupStep
          rowT[0] = InertiaRow(dq, rate, mass, h); rowT[1] = h * (Vp + lossF); rowT[2] = h * cv * r; rowT[3] = -h * pm.M; rowT[4] = -h * gBallQ; rowT[5] = pm.K; rowT[6] = axisOwner->AxisFrictionLimit(axisIndex, qm, r, gBallF); rowT[7] = pm.holds ? 1.0 : 0.0; rowT[8] = pm.s1; rowT[9] = dq;
          if (J)
             J[d][d] += InertiaSlope(mass, h) + h * slope + h * lossSlope + cv + (pm.holds ? h * 0.5 * pm.K + pm.c : 0.0);
+         // the pin sliding: Coulomb's limit at a journal, M = dMdLim lim(load), lim = mu rPin |R| with R the hole's reaction, which takes the balls' force on the part;
+         // its slope over every unknown u is dMdLim (dlim/dload) . (dload/du), the row's -h dM/du. The pin holding: Mindlin's spring K takes the same load
+         // (K ~ N^(1/3) for the hinge), so dM/du = dMdK (dK/dload) . (dload/du)
+         if (J && dF && (pm.dMdLim != 0.0 || pm.dMdK != 0.0))
+         {
+            const V3 gl = pm.dMdLim != 0.0 ? axisOwner->AxisFrictionLimitSlope(axisIndex, qm, r, gBallF) * (-h * pm.dMdLim)
+                                           : axisOwner->AxisPinStiffnessSlope(axisIndex, qm, r, gBallF) * (-h * pm.dMdK);
+            if (gl.x != 0.0 || gl.y != 0.0 || gl.z != 0.0)
+               for (int u = 0; u < gLoadNU; u++)
+                  J[d][u] += gl.x * dF[u] + gl.y * dF[gLoadStride + u] + gl.z * dF[2 * gLoadStride + u];
+         }
          gViscous = cv * r * dq + lossF * dq;
          gFriction = pm.loss;
          gDrive = Fd * dq;
@@ -495,7 +519,7 @@ namespace GroupStep
       // A linear spring under the trapezoid rule gives back what it took; the damper loses c ds^2 / h, slip |M| |trial - s1|, a softer spring (K falls, or rises with
       // s scaled by K0 / K1) the stored energy it can no longer hold.
       static constexpr double kPinShearTan = 0.4;
-      struct PinMove { double M = 0.0, s1 = 0.0, K = 0.0, c = 0.0, loss = 0.0; bool holds = false; };
+      struct PinMove { double M = 0.0, s1 = 0.0, K = 0.0, c = 0.0, loss = 0.0, dMdLim = 0.0, dMdK = 0.0; bool holds = false; };   // dMdLim: sliding, M's slope on the static limit (its sign and share); 0 holding. dMdK: holding, M's slope on K (c = c(K), s0's rescale); 0 sliding
       PinMove PinStep(const double dq, const double h) const
       {
          PinMove pm;
@@ -512,17 +536,21 @@ namespace GroupStep
          pm.loss = held0 - 0.5 * pm.K * s0 * s0;
          // pin_memory 1: one limit for the whole step, the static one if the pin held at the end of the last step, else the sliding one; it holds within it, else slides at it
          // (the torque bends at the limit, no jump between guesses). 0: holds within the static limit, slides at dynRatio times it
-         const double holdLim = pinMemory && !pinHolds ? dynRatio * lim : lim, slideLim = pinMemory ? holdLim : dynRatio * lim;
+         const double slideF = pinMemory && pinHolds ? 1.0 : dynRatio;   // the sliding limit's share of the static one
+         const double holdLim = pinMemory ? slideF * lim : lim, slideLim = slideF * lim;
          if (std::fabs(mTr) <= holdLim)
          {
             pm.M = mTr;
             pm.s1 = sTr;
             pm.holds = true;
             pm.loss += pm.c * dq * dq / h;
+            // M = -K s0 - K dq / 2 - c dq / h with dc/dK = c / (2 K); rescaled (K > pinK) K s0 = pinS pinK does not move with K, else s0 = pinS does
+            pm.dMdK = -0.5 * dq - 0.5 * pm.c / pm.K * dq / h - (pm.K > pinK ? 0.0 : s0);
          }
          else
          {
             pm.M = mTr > 0.0 ? slideLim : -slideLim;
+            pm.dMdLim = mTr > 0.0 ? slideF : -slideF;
             pm.s1 = (-pm.M - s0 * (0.5 * pm.K - pm.c / h)) / (0.5 * pm.K + pm.c / h);   // -M = 0.5 K (s0 + s1) + c (s1 - s0) / h
             pm.loss += std::fabs(pm.M * (sTr - pm.s1)) + pm.c * (pm.s1 - s0) * (pm.s1 - s0) / h;
          }
@@ -706,6 +734,11 @@ namespace GroupStep
          for (int k = 0; k < n; k++)
             ax[k]->AxisLoads(qf[k], F);
       }
+      void LoadSlope(const double *dF, const int stride, const int nU)   // F's slope (Part::LoadSlope): every axis takes the whole part's load
+      {
+         for (int k = 0; k < n; k++)
+            ax[k]->AxisLoadSlope(dF, stride, nU);
+      }
       void Eval(const double *x, const int off, const double h, double *Res, Jac J)
       {
          int d = off;
@@ -860,7 +893,11 @@ namespace GroupStep
       virtual double Viscous() const { return 0.0; }
       virtual double DriveForce() const { return 0.0; }             // a held force, its work counted
       virtual double FrictionLimit(double at, double r, const V3 &load) const = 0;   // load: the balls' force on the part
+      // d FrictionLimit / d load (its slope in Newton's rows while the pin slides). 0: a limit that does not take the load (the plunger rod's bore load: to-do, piece P4)
+      virtual V3 FrictionLimitSlope(double, double, const V3 &) const { return V3(); }
       virtual double PinStiffness(double, double, const V3 &) const { return 0.0; }   // the pin's stick spring in its hole, Nm/rad
+      // d PinStiffness / d load (its slope in Newton's rows while the pin holds). 0: a stiffness that does not take the load (the disc's shaft; the plunger rod's bore: P4)
+      virtual V3 PinStiffnessSlope(double, double, const V3 &) const { return V3(); }
       virtual void AfterMove() {}                                   // a step was taken: switches
 
       // ---- its one axis's forces: the callbacks above ----
@@ -870,7 +907,9 @@ namespace GroupStep
       double AxisViscous(int) const override { return Viscous(); }
       double AxisDriveForce(int) const override { return DriveForce(); }
       double AxisFrictionLimit(int, const double at, const double r, const V3 &load) const override { return FrictionLimit(at, r, load); }
+      V3 AxisFrictionLimitSlope(int, const double at, const double r, const V3 &load) const override { return FrictionLimitSlope(at, r, load); }
       double AxisPinStiffness(int, const double at, const double r, const V3 &load) const override { return PinStiffness(at, r, load); }
+      V3 AxisPinStiffnessSlope(int, const double at, const double r, const V3 &load) const override { return PinStiffnessSlope(at, r, load); }
 
       // ---- the group's interface ----
       int NumDof() const override { return axes.NumDof(); }
@@ -895,6 +934,7 @@ namespace GroupStep
          return true;
       }
       void Loads(const double *qf, const V3 &F) override { axes.Loads(qf, F); }
+      void LoadSlope(const double *dF, const int stride, const int nU) override { axes.LoadSlope(dF, stride, nU); }
       bool Eval(const double *x, const int off, const double h, V3 *, V3 *, double *Res, Jac J) override
       {
          axes.Eval(x, off, h, Res, J);
