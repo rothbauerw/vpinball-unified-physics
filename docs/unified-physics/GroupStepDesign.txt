@@ -110,7 +110,7 @@ Guards that stay: engagement (closing speed plus the part's speed bound); the sw
 overlapping a surface (the seat); halve-and-retry from the saved state when a step's solve does not settle; the group's energy books closing every cycle, a
 failure shown on screen (rule 8).
 Guards that go for groups on the new step: the extra rewinds and depth checks that existed only to catch energy being made.
-Today's step settings ([Contact] step_model 1, step_swing_cap, term_arrival, damp_dir_slope; all on) refine these rules; they are under
+Today's step settings ([Contact] step_model 1, step_swing_cap; all on; term_arrival and damp_dir_slope retired 2026-12-13 with the wire union terms) refine these rules; they are under
 review in to-do N11.
 
 15. A hard step, with no stock

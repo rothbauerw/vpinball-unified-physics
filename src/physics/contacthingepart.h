@@ -117,9 +117,8 @@ namespace HingeModel
          pr.reff = best.reff;
          return pr;
       }
-      // the push-out's read at any radius: the nearest piece's true depth over every surface. hinge_piece_sum (its terms, HingeGroup::Part::ProbeTerms): the deepest piece's own
-      // depth and normal (terms with s > 0: each wire a capsule, each plate quad its own two triangles; ProbeTerms' bestD), not the union (sum s d^2.5)^0.4, which at R + reach
-      // sums every piece in reach. Off: the probe's own answer, already the nearest wire or face. A piece's depth is R - its distance (ProbeTube, ProbeTriangles: exact at any R)
+      // the push-out's read at any radius: the nearest piece's true depth over every surface: the deepest piece's own depth and normal (ProbeBars' deepD, deepN; wireplan 3g),
+      // not the merged depth, which at R + reach sums every piece in reach. A piece's depth is R - its distance (exact at any R)
       RubberContact::TubeProbe ProbeNearest(const V3 &c, const double R) const override
       {
          RubberContact::TubeProbe pr;
@@ -135,21 +134,9 @@ namespace HingeModel
          for (int sf = 0; sf < gp.Surfaces(); sf++)
          {
             GroupStep::Hit h;
-            double dDeep = -INFINITY;   // (wire_bars: the deepest piece's own depth and normal, ProbeBars; wireplan 3g)
-            V3 nDeep;
-            gp.ProbeSurface(sf, c, R, 0.0, h, &dDeep, &nDeep);
-            double d = gp.wireBars ? dDeep : h.delta;
-            V3 n = gp.wireBars ? nDeep : h.n;
-            if (h.nt > 0)   // (the union's terms: the deepest piece)
-            {
-               d = -INFINITY;
-               for (int t = 0; t < h.nt; t++)
-                  if (h.t[t].s > 0.0 && h.t[t].d > d)
-                  {
-                     d = h.t[t].d;
-                     n = h.t[t].n;
-                  }
-            }
+            double d = -INFINITY;   // (the deepest piece's own depth and normal, ProbeBars)
+            V3 n;
+            gp.ProbeSurface(sf, c, R, 0.0, h, &d, &n);
             if (surf < 0 || d > bestD)
             {
                bestD = d;
@@ -186,14 +173,12 @@ namespace HingeModel
             h.off = true;   // (switched off: the far test's infinite gap)
             h.npat = 0;   // (no depth and no patches: no friction group either)
             h.npc = 0;
-            h.ne = 0;     // (wire_bars: no entries either)
+            h.ne = 0;     // (no entries either)
          }
       }
-      // patch_friction (P3): a wire shape's patch geometry is in the body frame (HingeGroup::Part::TermPatches): the ball's centre there at the part's angle moved by move
+      // patch_friction (P3): a wire shape's patch geometry is in the body frame (HingeGroup::Part::ProbeBars): the ball's centre there at the part's angle moved by move
       bool GroupRestCentre(int, const V3 &c, const double *const move, V3 &out) const override
       {
-         if (!gp.Listed())
-            return false;
          out = gp.BodyCentre(c, move != nullptr ? move[0] : 0.0);
          return true;
       }
@@ -201,34 +186,29 @@ namespace HingeModel
       void GroupLinkWindows(const int surface, const V3 &c0b, const V3 &c1b, const double R, std::vector<RubberContact::LinkWindow> &out) const override
       {
          out.clear();
-         if (gp.Listed() && collidable)
+         if (collidable)
             gp.LinkWindows(surface, c0b, c1b, R, out);
       }
       bool GroupCycleNear(const int surface, const V3 &c, const double R, const double reach, double /*move: its pieces are exact at every angle in the range CycleTurn set*/, GroupStep::NearList &list, int &n) const override
       {
-         if (!gp.Listed())
-            return false;
-         list.r = -1.0;   // (exact pieces, no centre)
          list.floorC0 = c;   // (the far test's floor, brief_aftercheck2 rule 5: HingeGroup's ProbeSurface)
          list.floorReach = reach;
-         // wire_bars (brief_wireB): the list's centre in the body frame at the cycle's reference angle and the radius it is complete for there (R + reach + the part's swing),
-         // the held record's query (GroupStep::Shape::HeldQuery); the union's terms (wire_bars 0): none
-         gp.CycleNear(surface, c, R, reach, list.ids, n, gp.wireBars ? &list.c0 : nullptr, gp.wireBars ? &list.r : nullptr);
+         // (brief_wireB): the list's centre in the body frame at the cycle's reference angle and the radius it is complete for there (R + reach + the part's swing),
+         // the held record's query (GroupStep::Shape::HeldQuery)
+         gp.CycleNear(surface, c, R, reach, list.ids, n, &list.c0, &list.r);
          return true;
       }
-      // compact_contact (brief_wireB): a wire shape read as bars and joints (wire_bars) takes the held record in its body frame (RestCentre): the held set from its cycle list
+      // compact_contact (brief_wireB): a wire shape read as bars and joints takes the held record in its body frame (RestCentre): the held set from its cycle list
       // (HingeGroup::Part::HeldSet), each read ProbeBars over it at the trial angle (ProbeHeld). Off (not collidable): none, the full read says so; none pressing: false
-      bool GroupHeldWire(int) const override { return gp.wireBars; }
+      bool GroupHeldWire(int) const override { return true; }
       int GroupHeldSet(const int surface, const V3 &c0, const double R, const double reach, const std::vector<int> &ids, std::vector<int> &held) const override
       {
          held.clear();
-         if (!gp.wireBars)
-            return -1;
          return gp.HeldSet(surface, c0, R, reach, ids, held);
       }
       bool GroupHeldRead(const int surface, const V3 &c, const double R, const double *const trial, const std::vector<int> &held, GroupStep::Hit &h) const override
       {
-         if (!gp.wireBars || !collidable)
+         if (!collidable)
             return false;
          gp.ProbeHeld(surface, c, R, trial != nullptr ? trial[0] : 0.0, held, h);
          h.off = false;   // (as GroupProbe)

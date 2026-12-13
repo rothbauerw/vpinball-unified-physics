@@ -4218,7 +4218,7 @@ struct ContactSystemImpl
          const char *const e = getenv("VPX_STEP_RULE");
          FILE *const o = e != nullptr && *e ? fopen(e, "w") : nullptr;
          if (o != nullptr)
-            fprintf(o, "t_ms,done_us,h_us,hcap_us,rule,partRule,item,itemPart,touching,b,delta_um,dDot,omN,prevRounds,prevUs,envSolves,envIters,capsules,envHits,envMisses,envUs,unsteady,unsteadyVal,unsteadyLim,missProbe,missEnd,missMid,missStart,missRate,missAngle,missEnergy,term,lasting,eVib_J,eUnload_J,oldItem,oldH_us,ballName,itemName,partName\n");
+            fprintf(o, "t_ms,done_us,h_us,hcap_us,rule,partRule,item,itemPart,touching,b,delta_um,dDot,omN,prevRounds,prevUs,envSolves,envIters,capsules,envHits,envMisses,envUs,unsteady,unsteadyVal,unsteadyLim,missProbe,missEnd,missMid,missStart,missRate,missAngle,missEnergy,lasting,eVib_J,eUnload_J,oldItem,oldH_us,ballName,itemName,partName\n");
          return o;
       }();
       // (VPX_STEP_RULE, VPX_TOUCH_LOG) names: a ball by the driver's name ("g<i>" for one the driver did not make); an item by its surface's name and surface number
@@ -4296,10 +4296,10 @@ struct ContactSystemImpl
             const bool hasItem = dg.rule != 8 && dg.item >= 0 && dg.item < g.ni;
             const GroupStep::EnvStats es = GroupStep::envStats;   // (the massless parts' solves since the last row: the step before and this choice)
             GroupStep::envStats = GroupStep::EnvStats();
-            fprintf(ruleF, "%u,%.3f,%.4f,%.4f,%d,%d,%d,%d,%d,%d,%.4f,%.5f,%.1f,%ld,%.1f,%ld,%ld,%ld,%ld,%ld,%.1f,%d,%.6g,%.6g,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%d,%d,%.6g,%.6g,%d,%.4f,%s,%s,%s\n", g_pplayer->m_time_msec, done * 1e6, h * 1e6, hc * 1e6, dg.rule, dg.partRule, dg.item,
+            fprintf(ruleF, "%u,%.3f,%.4f,%.4f,%d,%d,%d,%d,%d,%d,%.4f,%.5f,%.1f,%ld,%.1f,%ld,%ld,%ld,%ld,%ld,%.1f,%d,%.6g,%.6g,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%d,%.6g,%.6g,%d,%.4f,%s,%s,%s\n", g_pplayer->m_time_msec, done * 1e6, h * 1e6, hc * 1e6, dg.rule, dg.partRule, dg.item,
                     hasItem && g.item[dg.item].b < 0 ? g.shape[g.item[dg.item].s]->part : -9, hasItem ? (int)g.item[dg.item].touching : -1, hasItem ? g.item[dg.item].b : -9, dg.delta * 1e6, dg.dDot, dg.omN,
                     g.books.rounds - ruleRounds, std::chrono::duration<double, std::micro>(now - ruleT).count(), es.solves, es.iters, es.capsules, es.hits, es.misses, es.us, dg.unsteady, dg.unsteadyVal, dg.unsteadyLim,
-                    es.missBy[0], es.missBy[1], es.missBy[2], es.missBy[3], es.missBy[4], es.missBy[5], es.missBy[6], dg.term,
+                    es.missBy[0], es.missBy[1], es.missBy[2], es.missBy[3], es.missBy[4], es.missBy[5], es.missBy[6],
                     dg.oldLasting, dg.oldEVib, dg.oldEUnload, dg.oldItem, dg.oldH * 1e6, hasItem ? ballNm(g.item[dg.item].a).c_str() : "-", hasItem ? itemNm(dg.item).c_str() : "-",
                     hasItem && g.item[dg.item].b < 0 ? partNm(g.shape[g.item[dg.item].s]->part).c_str() : "-");
             ruleRounds = g.books.rounds;

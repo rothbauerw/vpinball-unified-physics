@@ -18,9 +18,9 @@ HingePartAdapter::HingePartAdapter(std::shared_ptr<HingeModel::Engine> model, Ga
    const ContactSettings &cs = ContactSettings::Get();
    m_model->gp.dynRatio = cs.muDynamicRatio;
    m_model->gp.SetPinMemory(cs.pinMemory);
-   m_model->gp.SetPieceSum(cs.hingePieceSum, cs.wireBars);
-   if (cs.hingePieceSum && !m_model->gp.OverlapWarn().empty())
-      PLOGW << "hinge_piece_sum: part " << m_name << ": " << m_model->gp.OverlapWarn();
+   m_model->gp.BuildPieces();
+   if (!m_model->gp.OverlapWarn().empty())
+      PLOGW << "hinge part " << m_name << ": " << m_model->gp.OverlapWarn();
 }
 
 void HingePartAdapter::Publish()

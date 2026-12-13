@@ -185,7 +185,7 @@ namespace GroupStep
    // VPX_STEP_RULE counters (diagnostic only, read and reset by contactsystem.cpp per step; nothing reads them for the physics): massless-part solves and their cost
    struct EnvStats
    {
-      long solves = 0, hits = 0, misses = 0, iters = 0, capsules = 0, terms = 0;   // (terms: hinge_piece_sum's union terms probed)
+      long solves = 0, hits = 0, misses = 0, iters = 0, capsules = 0;
       double us = 0.0;   // (no longer filled: the massless part was removed 2026-11-05; solves..us and missBy stay 0, the STEP_RULE columns keep their place)
       long missBy[7] = {};   // the solves (misses) by caller (envWho): 0 a contact's probe, 1 residual end, 2 residual middle, 3 attempt start, 4 the step rule's rate, 5 the angle after a step, 6 energy
    };
@@ -205,25 +205,6 @@ namespace GroupStep
       }
       V3 V() const { return V3(v[0], v[1], v[2]); }
       V3 W() const { return V3(w[0], w[1], w[2]); }
-   };
-   // [Contact] hinge_piece_sum: one term of a contact's union (a wire piece +1, a joint shared by m pieces -(m - 1), a part's faces +1): its own depth, its
-   // normal (world) and its column's slope; the group steps each term by its own exact difference (Eval)
-   struct HitTerm
-   {
-      double d, slope, s;
-      V3 n;
-      int id = -1;   // the piece it comes from (the same piece at every place and in every list)
-      const std::vector<int> *over = nullptr;   // a joint term: the pieces (ids) it corrects (its patch joins them); null for any other term
-   };
-   // a contact's terms: kInline held in the Hit (no allocation for a usual list), the rest on the heap, grown as needed (storage, not a limit). A Hit copies only its nt terms
-   struct HitTerms
-   {
-      static constexpr int kInline = 12;
-      HitTerm &operator[](const int i) { return i < kInline ? in[i] : ex[(size_t)(i - kInline)]; }
-      const HitTerm &operator[](const int i) const { return i < kInline ? in[i] : ex[(size_t)(i - kInline)]; }
-      void Fit(const int n) { if (n > kInline && ex.size() < (size_t)(n - kInline)) ex.resize((size_t)(n - kInline)); }
-      HitTerm in[kInline];
-      std::vector<HitTerm> ex;
    };
    struct HitPeaks   // peak_slope: a static surface's level-form nodes (RubberContact::PeakTerms), the first kInline in place
    {
@@ -266,8 +247,8 @@ namespace GroupStep
    {
       double d;      // its depth as Hit::delta (> 0 pressed, < 0 the gap)
       V3 n;          // its normal (surface -> ball centre): the closing speed is -v . n
-      double slope = 0.0;   // wire_bars (wireplan 3f): a part's piece, its depth's slope on the part's coordinate (the Hit's column 0): the closing speed -v . n + slope * rate (own set)
-      bool own = false;     // wire_bars: slope is the entry's own (a hinge read's piece); false: the item's point speed as before (a fixed surface's, a slide mesh's entries)
+      double slope = 0.0;   // (wireplan 3f): a hinge part's piece, its depth's slope on the part's coordinate (the Hit's column 0): the closing speed -v . n + slope * rate (own set)
+      bool own = false;     // slope is the entry's own (a hinge read's piece); false: the item's point speed as before (a fixed surface's, a slide mesh's entries)
    };
    // step pieces counters (always on, cheap; written to the VPX_GROUP_STATS file): step-start lookups of a static surface, entries they built, steps an entry set
    struct PieceStats
@@ -316,7 +297,7 @@ namespace GroupStep
    // touch_predict counters (always on, cheap; written to the VPX_GROUP_STATS file): steps a predicted touch set and ended (predicted), of them landed within d and closing
    // (taken) or more than d short (shortL); go-backs (design 2.3 AMENDED: re-solves at the Hermite root of a step past a predicted touch or whose cubic dipped below 0 inside
    // it: hermite, of them dip the dips'); re-solves at today's limit when past with no root short of the end (net). Each by kind (piece 2): [0] a fixed surface, [1] a moving
-   // part's surface (a union's term with it), [2] a ball pair; a re-solve counts under the kind whose touch set its length. touchBack[n]: steps that went back n + 1 times
+   // part's surface, [2] a ball pair; a re-solve counts under the kind whose touch set its length. touchBack[n]: steps that went back n + 1 times
    // for a touch (the last: 4 or more); touchBackMany: more than 4 (WARN: contactsystem.cpp)
    struct TouchStats
    {
@@ -446,8 +427,6 @@ namespace GroupStep
       double tn[3][5];         // nh > 0, the friction half (papers 30, 30b): the normal n's slope over the same (centre, columns), row n's x, y, z, column as hs
       double tv[2][3][5];      // each column's point speed v's slope (column j < nh - 3, then v's x, y, z, then the centre and the columns as hs)
       double tw[2][3][5];      // each column's spin w's slope (the same)
-      int nt = 0;             // > 0: the union's terms (hinge_piece_sum), the same list in the same order at every place of the ball; delta, n, c are the union's
-      HitTerms t;
       int np = 0;              // peak_slope: > 0 a static surface's level form with 2 or more peaks, its peaks and passes (pk), for the elastic push's Newton slope per peak
       HitPeaks pk;
       RubberContact::PeakTerm one { 0.0, 0.0, 0.0, V3(), V3() };   // push_average: a static surface's single pressed peak (s 1; s 0 none): its r and t for the depth's Hessian
@@ -532,10 +511,6 @@ namespace GroupStep
                   tv[k][i][j] = o.tv[k][i][j];
                   tw[k][i][j] = o.tw[k][i][j];
                }
-         nt = o.nt;
-         t.Fit(nt);
-         for (int j = 0; j < nt; j++)
-            t[j] = o.t[j];
          return *this;
       }
    };
@@ -690,7 +665,7 @@ namespace GroupStep
 
    // plan step 2b (runs/2026-12-08-surface-split/brief_step2b.md): a per-ball list that carries its own completeness: the feature (piece) ids, the query centre c0 (a
    // translating mesh: its rest frame at the cycle start) and radius r it is complete for (RubberContact::ListReach: Complete(c, R), the list; else the tree). r < 0: exact
-   // pieces, no centre (the hinge's union terms, wire_bars 0). A hinge's wire shape read as bars (wire_bars 1, brief_wireB): c0 its body-frame centre at the cycle's reference
+   // pieces, no centre. A hinge's wire shape read as bars and joints (brief_wireB): c0 its body-frame centre at the cycle's reference
    // angle, r = R + reach + the part's swing (CycleNear's), the held record's query only (its reads take the ids, exact pieces)
    struct NearList : RubberContact::ListReach
    {
@@ -882,11 +857,6 @@ namespace GroupStep
       // formReach ([Magnets] pair_form_reach, PairFormDesign.md 3b; set from Magnets::PairFormReach where the group takes the form): each pair-form term's curvature goes
       // into the Jacobian as the exact slope of its Gonzalez push (Eval), so the solve's slopes are the code's own. false = the form's push alone, no Jacobian rows (before 2026-12-08)
       bool formReach = true;
-      // termArrival ([Contact] term_arrival): a contact made of terms (Hit::t, hinge_piece_sum) gives each term not yet pressing (d_t < 0) the arrival rule of any contact:
-      // its closing rate dDot_t = -v . n_t + slope_t * rate (the term's exact gradient), and when closing the step is at most max(0.5 * -d_t / dDot_t, hs_t) with hs_t the
-      // clock an untouched approaching contact gets there (rule 3). The union's depth sees only the deepest piece, so a second piece arriving inside a step is otherwise invisible.
-      // true (default) = on; false = the union's rule alone.
-      bool termArrival = true;
       // touchPredict ([Contact] touch_predict): a ball not touching a fixed surface, a moving part's surface (with the part's start acceleration, PartAccel) or another ball gets
       // no clock; its step ends at the predicted touch (ChooseStep) and the solved end is checked (Step, TouchEnd). false = today's arrival rule and clock. Not under VPX_GROUP_HFIX.
       bool touchPredict = true;
@@ -929,10 +899,6 @@ namespace GroupStep
       // points. localHitSteps: local steps per contact time; localHitHold: contact times with no separation before the hand-over to the lasting path. false = event points
       bool localHit = false;   // default off (user 2026-12-05, until decided)
       double localHitSteps = 30.0, localHitHold = 8.0, localHitPairSteps = 8.0;   // (build 5: local_hit_pair_steps, a ball-ball hit's)
-      // dampDirSlope ([Contact] damp_dir_slope): a contact made of terms damps along G = Fel / |Fel| (the pressing terms' summed elastic force); G turns as the terms'
-      // forces change, at h dG/du = (I - G g^T) K / fe (K = sum_t h tk_t tg_t tg_t^T, g = G's ball part). Newton's slope then takes fd h dG/du and dd = G . dq's change
-      // through G, (kd / h) G dq^T dG/du; N's slope (kv) the latter. The force is unchanged. true (default) = on; false = G held fixed in the slope.
-      bool dampDirSlope = true;
       // leverRollSlope ([Contact] lever_roll_slope; runs/2026-11-08-lead/slope_terms_design.md): Newton's slope takes two terms of laws the residual already computes.
       // The contact point rA = -n (R - dm / 2) moves with the mid depth (d dm / du = gm / 2): the slip changes by (gm / 4) sum_p wm_p x n and the torque arm by (gm / 4) s_p n, on the
       // balls' force and spin rows. The rolling limit lim = muRr R N (roll_model 1, rolling) changes with N: muRr R (h dN/du) along the torque's direction, on the spin rows.
@@ -941,28 +907,13 @@ namespace GroupStep
       // twistSlope ([Contact] twist_slope; runs/2026-11-08-lead/twist_slope_design.md): Newton's slope takes the twist torque Mw's change with the depth (roll_model 1).
       // Sticking, Mw = kw1 tw0' + (kw1 h / 2 + cw) wn: dMw/dd1 = kw1' (G tw0 + h wn / 2) + cw' wn, kw1' = 3 kw1 a'(d1) / a(d1), cw' = cw kw1' / (2 kw1), G = 0 while the patch
       // grows (it holds kw0 tw0), 1 otherwise; d d1/du = g1, the end probe's gradient. At the limit, Mw = s 3 pi/16 mu a(dm) N: h dMw/du = s 3 pi/16 mu (a'(dm) N h gm / 2
-      // + a(dm) h dN/du) (gm the middle probe's gradient), h dN/du = kn g1 (a terms contact: kv). On the balls' spin rows (h s_p n) and a carried part's rows (-(n . W)). The torque is unchanged.
+      // + a(dm) h dN/du) (gm the middle probe's gradient), h dN/du = kn g1. On the balls' spin rows (h s_p n) and a carried part's rows (-(n . W)). The torque is unchanged.
       // true (default) = on; false = only dMw/dwn (today's slope).
       bool twistSlope = true;
-      // endGradSlope ([Contact] end_grad_slope; runs/2026-11-08-lead/end_gradient_design.md): a terms contact's (hinge_piece_sum) pressing term t gives h tk_t tg_t (d a1_t/du)^T,
-      // the force along its own direction tg_t (the mid gradient: the row side) times its END depth's change over the unknowns. d a1_t/du is the end place's own gradient
-      // (h1.t[t]: -n, slope), not the mid one: a ball crossing a wire's crest turns the normal within the step (the mid y slope 6 % off at 3497 ms on the switch table).
-      // Taken in the terms' slope, G's turning (dampDirSlope) and N's slope kv (friction, lever-roll and twist limits). J is then not symmetric (it is the true derivative;
-      // SolveLinear pivots on any matrix). The force is unchanged. true (default) = on; false = the mid gradient on both sides (today's slope).
-      bool endGradSlope = true;
-      // pushAverage ([Contact] push_average; runs/2026-11-23-lead19/avgcode/brief_code.md, paper endslope/avg.py): one ball on a static surface (!pr, nq 0, no terms) pushes along the
+      // pushAverage ([Contact] push_average; runs/2026-11-23-lead19/avgcode/brief_code.md, paper endslope/avg.py): one ball on a static surface (!pr, nq 0) pushes along the
       // elastic force's path average over the move, g_bar = gm + (F0 (g0 - gm) + F1 (g1 - gm)) / S, S = F0 + 4 Fm + F1 (F the law's elastic force at the start, mid and end probes;
       // S = 0: gm), Gonzalez-corrected as today; Newton's slope is that direction's exact derivative. The friction plane stays the mid normal. true (default) = on; false = gm (today)
       bool pushAverage = true;
-      // termForceRows ([Contact] term_force_rows; runs/2026-11-08-lead/term_rows_design.md): a terms contact's pressing term t pushes along gdT_t, its mid gradient tg_t
-      // Gonzalez-corrected so that gdT_t . dq = a1_t - a0_t (the force sum_t s fT_t gdT_t, G = Fel / |Fel| and dd = G . dq are built on it). Newton's slope takes that same
-      // direction as the row side of each term's slope: h tk_t gdT_t tgE_t^T in the terms' slope, in G's turning K (so gK and gW: dd's change through G is
-      // (1 / fe) sum_t h tk_t [gdT_t . dq - dd (g . gdT_t)] tgE_t, 0 for one term) and in N's slope kv, kvE. The exact derivative of the residual with each term's
-      // direction held fixed. The force is unchanged. true (default) = on; false = the mid gradient tg_t as the row (today's slope).
-      bool termForceRows = true;
-      // termEnergy ([Contact] term_energy; TODO 48 a): a terms contact's stored energy (Item::Energy, every book) is sum_t s_t V(max(d_t, 0)), the potential the terms' force
-      // (Elastic: sum_t s_t Chord(a0_t, a1_t)) conserves. false = V of the union's depth (they agree only for pure Hertz and a positive sum).
-      bool termEnergy = true;
       // gripInStep ([Contact] grip_in_step; runs/2026-11-08-lead/cord_grip_design.md): a part's grip limit (the cord's mu Tm Gfree) is worked out inside each Eval from that
       // Eval's own mid tension and mid geometry, as a contact's mu N is, so the solve's residual is one fixed function of the unknowns; Newton's slope takes the sliding grip's
       // change through the limit (mu Gfree dTm/du). true (default) = on; false = the limit refreshed between the solve's rounds from the last round (Part::UpdateGrip), which
@@ -1431,7 +1382,7 @@ namespace GroupStep
       // lasting_rule: acc, its coordinates' steady accelerations with no seat or stop reaction (PartAccelSlow, the state now): each coordinate on or inside a seat or compliant
       // stop whose acceleration points into it is held there (0); one pointing away keeps it. None: nothing (a part whose stops are events: no unknown while on them)
       virtual void SteadyHold(double * /*acc*/) const {}
-      mutable const NearList *nearNow = nullptr;   // [Contact] hinge_piece_sum: the probe of a surface it carries takes only these pieces (this attempt's list); null = all
+      mutable const NearList *nearNow = nullptr;   // a hinge side: the probe of a surface it carries takes only these pieces (this attempt's list); null = all
       // the part finder: at the cycle's start, how far it can turn in the cycle of T s with the balls of its island holding E J of kinetic energy (design_reach.md section 1). None: no lists
       virtual void CycleTurn(double /*E*/, double /*T*/) {}
       double eOwnJ = -1.0;   // energy skip test: what it can hold this cycle before a ball touches it (its kinetic energy, drive work, squash; J); -1 = not given (the host sets it each cycle)
@@ -1546,7 +1497,7 @@ namespace GroupStep
    struct Item : Law
    {
       int a = -1, b = -1, s = -1;
-      int nearK = -1;                 // >= 0: inside an attempt its probes take the group's list nearL[nearK] (a surface of pieces, hinge_piece_sum)
+      int nearK = -1;                 // >= 0: inside an attempt its probes take the group's list nearL[nearK] (a hinge side's pieces)
       bool touching = false;
       // lasting_rule (runs/2026-11-23-long-step/design.md 2.4): the contact cannot open in its next vibration (E_vib < E_unload about its slow balance), set by ChooseStep
       // at each step's start; kept between cycles with the stretch (SurfaceState, RubberState); cleared when the contact opens. Its entries (Hit::en) follow it
@@ -1565,44 +1516,28 @@ namespace GroupStep
       double ShearE(const double d) const { return pmMulti || pmLev ? pmEs : 0.5 * Kt(d) * xi.Dot(xi); }
       double RollE(const double d) const { return pmMulti || pmLev ? pmEr : 0.5 * Kr(d) * ra.th.Dot(ra.th) + 0.5 * Ktw(d) * ra.tw * ra.tw; }
       // [Contact] the elastic seam (multi-contact piece 1): the contact's stored energy at a place of the ball, V of its depth. The energy books read it here.
-      // termSum ([Contact] term_energy): a contact made of terms reads the potential its force conserves, sum_t s_t V(max(d_t, 0)) over its terms (Elastic sums
-      // s_t Chord(a0_t, a1_t) of the same V); a one-term contact (nt = 0) is V of its depth as before
-      double Energy(const Hit &h, const bool termSum) const
-      {
-         if (!termSum || h.nt == 0)
-            return V(h.delta);
-         double e = 0.0;
-         for (int t = 0; t < h.nt; t++)
-            if (h.t[t].d > 0.0)
-               e += h.t[t].s * V(h.t[t].d);
-         return e;
-      }
+      double Energy(const Hit &h) const { return V(h.delta); }
       // the stiffness slot k: the held kH (dk/dc = 0), read through here so a later piece can give it a law of its own. No reader yet. (An accessor, not a field:
       // kH is also written outside this file, contactsystem.cpp and cordfixed.h, and a second copy could drift from it.)
       double Stiff() const { return kH; }
       // what the elastic seam hands the step for one contact over one move
       struct ElasticEnd
       {
-         bool terms = false;       // a union of hinge terms (hinge_piece_sum): the force is the terms' sum
-         double fe = 0.0;          // the elastic normal force over the move, N: the chord (V(d1) - V(d0)) / (d1 - d0), or the terms' sum |Fel|
-         double feT = 0.0;         // the terms' sum |Fel| (0 when not terms)
-         double dd = 0.0;          // the depth change along gd: d1 - d0, or gd . dq for a terms contact
+         double fe = 0.0;          // the elastic normal force over the move, N: the chord (V(d1) - V(d0)) / (d1 - d0)
+         double dd = 0.0;          // the depth change along gd: d1 - d0
          double kc = 0.0;          // the chord's slope d fe / d d1 (K / 2 for a vanishing change): Newton's stiffness (only when asked for)
          double dE = 0.0;          // the elastic energy the move stores, fe dd (no reader yet)
-         double Fel[4] = { 0.0, 0.0, 0.0, 0.0 };   // a terms contact's summed force s fe_t gd_t on the centre and the column
-         bool cf0U = false;        // (VPX_GROUP_CLAMP_TRACE: the union's correction was left out)
-         uint64_t tCf0 = 0;        // (VPX_GROUP_CLAMP_TRACE: the terms whose correction was left out)
-         bool avg = false;         // push_average: in scope (one ball, a static surface, no terms): gd is Gonzalez on gb, Newton's slope the averaged form
+         bool cf0U = false;        // (VPX_GROUP_CLAMP_TRACE: the contact's correction was left out)
+         bool avg = false;         // push_average: in scope (one ball, a static surface): gd is Gonzalez on gb, Newton's slope the averaged form
          double gb[3] = { 0.0, 0.0, 0.0 };   // push_average: the path-average push direction g_bar on the ball's centre (gm when S = 0)
          double S = 0.0, Fm = 0.0, F1 = 0.0;  // push_average: Simpson's sum F0 + 4 Fm + F1 and the mid and end elastic forces, N
          Pt pm;                    // push_average: the probed mid depth's point (its u and s: Fm and Newton's K(dm), one root; piece 1d)
          Path P;                   // the step's depth path d0 -> d1 (contactlaw.h: each end's one square root; the caller's damping and patch terms read it)
       };
       // the elastic force of one contact over the move h0 -> hm -> h1 (depths d0, dm, d1): its mid gradient Gm, its discrete gradient gd over the move (Gonzalez on dq, iM),
-      // the force fe along gd and, asked for, its slope kc. Defined after Group (it takes Group's Gonzalez). Scratch: the hinge terms' rows (Group's tgS ...).
+      // the force fe along gd and, asked for, its slope kc. Defined after Group (it takes Group's Gonzalez).
       ElasticEnd Elastic(const Hit &h0, const Hit &h1, const Hit &hm, double d0, const double *dq, const double *iM, int na, int nq, double noiseD, const Settings &set, bool trace, bool wantKc,
-                         double *gm, double *gd, std::vector<std::array<double, 4>> &tg, std::vector<double> &tk, std::vector<char> &tOn, std::vector<std::array<double, 4>> &tgE,
-                         std::vector<std::array<double, 4>> &tgF, std::vector<std::array<double, 4>> &tFv) const;
+                         double *gm, double *gd) const;
    };
 
    // local_hit ([Contact] local_hit; HitDesign.md 3, 4): one hit's local problem: a ball (centre X, velocity V, spin W) and its contacts with static flat faces, each face's
@@ -3036,12 +2971,6 @@ namespace GroupStep
          WipeEachUse(&ie);
          WipeEachUse(&ci);
          WipeEachUse(&nearL);
-         WipeEachUse(&tgS);
-         WipeEachUse(&tkS);
-         WipeEachUse(&tOnS);
-         WipeEachUse(&tgES);
-         WipeEachUse(&tgFS);
-         WipeEachUse(&tFvS);
          WipeEachUse(&crossS);
          WipeEachUse(&szRec);
          WipeEachUse(&edg);
@@ -3070,7 +2999,7 @@ namespace GroupStep
             const char *const e = getenv("VPX_GROUP_PHASE_TIMING");
             FILE *const o = e != nullptr && *e ? fopen(e, "w") : nullptr;
             if (o != nullptr)
-               fprintf(o, "t_ms,step,h_us,rounds,step_us,choose_us,begin_us,eval_probe_us,inrange_probe_us,eval_rest_us,linear_us,part_after_us,step_other_us,after_us,diag_us,attempts,evals,lin_solves,halvings,capsules,terms\n");
+               fprintf(o, "t_ms,step,h_us,rounds,step_us,choose_us,begin_us,eval_probe_us,inrange_probe_us,eval_rest_us,linear_us,part_after_us,step_other_us,after_us,diag_us,attempts,evals,lin_solves,halvings,capsules\n");
             return o;
          }();
          return f;
@@ -3597,7 +3526,7 @@ namespace GroupStep
             const Item &it = item[k];
             Hit hp;
             Probe(it, ball, hp, false);
-            const double vn = it.touching ? it.Energy(hp, set.termEnergy) : 0.0, vs = it.touching ? it.ShearE(hp.delta) : 0.0;
+            const double vn = it.touching ? it.Energy(hp) : 0.0, vs = it.touching ? it.ShearE(hp.delta) : 0.0;
             const double vr = it.touching && set.rollModel == 1 ? it.RollE(hp.delta) : 0.0;
             snprintf(t, sizeof(t), "|i%d a%d b%d s%d t%d d=%.6g Vn=%.6g Vs=%.6g Vr=%.6g", k, it.a, it.b, it.s, it.touching ? 1 : 0, hp.delta * 1e6, vn * 1e6, vs * 1e6, vr * 1e6);
             o += t;
@@ -3633,7 +3562,7 @@ namespace GroupStep
                   w = &hq;
                }
                const Hit &hp = *w;
-               e += item[k].Energy(hp, set.termEnergy) + item[k].ShearE(hp.delta);
+               e += item[k].Energy(hp) + item[k].ShearE(hp.delta);
                if (set.rollModel == 1)
                   e += item[k].RollE(hp.delta);   // (rolling and twist as the step stored them: pmMulti / pmLev, pmEr)
             }
@@ -3682,7 +3611,7 @@ namespace GroupStep
          const Hit &hp = *w;
          if (depth != nullptr)
             *depth = hp.delta;
-         double e = item[k].Energy(hp, set.termEnergy) + item[k].ShearE(hp.delta);
+         double e = item[k].Energy(hp) + item[k].ShearE(hp.delta);
          if (set.rollModel == 1)
             e += item[k].RollE(hp.delta);   // (as Energy)
          return e;
@@ -3777,8 +3706,6 @@ namespace GroupStep
             pm = pm + h.c[j].V() * dq[j];
          }
          h.delta += h.grad * (-h.n.Dot(a) + sq);
-         for (int t = 0; t < h.nt; t++)
-            h.t[t].d += -h.t[t].n.Dot(a) + (h.nc > 0 ? h.t[t].slope * dq[0] : 0.0);
          const V3 rel = pm - a;
          for (int j = 0; j < h.np; j++)
             h.pk[j].d += h.pk[j].n.Dot(rel);
@@ -3827,8 +3754,8 @@ namespace GroupStep
             bmn.push_back(ball[i]);
          }
          double worst = 0.0;
-         const auto cmp = [&](const Hit &hp, const Hit &hm, const double an, const int t) {   // t -1: delta, else term t
-            const double dp = t < 0 ? hp.delta : hp.t[t].d, dm = t < 0 ? hm.delta : hm.t[t].d;
+         const auto cmp = [&](const Hit &hp, const Hit &hm, const double an) {
+            const double dp = hp.delta, dm = hm.delta;
             const double fd = (dp - dm) / (2.0 * e);
             worst = std::max(worst, std::fabs(fd - an) / std::max(std::fabs(an), 1e-3));
          };
@@ -3844,10 +3771,7 @@ namespace GroupStep
             bp[(size_t)it.a].c = ball[it.a].c;
             bmn[(size_t)it.a].c = ball[it.a].c;
             const double nI = i == 0 ? fz.H.n.x : i == 1 ? fz.H.n.y : fz.H.n.z;
-            if (hp.nt == fz.H.nt && hm.nt == fz.H.nt)
-               for (int t = 0; t < fz.H.nt; t++)
-                  cmp(hp, hm, -(i == 0 ? fz.H.t[t].n.x : i == 1 ? fz.H.t[t].n.y : fz.H.t[t].n.z), t);
-            cmp(hp, hm, -fz.H.grad * nI, -1);
+            cmp(hp, hm, -fz.H.grad * nI);
          }
          if (fz.H.nc > 0)
          {
@@ -3865,10 +3789,7 @@ namespace GroupStep
                Probe(it, ball, hm, false);
                sh->trial = nullptr;
                qp[cj] = 0.0;
-               cmp(hp, hm, fz.H.grad * fz.H.c[j].slope, -1);
-               if (j == 0 && hp.nt == fz.H.nt && hm.nt == fz.H.nt)
-                  for (int t = 0; t < fz.H.nt; t++)
-                     cmp(hp, hm, fz.H.t[t].slope, t);
+               cmp(hp, hm, fz.H.grad * fz.H.c[j].slope);
             }
          }
          evWorstFd = std::max(evWorstFd, worst);
@@ -3893,7 +3814,7 @@ namespace GroupStep
          Item &it = item[k];
          Hit hz;
          Probe(it, ball, hz, false);   // (as Energy reads it)
-         books.normalLossJ += it.Energy(hz, set.termEnergy);
+         books.normalLossJ += it.Energy(hz);
          books.slipJ += it.ShearE(hz.delta);
          if (set.rollModel == 1)
             books.rollJ += it.RollE(hz.delta);
@@ -4089,7 +4010,7 @@ namespace GroupStep
          if (it.b >= 0 || it.s < 0 || shape[it.s] == nullptr || shape[it.s]->part >= 0)
             return false;
          const double R = ball[it.a].R;
-         if (hp.nc != 0 || hp.nt != 0 || hp.np != 0 || hp.grad != 1.0 || hp.curvDist != 0.0 || hp.kb != 0.0 || hp.ktb != 0.0 || !(std::fabs(hp.reff - R) <= 1e-12 * R))
+         if (hp.nc != 0 || hp.np != 0 || hp.grad != 1.0 || hp.curvDist != 0.0 || hp.kb != 0.0 || hp.ktb != 0.0 || !(std::fabs(hp.reff - R) <= 1e-12 * R))
             return false;
          if (hp.npat == 0)
             return true;
@@ -5688,7 +5609,7 @@ namespace GroupStep
                h = capStep(hChoice);
             }
             double usIn[phN];
-            const long rounds0 = books.rounds, halv0 = books.halvings, caps0 = envStats.capsules, terms0 = envStats.terms;
+            const long rounds0 = books.rounds, halv0 = books.halvings, caps0 = envStats.capsules;
             std::chrono::steady_clock::time_point tStep;
             if (pf != nullptr)
             {
@@ -5741,10 +5662,10 @@ namespace GroupStep
             {
                PhaseClock &c = Clock();
                // (the counts: attempts = BeginAttempt calls, every solve of the step incl. failed ones, the halvings' and the stop search's; evals = Eval calls;
-               // lin_solves = SolveLinear calls; capsules and terms: the hinge probes' capsule checks and union terms over the step)
-               fprintf(pf, "%u,%ld,%.4f,%ld,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%ld,%ld,%ld,%ld,%ld,%ld\n", phaseMs, ++phaseStep, h * 1e6, books.rounds - rounds0, stepUs, c.us[phChoose], c.us[phBegin],
+               // lin_solves = SolveLinear calls; capsules: the hinge probes' capsule checks over the step)
+               fprintf(pf, "%u,%ld,%.4f,%ld,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%ld,%ld,%ld,%ld,%ld\n", phaseMs, ++phaseStep, h * 1e6, books.rounds - rounds0, stepUs, c.us[phChoose], c.us[phBegin],
                        c.us[phProbeEval], c.us[phProbeOther], c.us[phEvalRest], c.us[phLinear], c.us[phPartAfter], stepUs - inStep, c.us[phAfter], c.us[phDiag],
-                       c.n[phBegin], c.n[phEvalRest], c.n[phLinear], books.halvings - halv0, envStats.capsules - caps0, envStats.terms - terms0);
+                       c.n[phBegin], c.n[phEvalRest], c.n[phLinear], books.halvings - halv0, envStats.capsules - caps0);
                for (int i = 0; i < phN; i++)
                {
                   c.us[i] = 0.0;
@@ -5822,7 +5743,6 @@ namespace GroupStep
          double delta = 0.0, dDot = 0.0, omN = 0.0;
          int unsteady = 0;                   // the steady test the contact failed, the first in order: 0 none (steady, or no test), 1 closing speed, 2 acceleration, 3 slip
          double unsteadyVal = 0.0, unsteadyLim = 0.0;   // that test's value and limit (m/s, m/s^2, m/s)
-         int term = -1;                      // >= 0: the contact's term (Hit::t) whose arrival set the step (termArrival); delta and dDot are then that term's
          int entry = -1;                     // >= 0: the contact's entry (Hit::en, step pieces) that set the step; rule is then its own + 10 (11 stiffness, 13 arrival, 17 steady clock); delta and dDot its
          // lasting_rule (VPX_STEP_RULE): the contact that would have set the step under the old rule (the contacts' rules only; a part's rule is not in it), that step (s),
          // its lasting state (-1 not tested, 0 a hit, 1 lasting) and its E_vib, E_unload (J)
@@ -5889,19 +5809,19 @@ namespace GroupStep
       }
 
       // touch_predict (runs/2026-11-22-touch-predict/design.md 2.1, 2.3): a ball not touching a fixed surface (an item or a static piece entry), a moving part's surface (an item, or
-      // a term of its union: 2.1b, 2.2) or another ball (2.1b, 2.6). ChooseStep writes one per such item, entry or term it predicted; the next Step reads them while the positions
+      // an entry: 2.1b, 2.2) or another ball (2.1b, 2.6). ChooseStep writes one per such item or entry it predicted; the next Step reads them while the positions
       // are the same (tpStamp == stamp): nothing else is kept between steps
-      enum TouchKind { tkFixed = 0, tkPart = 1, tkPair = 2, tkTerm = 3 };   // (a term counts as a part's surface: TouchStats)
+      enum TouchKind { tkFixed = 0, tkPart = 1, tkPair = 2 };
       struct TouchPred
       {
-         int k = -1, e = -1;      // the item and its entry (-1 the object); tkTerm: e is the term's index in the union
+         int k = -1, e = -1;      // the item and its entry (-1 the object)
          int kind = tkFixed;
          double gap = 0.0, v = 0.0, a = 0.0, d = 0.0;   // at the step's start: gap (m), closing speed (m/s), closing acceleration (m/s^2), the law's squash d at the arrival speed (m)
          double t = 0.0, hToday = 0.0;   // the predicted touch time d/2 short (inf: none), and today's limit for the item (the net: max(0.5 gap / v, its clock))
          double mRed = 0.0;       // the mass the touch meets (ChooseStep's L.mRed): d at the end's closing speed
          V3 n;                    // its normal at the start (the end's closing speed is taken along it)
          int nc = 0;              // a part's surface: its columns at the start, each as the group's coordinate (coordOff + coord) and its point speed per unit rate along n
-         int cc[7] = {};          // (a term: one column, the union's column 0, with the term's own slope)
+         int cc[7] = {};          // (a part's entry: one column, column 0, with the entry's own slope)
          double cn[7] = {};
          bool past = false;       // (Step: went back this step, past or dipping (TouchEnd): its end traced on each later solve)
          bool cid = false;        // contact_identity (piece 2a): a touching item's entry
@@ -6060,7 +5980,7 @@ namespace GroupStep
          // brief_wireB: a hinge's wire shape read as bars (Shape::HeldWire) the same, in its body frame (HeldC); its one column (the angle's) is its read's, unchanged
          const bool slide = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->HeldSlide();
          const bool wire = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->HeldWire();
-         const bool src = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && (shape[it.s]->part < 0 || slide || wire) && h0.nt == 0 && h0.nc == (slide || wire ? 1 : 0);
+         const bool src = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && (shape[it.s]->part < 0 || slide || wire) && h0.nc == (slide || wire ? 1 : 0);
          r.hinge = src && wire;
          if (src && !it.touching && h0.delta < 0.0 && h0.delta > -1.0 && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on))
          {
@@ -6232,8 +6152,8 @@ namespace GroupStep
             return "curvDist";
          if (L(a.gapFloor, b.gapFloor))
             return "gapFloor";
-         if (a.np != b.np || a.nh != b.nh || a.nt != b.nt || a.nc != b.nc)
-            return "np / nh / nt / nc";
+         if (a.np != b.np || a.nh != b.nh || a.nc != b.nc)
+            return "np / nh / nc";
          {   // brief_wireB: the turning term's block (hs over the centre and columns, the normal's slope tn, each column's point speed and spin slopes tv, tw), relative to its size
             const auto Lr = [](const double x, const double y) { return !(std::fabs(x - y) <= 1e-12 * std::max(1.0, std::max(std::fabs(x), std::fabs(y)))); };
             for (int i = 0; i < a.nh; i++)
@@ -6833,8 +6753,8 @@ namespace GroupStep
             // normal and turning distance; e: its entry, -1 the object (runs/2026-11-22-ringcap design 2.5)
             int kLast = -1;   // (lasting_rule: the item's test, -1 not tested, 0 a hit, 1 lasting, and its energies: its entries follow it)
             double kEVib = 0.0, kEUnload = 0.0;
-            // eSlope, eOwn (wire_bars, wireplan 3f): a hinge read's entry (e >= 0, nq > 0, HitEntry::own), its depth's slope on column 0: its closing speed -v . n + eSlope * rate (as a
-            // term's), not the object's point; every other entry as before
+            // eSlope, eOwn (wireplan 3f): a hinge read's entry (e >= 0, nq > 0, HitEntry::own), its depth's slope on column 0: its closing speed -v . n + eSlope * rate, not the
+            // object's point; every other entry as before
             const auto one = [&](const double delta, const V3 &n, const double curvDist, const int e, const double eSlope, const bool eOwn) {
                const bool partEntry = e >= 0 && nq > 0 && eOwn;
                const V3 vr = it.b >= 0 ? A.v - ball[it.b].v : partEntry ? A.v : A.v - vs;
@@ -6843,10 +6763,6 @@ namespace GroupStep
                // gapTurn (Settings): the gap's acceleration s'' = aRel . n + |vt|^2 / curvDist; turnAcc the second term (0 with no turning distance or the setting off)
                const double turnAcc = set.gapTurn && curvDist > 0.0 ? vt.Dot(vt) / curvDist : 0.0;
                const double vc = std::max(dDot, set.vFloor);
-               // termArrival: each term's closing rate by its own gradient, -v . n_t + slope_t * rate (the part's one coordinate, column 0)
-               const bool terms = e < 0 && set.termArrival && hp.nt > 0 && nq > 0;   // (an entry has no terms)
-               const double qRate = terms ? part[shape[it.s]->part]->Coord(hp.c[0].coord).rate : 0.0;
-               const auto termDot = [&](const HitTerm &ht) { return -A.v.Dot(ht.n) + ht.slope * qRate; };
                // the reach over the longest step along normal n: distance under a steady acceleration, s = v h + a h^2 / 2, a the closing part of the net acceleration
                // now (fNet: gravity with the nudge, external, fields, touching contacts, with touch_predict the parts' own forces; a surface's own acceleration is not in it). Only a closing a widens the reach,
                // an opening one is not taken off: the test only decides whether the item is probed; probing one more costs one probe, dropping one that arrives is a fault
@@ -6854,10 +6770,7 @@ namespace GroupStep
                if (it.b >= 0)
                   aRelNow = aRelNow - (ball[it.b].held ? ball[it.b].heldA : fNet[it.b] * (1.0 / ball[it.b].m));
                const auto reach = [&](const double v, const V3 &n) { return v * set.hMax + 0.5 * std::max(-aRelNow.Dot(n), 0.0) * set.hMax * set.hMax; };
-               bool termNear = false;   // a term the longest step can reach though the union's depth cannot be
-               for (int t = 0; terms && !termNear && t < hp.nt; t++)
-                  termNear = hp.t[t].d > 0.0 || -hp.t[t].d < reach(std::max(termDot(hp.t[t]), set.vFloor), hp.t[t].n) + 1e-9;
-               if (delta <= 0.0 && -delta >= reach(vc, n) + 1e-9 && !termNear)
+               if (delta <= 0.0 && -delta >= reach(vc, n) + 1e-9)
                {
                   if (e < 0)
                      it.lasting = false;   // (lasting_rule: open)
@@ -6988,7 +6901,6 @@ namespace GroupStep
                      dg.unsteady = why;
                      dg.unsteadyVal = whyVal;
                      dg.unsteadyLim = whyLim;
-                     dg.term = -1;
                   }
                };
                // touch_predict: an item not touching a fixed surface gets no clock (2.1b, e): its closing speed v, closing acceleration a (the reach test's), arrival speed
@@ -7078,7 +6990,7 @@ namespace GroupStep
                   V3 aPt;
                   for (int j = 0; qAcc != nullptr && j < nq; j++)
                      aPt = aPt + hp.c[j].V() * qAcc[hp.c[j].coord];
-                  const double a0 = qAcc != nullptr ? -aRelNow.Dot(n) + (partEntry ? eSlope * qAcc[hp.c[0].coord] : aPt.Dot(n)) : -aRelNow.Dot(n);   // (wire_bars: a part's entry by its slope, as a term's)
+                  const double a0 = qAcc != nullptr ? -aRelNow.Dot(n) + (partEntry ? eSlope * qAcc[hp.c[0].coord] : aPt.Dot(n)) : -aRelNow.Dot(n);   // (a part's entry by its own slope)
                   // slowTouch 4.1: the gap's own acceleration, the steady test's s'' = aRel . n + |vt|^2 / curvDist with the sign of closing (turnAcc: 0 with no turning distance)
                   const double gap = -delta, a = set.slowTouch ? a0 - turnAcc : a0;
                   double d = 0.0, t = 0.0;
@@ -7098,7 +7010,7 @@ namespace GroupStep
                      }
                      tp.nc = tpKind == tkPart ? nq : 0;
                      tp.cid = cid;
-                     if (tpKind == tkPart && partEntry)   // (wire_bars: a part's entry carries column 0 with its own slope, as a term's record)
+                     if (tpKind == tkPart && partEntry)   // (a part's entry carries column 0 with its own slope)
                      {
                         tp.nc = 1;
                         tp.cc[0] = coordOff[shape[it.s]->part] + hp.c[0].coord;
@@ -7130,72 +7042,6 @@ namespace GroupStep
                      lim(hs, steady ? 7 : 1);
                   else
                      oldLim(hs);   // (lasting_rule: its clock sets no step; design 2.3)
-               }
-               // termArrival: each term not yet pressing is an approaching contact of its own: the arrival rule with the clock an untouched contact gets there
-               // (unsteady, at the depth its own closing speed reaches), not the contact's (a resting contact's clock can be hMax)
-               // touch_predict (piece 2): on an untouched item each term not pressing takes the root rule instead, by its own normal and slope: closing speed termDot, closing
-               // acceleration -aBall . n_t + slope_t a_q (a_q the union's column-0 coordinate's, PartAccel); its record carries that one column with the term's slope
-               for (int t = 0; terms && t < hp.nt; t++)
-               {
-                  const HitTerm &ht = hp.t[t];
-                  const double dDotT = termDot(ht);
-                  if (qAcc != nullptr && ht.d < 0.0)
-                  {
-                     const double aT = -aRelNow.Dot(ht.n) + ht.slope * qAcc[hp.c[0].coord];
-                     double dT = 0.0, tT = 0.0;
-                     if (predict(-ht.d, dDotT, aT, dT, tT))
-                     {
-                        double omNT = 0.0;
-                        const double hsT = unsteadyClock(reachDepth(std::max(dDotT, set.vFloor)), omNT);
-                        TouchPred tp;
-                        tp.k = k;
-                        tp.e = t;
-                        tp.kind = tkTerm;
-                        tp.gap = -ht.d, tp.v = dDotT, tp.a = aT, tp.d = dT, tp.t = tT;
-                        tp.hToday = dDotT > 0.0 ? std::max(set.arrivalShare * -ht.d / dDotT, hsT) : hsT;
-                        tp.n = ht.n;
-                        tp.nc = 1;
-                        tp.cc[0] = coordOff[shape[it.s]->part] + hp.c[0].coord;
-                        tp.cn[0] = ht.slope;
-                        if (record(tp))
-                        {
-                           dg.term = t;
-                           dg.delta = ht.d;
-                           dg.dDot = dDotT;
-                        }
-                        continue;
-                     }
-                     if (set.slowTouch && !(dDotT > set.vSteady))   // slowTouch 4.3 b, c (S5): within d, the touch's own phase law on the item's law L (the term's unsteadyClock's) or none; faster: the term arrival rule below (4.3 a)
-                     {
-                        double dEw = 0.0, omW = 0.0, aW = 0.0;
-                        const double h0 = h;
-                        lim(slowLim(-ht.d, dDotT, aT, dEw, omW, aW), 6);
-                        if (h < h0)
-                        {
-                           dg.term = t;
-                           dg.delta = ht.d;
-                           dg.dDot = dDotT;
-                           dg.omN = omW, dg.unsteady = 0, dg.unsteadyVal = dEw, dg.unsteadyLim = aW;
-                        }
-                        continue;
-                     }
-                  }
-                  if (ht.d >= 0.0 || dDotT <= 0.0)
-                     continue;
-                  const double ha = set.arrivalShare * -ht.d / dDotT;
-                  if (ha >= h)
-                     continue;   // (max(ha, hsT) >= h: no limit; the clock is not needed)
-                  double omNT = 0.0;
-                  const double hsT = unsteadyClock(reachDepth(std::max(dDotT, set.vFloor)), omNT);
-                  if (std::max(ha, hsT) < h)
-                  {
-                     lim(std::max(ha, hsT), ha > hsT ? 3 : 1);
-                     dg.term = t;
-                     dg.delta = ht.d;
-                     dg.dDot = dDotT;
-                     dg.omN = omNT;
-                     dg.unsteady = 1, dg.unsteadyVal = dDotT, dg.unsteadyLim = set.vSteady;
-                  }
                }
                if (curvDist > 0.0 && delta > -1e-4)   // rolling round a post or a ball
                {
@@ -7332,7 +7178,6 @@ namespace GroupStep
       // point's through the start columns), a ball pair by the pair's end depth and the two balls' end speeds; the same bands and go-back. backs: the step's go-backs so far
       // (the trace). dip: the go-back is a dip's (the end not past); kindBack, kindNet: the counters' kind of the touch that set the go-back's or the net's length. Returns
       // the go-back's h (0: none); netH >= 0: past with no root short of the end (the net's h; not < h: the step as solved)
-      static int StatKind(const int kind) { return kind == tkTerm ? (int)tkPart : kind; }
       double TouchEnd(const double h, const double hTry, const int backs, int &stage, bool &dip, int &kindBack, double &netH, int &kindNet)
       {
          dip = false;
@@ -7417,7 +7262,7 @@ namespace GroupStep
                      {
                         hBack = s0;
                         dipBack = dips;
-                        kindBack = StatKind(p.kind);
+                        kindBack = p.kind;
                      }
                      row(p, dE, gEnd, vEnd, past ? "ev_past" : "ev_dip");
                      continue;
@@ -7436,7 +7281,7 @@ namespace GroupStep
             if (past && p.hToday < hNet)
             {
                hNet = p.hToday;
-               kindNet = StatKind(p.kind);
+               kindNet = p.kind;
             }
             if (stage == 0 && (past || dips))   // go back (design 3.8c-d, as StopEnd)
             {
@@ -7451,7 +7296,7 @@ namespace GroupStep
                {
                   hBack = s;
                   dipBack = dips;
-                  kindBack = StatKind(p.kind);
+                  kindBack = p.kind;
                }
                row(p, d, gEnd, vEnd, past ? "past" : "dip");
                continue;
@@ -7474,7 +7319,7 @@ namespace GroupStep
          if (counting)
          {
             tpCounted = true;
-            const int ks = StatKind(tpList[(size_t)tpSet].kind);
+            const int ks = tpList[(size_t)tpSet].kind;
             touchStats.predicted[ks]++;
             if (!anyBack)
             {
@@ -8179,7 +8024,7 @@ namespace GroupStep
             {
                Hit hp;
                Probe(item[k], ball, hp, false);
-               s.con += item[k].Energy(hp, set.termEnergy) + item[k].ShearE(hp.delta);
+               s.con += item[k].Energy(hp) + item[k].ShearE(hp.delta);
                if (set.rollModel == 1)
                   s.con += item[k].RollE(hp.delta);   // (as Energy)
                s.touching++;
@@ -8263,7 +8108,7 @@ namespace GroupStep
                continue;
             Hit hp;
             Probe(it, ball, hp, false);
-            const double vn = it.touching ? it.Energy(hp, set.termEnergy) : 0.0, vs = it.touching ? it.ShearE(hp.delta) : 0.0;
+            const double vn = it.touching ? it.Energy(hp) : 0.0, vs = it.touching ? it.ShearE(hp.delta) : 0.0;
             const double vr = it.touching && set.rollModel == 1 ? it.RollE(hp.delta) : 0.0;
             const bool cd = e.active && (int)cDiag.size() >= ni;
             snprintf(t, sizeof t, " | c%d b%d %s%d t%d d %.5g um (solve d1 %.5g) n_z %.4f N %.5g Ft %.4g muN %.4g %s V %.5g Vs %.4g Vr %.4g uJ", k, it.a, it.b >= 0 ? "ball b" : "s", it.b >= 0 ? it.b : it.s,
@@ -8558,7 +8403,6 @@ namespace GroupStep
          double kr1L = 0.0, kw1L = 0.0;   // B-lin: the rolling and twist stiffness at the end (the level form's; k1 the shear's)
          double ks = 0.0, krs = 0.0, kws = 0.0;      // plan 2.4: the stiffness its memory was stored at (shared at a split, summed at a join), 0 none
          V3 Vg;                                      // P3: a rotating column's point speed at the group's own point, V_m + W x (x_g - x_m) (several groups only)
-         double kv[4] = {}, kvE[4] = {};             // P3: a terms contact's h dN_g/du and h dfe_g/du from the group's own terms (several groups only)
          double k0p = 0.0, kr0p = 0.0, kw0p = 0.0;   // (its start stiffness, as the block takes it: for the split's shares)
          double ktW0 = 0.0, ktW1 = 0.0;              // ring contact (R5): its start and end patch's HitPatch::ktW (a ring node: shear stiffness Gs ktW, not the law's Kt(d)); 0 unset
          double ktS1 = 0.0;                          // ring contact (F-a): its end patch's span total (HitPatch::ktS; the end missing: the start's); 0 unset
@@ -8701,16 +8545,10 @@ namespace GroupStep
       std::vector<double> farOwnV0, farOwnA;     // per ball: OwnFar's v0 (m/s) and a (m/s2), for a fault's log
       double farH = 0.0;          // this attempt's step (s)
       double cycDone = 0.0;       // the time done in the cycle at this step's start (s; set by the two Step callers): the far test's t_s = cycDone + the ball's lag
-      // [Contact] hinge_piece_sum: per contact, the pieces of its surface the ball can reach in this cycle (its cycle's list, Shape::CycleNear); every probe
+      // per contact, the pieces of its surface the ball can reach in this cycle (its cycle's list, Shape::CycleNear); every probe
       // of the attempt (start, middle, end, every Newton try) takes the same list. A piece off it has depth <= 0 at every place of the step (checked after the
-      // solve: NearStillNear), so the union's sum, forces and energy are those of all its pieces. Outside an attempt (the step's choice, events) a probe takes all
+      // solve: NearStillNear), so the merged depth, forces and energy are those of all its pieces. Outside an attempt (the step's choice, events) a probe takes all
       std::vector<NearList> nearL;
-      std::vector<std::array<double, 4>> tgS;   // (Eval, hinge_piece_sum: each term's gradient, its chord slope and whether it presses; kept to save the allocation)
-      std::vector<double> tkS;
-      std::vector<char> tOnS;
-      std::vector<std::array<double, 4>> tgES;   // (... each term's END gradient, the column side of its slope: endGradSlope)
-      std::vector<std::array<double, 4>> tgFS;   // (... each term's force direction gdT, the row side of its slope: termForceRows)
-      std::vector<std::array<double, 4>> tFvS;   // (... each term's elastic force s fT gdT: patch_friction's per-group load on a wire shape, P3)
       struct NearOff { bool &f; explicit NearOff(bool &b) : f(b) { f = false; } ~NearOff() { f = false; } };   // a step's lists end with it (Step, EnergyStep)
       static bool NearAllOn() { static const bool on = []() { const char *const e = getenv("VPX_HINGE_NEAR_ALL"); return e != nullptr && atoi(e) != 0; }(); return on; }   // diagnostics: every list = all pieces (A/B)
       // the lists of this attempt: each contact's cycle list (CycleList). The far test's second solve (farOff), an explicit move (nearAll) and the
@@ -9659,20 +9497,13 @@ namespace GroupStep
       // Forces of the step at the unknowns xv: the residual R (and the approximate Jacobian J when given), the contacts' end values into ie[]
       // patch_friction (piece 2b-1): a group's load from its own depths, the same laws as the merged contact's (Item::Elastic's chord, the damping above Eval's friction):
       // fe the chord of F over d0 .. d1, kc its slope, fd the damping on d1 - d0, kn Newton's normal stiffness (as Eval's kn)
-      // feIn >= 0 (P3, a terms contact): the group's elastic load from its own terms (|sum s fT gdT| over them), the damping by the same rule on the group's depths
-      void GroupLoad(const Item &L, const double h, FG &G, const double feIn = -1.0) const
+      void GroupLoad(const Item &L, const double h, FG &G) const
       {
          const double d0 = G.d0, d1 = G.d1, dm = G.dm;
          const bool di = set.dampingIntegral;
          G.P = L.PathOf(L.At(d0), L.At(d1));   // the group's path (contactlaw.h: each end's one square root; a friction group's depths: not held, so the contact's own stay held)
          double fe, kc;
-         if (feIn >= 0.0)   // (a terms contact: the terms' load, its slope (F(d1) - load) / (d1 - d0) as before)
-         {
-            fe = feIn;
-            kc = std::fabs(d1 - d0) > 1e-13 ? (L.FP(G.P.p1) - fe) / (d1 - d0) : 0.5 * L.K(std::max(std::max(dm, d1), 0.0));
-         }
-         else
-            L.ElasticP(G.P, fe, kc);
+         L.ElasticP(G.P, fe, kc);
          double cD, kkJac = 0.0, cDs = 0.0;
          const bool hcChord = false;   // (DampingP: Hunt-Crossley's chord slope in cDs)
          if (di)
@@ -9696,21 +9527,6 @@ namespace GroupStep
          const double cDp = L.gammaKK > 0.0 ? 0.0 : 1.5 * L.alpha * kc;   // (Hunt-Crossley's; KK's was never read: its slope is kkJac or dSl, piece 1d)
          const double dSl = cDs + (hcChord ? 1.5 * L.alpha * (fe + kc * dd) : 0.0);
          G.kn = fe + fd <= 0.0 ? 0.0 : di ? h * kc + dSl : L.gammaKK > 0.0 ? h * kc + kkJac : h * kc + cD + cDp * dd;
-      }
-      // P3: is piece id in a patch of group g (FrictionGroups' gStart, fgEnd) at the step's start or end?
-      bool TermInGroup(const Hit &h0, const Hit &h1, const int id, const int g) const
-      {
-         for (int i = 0; i < h0.npat && i < (int)gStart.size(); i++)
-            if (gStart[i] == g)
-               for (int q = 0; q < h0.pat[i].pn; q++)
-                  if (h0.pc[h0.pat[i].p0 + q] == id)
-                     return true;
-         for (int j = 0; j < h1.npat && j < (int)fgEnd.size(); j++)
-            if (fgEnd[j] == g)
-               for (int q = 0; q < h1.pat[j].pn; q++)
-                  if (h1.pc[h1.pat[j].p0 + q] == id)
-                     return true;
-         return false;
       }
       static bool SharePiece(const Hit &a, const HitPatch &pa, const Hit &b, const HitPatch &pb)
       {
@@ -10992,17 +10808,10 @@ namespace GroupStep
                iM[3 + j] = cUnk[cj] >= 0 ? ci[cj].invM : 0.0;   // (a move given to it takes none of the correction: only the unknowns do)
             }
             const Hit &h0 = h0s[k];
-            std::vector<std::array<double, 4>> &tg = tgS;
-            std::vector<double> &tk = tkS;
-            std::vector<char> &tOn = tOnS;
-            std::vector<std::array<double, 4>> &tgE = tgES;   // each term's end gradient (endGradSlope; else = tg): the column side of its slope
-            std::vector<std::array<double, 4>> &tgF = tgFS;   // each term's force direction gdT (termForceRows; else = tg): the row side of its slope
-            std::vector<std::array<double, 4>> &tFv = tFvS;   // each term's elastic force (patch_friction on a wire shape: the groups' loads)
             EpLap(epElastic);
-            const Item::ElasticEnd el = L.Elastic(h0, h1, hm, d0, dq, iM, na, nq, noiseD, set, clampDump, J ? true : false, gm, gd, tg, tk, tOn, tgE, tgF, tFv);
-            const bool terms = el.terms, cf0U = el.cf0U;
-            const uint64_t tCf0 = el.tCf0;
-            const double dd = el.dd, feT = el.feT, fe = el.fe;
+            const Item::ElasticEnd el = L.Elastic(h0, h1, hm, d0, dq, iM, na, nq, noiseD, set, clampDump, J ? true : false, gm, gd);
+            const bool cf0U = el.cf0U;
+            const double dd = el.dd, fe = el.fe;
             EpLap(epDamp);
             // [Contact] damping_integral (di): each damping by its integrated form over the step; cDs its exact slope d(c (d1 - d0))/d d1 (Hunt-Crossley without a bend: its
             // chord's, 1.5 alpha (fe + kc dd), taken in the slope below: hcChord). 0: the committed forms (KK by KKStepMid, the loss tangent and the bend factor at dm)
@@ -11036,14 +10845,12 @@ namespace GroupStep
             // P3b piece 2 (runs/2026-11-23-targets-patch peak3.py): also a surface its part translates along one column (no spin, W = 0: SlideMesh), its patch geometry in the
             // mesh's rest frame, so the groups' centres are taken there (Shape::RestCentre: start, end and middle at the part's move qEnd, qMid; the probes' own shifts)
             const bool slideCol = nq == 1 && hm.c[0].w[0] == 0.0 && hm.c[0].w[1] == 0.0 && hm.c[0].w[2] == 0.0;
-            // P3 (runs/2026-11-23-hinge-patch q0..q4): also a terms contact (a wire shape, one rotating column), its patches from the terms (HingeGroup TermPatches), its geometry in
-            // the body frame (RestCentre); each group's point speed V_g, load N_g and slope kv_g its own (below); one group: today's arithmetic
-            // wire_bars (wireplan 3a): a hinge side read as bars (one rotating column, no terms), keyed on the hinge read itself: its shape has a body frame (RestCentre: only a
-            // listed hinge side today), so a rotating part that someday writes patches in another frame (a bat, a disc) does not take this path unnoticed (turnplan 4); its patches in the
-            // body frame as a terms contact's
+            // P3 (runs/2026-11-23-hinge-patch q0..q4; wireplan 3a): also a hinge side read as bars and joints (one rotating column), keyed on the hinge read itself: its shape has
+            // a body frame (RestCentre: only a hinge side today), so a rotating part that someday writes patches in another frame (a bat, a disc) does not take this path unnoticed
+            // (turnplan 4); its patches and their geometry in the body frame (ProbeBars); one group: today's arithmetic
             V3 rcBody;
-            const bool hingeCol = nq == 1 && !slideCol && !terms && shape[it.s] != nullptr && shape[it.s]->RestCentre(A.c, nullptr, rcBody);
-            const bool pfPath = !pr && (terms ? nq == 1 : nq == 0 || slideCol || hingeCol) && (h0.npat > 0 || h1.npat > 0);
+            const bool hingeCol = nq == 1 && !slideCol && shape[it.s] != nullptr && shape[it.s]->RestCentre(A.c, nullptr, rcBody);
+            const bool pfPath = !pr && (nq == 0 || slideCol || hingeCol) && (h0.npat > 0 || h1.npat > 0);
             V3 fc0 = A.c, fc1 = b1[it.a].c, fcm = bm[it.a].c;   // (a static surface: the world centres)
             if (pfPath && nq > 0)
             {
@@ -11071,7 +10878,7 @@ namespace GroupStep
             if (ngF > 0 && !cpt && LevelOn(L))
                for (int g = 0; g < ngF; g++)
                   BLinGroup(L, h0, h1, g, fc0, fc1, blS[g]);
-            if (ngF > 0 && LevelOn(L) && nq > 0 && (terms || hingeCol))   // P3 code 2: a wire shape's pieces are in the body frame (TermPatches, ProbeBars), so B-lin's slopes are too: turned to world at the
+            if (ngF > 0 && LevelOn(L) && nq > 0 && hingeCol)   // P3 code 2: a wire shape's pieces are in the body frame (ProbeBars), so B-lin's slopes are too: turned to world at the
             {                                                            // end angle, v_j = s . (RestCentre(c1 + e_j) - RestCentre(c1)) (the frame's rows; no slope on the angle's column, as SlideMesh)
                const Shape *const shR = shape[it.s];
                const double *const mvE = (const double *)qEnd + coordOff[shR->part];
@@ -11093,7 +10900,7 @@ namespace GroupStep
                      blS[g].s075 = toW(blS[g].s075);
                   }
             }
-            if ((terms || hingeCol) && pfPath)   // P3 code 2 counters (always on)
+            if (hingeCol && pfPath)   // P3 code 2 counters (always on)
             {
                static std::atomic<long long> nHingePf { 0 }, nHingeMulti { 0 };
                PfCount(nHingePf, 1, "hinge contacts on the per-patch path (per Eval)", pfMs);
@@ -11125,10 +10932,7 @@ namespace GroupStep
                // its negative on B's; Hit::nh: the probe's own; a static surface or a translating part's (nq 0, or SlideMesh on the per-patch path): the probe's merge rule, the
                // level form's peaks and passes (2 or more peaks), its one peak (r, t), else its one pressed patch's geometry). Not formed (turnOn off): any other part (to-do 62)
                double tD[3][3] = {};
-               if (terms)
-               {
-               }
-               else if (pr)
+               if (pr)
                {
                   PieceDn(nm, V3(), hm.curvDist, tD);
                   for (int i = 0; i < 3; i++)
@@ -11206,36 +11010,7 @@ namespace GroupStep
                for (int g = 0; g < ngF; g++)
                {
                   FG &Gg = fgS[g];
-                  if (!terms)
-                     GroupLoad(L, h, Gg);
-                  else   // P3 (q4_terms): the group's load from its own terms (the terms of its start and end patches), the damping by the static rule on its depths
-                  {
-                     double Fg[4] = { 0.0, 0.0, 0.0, 0.0 };
-                     for (int t = 0; t < hm.nt; t++)
-                        if (tOn[t] && TermInGroup(h0, h1, hm.t[t].id, g))
-                           for (int j = 0; j < 4; j++)
-                              Fg[j] += tFv[t][j];
-                     const double feg = std::sqrt(Fg[0] * Fg[0] + Fg[1] * Fg[1] + Fg[2] * Fg[2]);
-                     double gdg[4];
-                     for (int j = 0; j < 4; j++)
-                        gdg[j] = feg > 1e-300 ? Fg[j] / feg : Gg.gm[j];   // (no elastic force: the group's own gradient carries the damping)
-                     GroupLoad(L, h, Gg, feg);
-                     // h dN_g/du: each of its pressing terms' chord slope on its end gradient, projected on the group's force direction, and the damper's slope kd on that
-                     // direction (today's mid-gradient form; kd = kn - h kc, GroupLoad's); h dfe_g/du the same without the damper (damping_integral, rolling_patch)
-                     const double kd = Gg.kn - h * Gg.kc;
-                     for (int u = 0; u < 4; u++)
-                        Gg.kv[u] = Gg.kvE[u] = 0.0;
-                     for (int t = 0; t < hm.nt; t++)
-                        if (tOn[t] && TermInGroup(h0, h1, hm.t[t].id, g))
-                        {
-                           const double w = h * tk[t] * (gdg[0] * tgF[t][0] + gdg[1] * tgF[t][1] + gdg[2] * tgF[t][2]);
-                           for (int u = 0; u < 4; u++)
-                              Gg.kvE[u] += w * tgE[t][u];
-                        }
-                     if (Gg.fe + Gg.fd > 0.0)
-                        for (int u = 0; u < 4; u++)
-                           Gg.kv[u] = Gg.kvE[u] + kd * gdg[u];
-                  }
+                  GroupLoad(L, h, Gg);
                   GroupMemory(it, L, h0, g, Gg, k);
                }
             if (pfPath && ngF > 0)   // plan 2.4's memory rule: each group's stored stiffness ks (the patch rule from ks to its start stiffness k0 runs in the block below)
@@ -11595,7 +11370,7 @@ namespace GroupStep
             // its limit (diagnostics)
             double twD1 = 0.0, twA = 0.0, twN = 0.0, twM = 0.0, twLim = 0.0;
             V3 twD1V;   // (B-lin: dMw/dc1 sticking, a vector; twD1 0)
-            double twF = 0.0;   // damping_integral: dMw/dfe at the limit (the limit's patch aE), on h dfe/du (h kc gm; a terms contact: kvE)
+            double twF = 0.0;   // damping_integral: dMw/dfe at the limit (the limit's patch aE), on h dfe/du (h kc gm)
             int twSt = 0;
             V3 wtR, mhR;
             V3 rlD1;   // (fix2b piece 1b: dMr/dd1, the rolling torque's d1 slope; the Jacobian's)
@@ -12131,12 +11906,6 @@ namespace GroupStep
             if (clampDump && nq > 0)   // VPX_GROUP_CLAMP_TRACE: this carried surface's contact at this Eval (read only): the residual's switches
             {
                const char kk = L.gammaKK > 0.0 ? 'K' : 'H';
-               std::string on, cf;
-               for (int t = 0; terms && t < hm.nt; t++)
-               {
-                  on += tOn[t] ? '1' : '0';
-                  cf += t < 64 && (tCf0 >> t & 1u) ? '1' : '0';
-               }
                // meff: the mass along the contact's normal, 1 / sum_j iM_j gd_j^2 (the inverse masses and Newton's gd), g (-1: no unknown takes the correction); ks: the law's
                // dF/dd at d1, N/m; cD: this round's damper, N s/m; vn0: the closing rate at the step's start, the mid gradient gm on the start's speeds and rates, m/s
                double wSum = 0.0, vn0 = 0.0;
@@ -12148,9 +11917,9 @@ namespace GroupStep
                for (int j = 0; j < nq; j++)
                   vn0 += gm[3 + j] * ci[qc0 + hm.c[j].coord].rate;
                char ln[600];
-               snprintf(ln, sizeof ln, "  c k %d ball %d part %d %s on d0 %.5g dm %.5g d1 %.5g um fe %.6g fd %.6g N %.6g clamp %d slide %d kk %c cf0 %d terms %s tcf0 %s meff %.6g g ks %.6g N/m cD %.6g Ns/m vn0 %.6g m/s tw %c Mw %.4g limW %.4g N m\n", k, it.a,
+               snprintf(ln, sizeof ln, "  c k %d ball %d part %d %s on d0 %.5g dm %.5g d1 %.5g um fe %.6g fd %.6g N %.6g clamp %d slide %d kk %c cf0 %d meff %.6g g ks %.6g N/m cD %.6g Ns/m vn0 %.6g m/s tw %c Mw %.4g limW %.4g N m\n", k, it.a,
                         shape[it.s] != nullptr ? shape[it.s]->part : -1, shape[it.s] != nullptr ? shape[it.s]->Name().c_str() : "-", d0 * 1e6, dm * 1e6, d1 * 1e6, fe, fd, N, fe + fd <= 0.0 ? 1 : 0, slipping ? 1 : 0, kk, cf0U ? 1 : 0,
-                        terms ? on.c_str() : "-", terms ? cf.c_str() : "-", wSum > 0.0 ? 1e3 / wSum : -1.0, L.K(d1), cD, vn0, "-sl"[twSt], twM, twLim);
+                        wSum > 0.0 ? 1e3 / wSum : -1.0, L.K(d1), cD, vn0, "-sl"[twSt], twM, twLim);
                clampCon += ln;
             }
             EpLap(epJac);   // (VPX_EVAL_PROF)
@@ -12187,35 +11956,6 @@ namespace GroupStep
                }
                for (int j = 0; j < nq; j++)
                   g1[3 + j] = h1.c[j].slope * h1.grad;
-               // dampDirSlope: G's turning, h dG/du = (I - G g^T) K / fe (K = sum_t h tk_t gdT_t tgE_t^T, termForceRows; else tg_t as the row; g = G's ball part), in Newton's slope: the damping's fd along it and
-               // dd = G . dq's change through it, h dfd/du += (cD / (h fe)) (dq - dd g)^T K (gW, on kv too). The residual is unchanged.
-               const bool dirOn = terms && set.dampDirSlope && feT > 0.0 && fe + fd > 0.0;
-               double gK[4][4] = {}, gW[4] = {};
-               if (dirOn)
-               {
-                  double K[4][4] = {};
-                  for (int t = 0; t < hm.nt; t++)
-                     if (tOn[t])
-                        for (int p = 0; p < 4; p++)
-                           for (int q = 0; q < 4; q++)
-                              K[p][q] += h * tk[t] * tgF[t][p] * tgE[t][q];   // (row p: the force's direction, termForceRows; column q: d a1/du, endGradSlope)
-                  for (int q = 0; q < 4; q++)
-                  {
-                     double gKq = 0.0, w = 0.0;
-                     for (int r = 0; r < 4; r++)
-                     {
-                        if (r < 3)
-                           gKq += gd[r] * K[r][q];
-                        w += (dq[r] - (r < 3 ? dd * gd[r] : 0.0)) * K[r][q];
-                     }
-                     gW[q] = cD / (h * feT) * w;   // (fd = cD dd / h: dd's change through G takes the coefficient; cD's own depth slope is on G g^T)
-                     for (int p = 0; p < 4; p++)
-                        gK[p][q] = fd / feT * (K[p][q] - gd[p] * gKq);
-                  }
-                  for (int p = 0; p < 4; p++)
-                     for (int q = 0; q < 4; q++)
-                        gK[p][q] += gd[p] * gW[q];
-               }
                // peak_slope (P2a-3): a static surface with 2 or more peaks: the push P = N gd (N = fe + fd) by the product rule, in place of today's kn gm gm^T below:
                // h dP/du = kn gd g1^T + h N dgd/du, g1 the end depth's gradient on the ball's centre; Gonzalez gd = gm + lam W u, lam = (dd - gm . u) / (u . W u), so
                // dgd/du = H / 2 + lam W + (W u) dlam^T, dlam = (g1 - gm - (H / 2) u - 2 lam W u) / (u . W u); H / 2 alone where Gonzalez left its correction out
@@ -12227,28 +11967,8 @@ namespace GroupStep
                bool slideCols = true;
                for (int j = 0; j < nq; j++)
                   slideCols = slideCols && hm.c[j].w[0] == 0.0 && hm.c[j].w[1] == 0.0 && hm.c[j].w[2] == 0.0;
-               const bool pkOn = !el.avg && hm.np > 0 && !terms && slideCols && !pr && fe > 0.0 && fe + fd > 0.0 && PeakHessian(hm.pk, hm.np, gm, pkH);
-               if (terms)   // each term's own chord slope on its own gradient, the damping's on G
-               {
-                  if (fe + fd > 0.0)
-                  {
-                     const double kd = di ? dSl : L.gammaKK > 0.0 ? kkJac : cD + cDp * dd;
-                     for (int p = 0; p < 4; p++)
-                        if (ix[p] >= 0 && !(p >= 3 && mlCol[p - 3]))   // (a massless row: its slope below)
-                           for (int q = 0; q < 4; q++)
-                              if (ix[q] >= 0)
-                              {
-                                 double a = kd * gd[p] * gd[q];
-                                 for (int t = 0; t < hm.nt; t++)
-                                    if (tOn[t])
-                                       a += h * tk[t] * tgF[t][p] * tgE[t][q];   // (row: the force's direction, termForceRows; column: d a1/du)
-                                 if (dirOn)
-                                    a += gK[p][q];
-                                 J[ix[p]][ix[q]] += a;
-                              }
-                  }
-               }
-               else if (el.avg)   // push_average: P = N gd, gd Gonzalez on g_bar; h dP/du = kn gd g1^T + h N (dgb + lam W + (W u) dlam^T) (paper endslope/avg.py push())
+               const bool pkOn = !el.avg && hm.np > 0 && slideCols && !pr && fe > 0.0 && fe + fd > 0.0 && PeakHessian(hm.pk, hm.np, gm, pkH);
+               if (el.avg)   // push_average: P = N gd, gd Gonzalez on g_bar; h dP/du = kn gd g1^T + h N (dgb + lam W + (W u) dlam^T) (paper endslope/avg.py push())
                {
                   if (fe + fd > 0.0)
                   {
@@ -12516,17 +12236,10 @@ namespace GroupStep
                      snprintf(with, sizeof with, "part %d (shape %d)", sp, it.s);
                   else
                      snprintf(with, sizeof with, "surface (shape %d)", it.s);
-                  snprintf(ln, sizeof ln, "  contact k %d ball %d with %s: d0 %.5g dm %.5g d1 %.5g um n (%.4f %.4f %.4f) N %.5g fe %.5g fd %.5g cD %.4g kc %.5g kn %.5g | %s ut (%.3g %.3g %.3g) m/s xi0 (%.3g %.3g %.3g) xi1 (%.3g %.3g %.3g) um Ft (%.4g %.4g %.4g) muN %.4g kS %.4g ct %.4g terms %d tw %c Mw %.4g limW %.4g\n",
+                  snprintf(ln, sizeof ln, "  contact k %d ball %d with %s: d0 %.5g dm %.5g d1 %.5g um n (%.4f %.4f %.4f) N %.5g fe %.5g fd %.5g cD %.4g kc %.5g kn %.5g | %s ut (%.3g %.3g %.3g) m/s xi0 (%.3g %.3g %.3g) xi1 (%.3g %.3g %.3g) um Ft (%.4g %.4g %.4g) muN %.4g kS %.4g ct %.4g tw %c Mw %.4g limW %.4g\n",
                            k, it.a, with, d0 * 1e6, dm * 1e6, d1 * 1e6, nm.x, nm.y, nm.z, N, fe, fd, cD, kc, kn, slipping ? "slide" : "stick", ut.x, ut.y, ut.z, xi0.x * 1e6, xi0.y * 1e6, xi0.z * 1e6,
-                           xi1.x * 1e6, xi1.y * 1e6, xi1.z * 1e6, Ft.x, Ft.y, Ft.z, limS, kS, ct, terms ? hm.nt : 0, "-sl"[twSt], twM, twLim);
+                           xi1.x * 1e6, xi1.y * 1e6, xi1.z * 1e6, Ft.x, Ft.y, Ft.z, limS, kS, ct, "-sl"[twSt], twM, twLim);
                   jacWinCon += ln;
-                  if (terms)
-                     for (int t = 0; t < hm.nt; t++)
-                     {
-                        snprintf(ln, sizeof ln, "    term %d s %g d0 %.5g dm %.5g d1 %.5g um n (%.4f %.4f %.4f) slope %.5g on %d tk %.5g\n", t, hm.t[t].s, h0.t[t].d * 1e6, hm.t[t].d * 1e6, h1.t[t].d * 1e6,
-                                 hm.t[t].n.x, hm.t[t].n.y, hm.t[t].n.z, hm.t[t].slope, tOn[t] ? 1 : 0, tOn[t] ? tk[t] : 0.0);
-                        jacWinCon += ln;
-                     }
                }
                // a massless column (MasslessEnergy's slope): its row as it stands before the shear's and the spins' terms, so their share of the mean reaction's slope is the change below
                for (int j = 0; j < nq; j++)
@@ -12545,42 +12258,14 @@ namespace GroupStep
                const int bi[2] = { it.a, it.b };
                const V3 rr[2] = { rA, rB };
                const double sg[2] = { 1.0, -1.0 };
-               // hinge_piece_sum: the normal force's own slope over the unknowns (ball centre, column), h dN/du: each pressing term's chord slope on its gradient,
-               // projected on the force's direction, and the damping's on G. (The summed depth's slope kn along one normal is not N's: two terms at an angle.)
-               double kv[4] = { 0.0, 0.0, 0.0, 0.0 };
-               if (terms && fe + fd > 0.0)
-               {
-                  const double kd = di ? dSl : L.gammaKK > 0.0 ? kkJac : cD + cDp * dd;
-                  for (int t = 0; t < hm.nt; t++)
-                     if (tOn[t])
-                     {
-                        const double w = h * tk[t] * (gd[0] * tgF[t][0] + gd[1] * tgF[t][1] + gd[2] * tgF[t][2]);
-                        for (int u = 0; u < 4; u++)
-                           kv[u] += w * tgE[t][u];   // (d a1/du, endGradSlope)
-                     }
-                  for (int u = 0; u < 4; u++)
-                     kv[u] += dirOn ? kd * gd[u] + gW[u] : kd * gd[u];
-               }
-               // damping_integral, a terms contact: the elastic force's own slope h dfe/du (each pressing term's chord slope projected on G; kv without the damping), the
-               // column the twist limit's patch aE takes (and rolling_patch's rolling limit). Not a terms contact: h dfe/du = h kc gm
-               double kvE[4] = { 0.0, 0.0, 0.0, 0.0 };
-               if ((di || rpP) && terms)
-                  for (int t = 0; t < hm.nt; t++)
-                     if (tOn[t])
-                     {
-                        const double w = h * tk[t] * (gd[0] * tgF[t][0] + gd[1] * tgF[t][1] + gd[2] * tgF[t][2]);
-                        for (int u = 0; u < 4; u++)
-                           kvE[u] += w * tgE[t][u];
-                     }
                const double knO = kn, kcO = kc;
-               const double *const gmO = gm, *const kvO = kv, *const kvEO = kvE;
+               const double *const gmO = gm;
                // the turning term's friction half (per group, below): each friction group's own normal slope GF.tn (FrictionGroups; one group: the fill), formed for a static surface,
                // a ball pair, a surface its part translates along one column (SlideMesh: V constant, W 0) and a probe that gives the slopes of n, V and W (Hit::nh: the jet bumper)
                for (int gF = 0; gF < ngLoop; gF++)   // patch_friction: the friction's slope per group (one: today's inputs)
                {
                const FG &GF = fgS[gF];
-               const bool turnOn = GF.tOn && !terms;
-               const double *const kv = multiF && terms ? GF.kv : kvO, *const kvE = multiF && terms ? GF.kvE : kvEO;   // (P3: a terms contact's group, its own load slopes)
+               const bool turnOn = GF.tOn;
                const bool ownV = multiF && nq == 1;   // (P3: each group's own point speed V_g; no spin: V_m)
                const V3 &nm = GF.n, &nD = GF.nD, &Ft = GF.Ft, &xi0 = GF.xi0, &ut = GF.ut, &FsTr = GF.FsTr, &rA = GF.rA, &rB = GF.rB, &wr = GF.wr, &wtR = GF.wtR, &mhR = GF.mhR;
                const M3 &RmS = GF.RmS;
@@ -12596,7 +12281,7 @@ namespace GroupStep
                if (kS > 0.0)
                {
                   M3 Cm;
-                  V3 fd1, fN;   // fN: sliding, the limit's change per unit of N (hinge_piece_sum: taken on kv, not in fd1)
+                  V3 fd1;
                   // the spring's and damper's change with d1: patch_path, the means' exact slopes (kSp, ctSp); 0: at d1, KtSlope and ct's through it
                   const double kp = pp ? kSp : L.KtSlope(d1);
                   const V3 g = ((kS > k0 ? V3() : xi0) + ut * (0.5 * h)) * kp;
@@ -12618,10 +12303,7 @@ namespace GroupStep
                      for (int i = 0; i < 3; i++)
                         for (int j = 0; j < 3; j++)
                            Cm.a[i][j] = r * (Pt.a[i][j] - Q.a[i][j]);
-                     if (terms)
-                        fN = uh * L.ShearLimC();
-                     else
-                        fd1 = uh * (L.ShearLimC() * kn / h);
+                     fd1 = uh * (L.ShearLimC() * kn / h);
                   }
                   else if (flTr > 0.0)
                   {
@@ -12639,13 +12321,7 @@ namespace GroupStep
                      const V3 gt = g + gc;
                      const V3 Pg(Pf.a[0][0] * gt.x + Pf.a[0][1] * gt.y + Pf.a[0][2] * gt.z, Pf.a[1][0] * gt.x + Pf.a[1][1] * gt.y + Pf.a[1][2] * gt.z,
                                  Pf.a[2][0] * gt.x + Pf.a[2][1] * gt.y + Pf.a[2][2] * gt.z);
-                     if (terms)
-                     {
-                        fN = fh * L.ShearLimC();
-                        fd1 = Pg * r;
-                     }
-                     else
-                        fd1 = fh * (L.ShearLimC() * dN) + Pg * r;
+                     fd1 = fh * (L.ShearLimC() * dN) + Pg * r;
                   }
                   M3 Dn = M3::Outer(fd1, nD);   // (nD: the end depth's gradient direction, n1 grad1; several groups: the group's own)
                   if (GF.blin || GF.ringG)   // level_stiffness (B-lin): kS and ct change with the end position through each piece (kSpV, ctSpV), h dF/dc1 = a1 kSpV^T + a2 ctSpV^T, on Dn's -h (brief_ring2 S3: a ring node's, the same form)
@@ -12696,17 +12372,8 @@ namespace GroupStep
                         sr.cV[j] = hm.c[j].V();
                         sr.qU[j] = ix[3 + j];
                      }
-                     sr.nn = 0;   // N's slope over the unknowns (h dN/du = kv, or kn g1: the end depth's gradient), over h
-                     if (terms)
-                     {
-                        for (int u = 0; u < 4; u++)
-                           if (ix[u] >= 0 && kv[u] != 0.0)
-                           {
-                              sr.nG[sr.nn] = kv[u] / h;
-                              sr.nIx[sr.nn++] = ix[u];
-                           }
-                     }
-                     else if (kn != 0.0)
+                     sr.nn = 0;   // N's slope over the unknowns (h dN/du = kn g1: the end depth's gradient), over h
+                     if (kn != 0.0)
                         for (int p = 0; p < na + nq; p++)
                            if (ix[p] >= 0)
                            {
@@ -12734,29 +12401,14 @@ namespace GroupStep
                         er.cV[j] = ownV ? GF.Vg : hm.c[j].V();
                         er.qU[j] = ix[3 + j];
                      }
-                     er.nn = 0;   // N's slope over the unknowns (h dN/du = kv, or kn gE: the end depth's gradient), over h
-                     if (terms)
-                     {
-                        for (int u = 0; u < 4; u++)
-                           if (ix[u] >= 0 && kv[u] != 0.0)
-                           {
-                              er.nG[er.nn] = kv[u] / h;
-                              er.nIx[er.nn++] = ix[u];
-                           }
-                     }
-                     else if (kn != 0.0)
+                     er.nn = 0;   // N's slope over the unknowns (h dN/du = kn gE: the end depth's gradient), over h
+                     if (kn != 0.0)
                         for (int q = 0; q < na + nq; q++)
                            if (ix[q] >= 0)
                            {
                               er.nG[er.nn] = kn / h * gE[q];
                               er.nIx[er.nn++] = ix[q];
                            }
-                  }
-                  if (terms)   // (only a ball on a part: nbod 1) the limit's change with N: mu f^ (h dN/du)
-                  {
-                     const M3 Nn = M3::Outer(fN, V3(kv[0], kv[1], kv[2]));
-                     AddBlock(J, 6 * it.a, 6 * it.a, Nn, 1.0);
-                     AddBlock(J, 6 * it.a + 3, 6 * it.a, M3::Skew(rA) * Nn, 1.0);
                   }
                   for (int p = 0; p < nbod; p++)
                      for (int q = 0; q < nbod; q++)
@@ -12778,7 +12430,7 @@ namespace GroupStep
                      if (qi >= 0)   // its row against the ball: -vi^T Cm + h (vi . fd1) n^T; against the spin: -1/2 h vi^T Cm Skew(r)^T
                      {
                         const V3 cTv = MulV(Cm.T(), vi);
-                        const V3 rc = cTv * -1.0 + nD * (h * vi.Dot(fd1)) - (terms ? V3(kv[0], kv[1], kv[2]) * vi.Dot(fN) : V3());   // (nD: the end depth's gradient direction; several groups the group's own, peak3.py)
+                        const V3 rc = cTv * -1.0 + nD * (h * vi.Dot(fd1));   // (nD: the end depth's gradient direction; several groups the group's own, peak3.py)
                         const V3 rw = MulV(M3::Skew(rA), cTv) * (-0.5 * h);
                         const int ia = 6 * it.a;
                         J[qi][ia] += rc.x; J[qi][ia + 1] += rc.y; J[qi][ia + 2] += rc.z;
@@ -12787,7 +12439,7 @@ namespace GroupStep
                      const double li = multiF ? nD.Dot(vi) : gE[3 + i];   // (d1's slope on column i: the end probe's slope x grad1; P3b piece 2: several groups, each its own depth slope nD . v, peak3.py)
                      if (qi >= 0)   // the ball's rows against it: h dFt / dq = -Cm v + h slope fd1
                      {
-                        const V3 dFq = MulV(Cm, vi) * -1.0 + fd1 * (h * li) + (terms ? fN * kv[3] : V3());
+                        const V3 dFq = MulV(Cm, vi) * -1.0 + fd1 * (h * li);
                         const V3 dMq = MulV(M3::Skew(rA), dFq);
                         const int ia = 6 * it.a;
                         J[ia][qi] += dFq.x; J[ia + 1][qi] += dFq.y; J[ia + 2][qi] += dFq.z;
@@ -12797,8 +12449,7 @@ namespace GroupStep
                      {
                         const int qj = cUnk[qc0 + hm.c[j].coord];
                         if (qj >= 0)
-                           J[qi][qj] += vi.Dot(MulV(Cm, ownV ? GF.Vg : hm.c[j].V())) - (multiF ? h * vi.Dot(fd1) * nD.Dot(ownV ? GF.Vg : hm.c[j].V()) : h * vi.Dot(fd1) * gE[3 + j])
-                                        - (terms ? vi.Dot(fN) * kv[3] : 0.0);   // (d1's slope on column j: the end probe's; several groups: each its own depth slope nD . v)
+                           J[qi][qj] += vi.Dot(MulV(Cm, ownV ? GF.Vg : hm.c[j].V())) - (multiF ? h * vi.Dot(fd1) * nD.Dot(ownV ? GF.Vg : hm.c[j].V()) : h * vi.Dot(fd1) * gE[3 + j]);   // (d1's slope on column j: the end probe's; several groups: each its own depth slope nD . v)
                      }
                   }
                   // leverRollSlope: the contact point moves with the mid depth, d rr_p / du_j = s_p (gm_j / 4) n (dm moves half the depth's change), so the slip takes
@@ -12862,17 +12513,17 @@ namespace GroupStep
                   }
                }
                // twistSlope: the twist torque's change with the depth, h dMw/du_j = h g1_j twD1 + h gm_j twA / 2 + twN h dN/du_j (d d1/du = g1, the end probe's gradient;
-               // d dm/du = gm / 2, the middle probe's; h dN/du = kn g1, a terms contact: kv). Ball p's spin row holds h s_p n Mw, a carried part's row -h (n . W_i) Mw
+               // d dm/du = gm / 2, the middle probe's; h dN/du = kn g1). Ball p's spin row holds h s_p n Mw, a carried part's row -h (n . W_i) Mw
                if (set.twistSlope && (twD1 != 0.0 || twA != 0.0 || twN != 0.0 || twF != 0.0 || GF.blin))
                   for (int j = 0; j < na + nq; j++)
                   {
                      if (ix[j] < 0)
                         continue;
-                     double c = h * (gE[j] * twD1 + gm[j] * 0.5 * twA) + twN * (terms ? kv[j] : kn * gE[j]);   // (gE: d1's gradient; gm: dm's, half the move)
+                     double c = h * (gE[j] * twD1 + gm[j] * 0.5 * twA) + twN * (kn * gE[j]);   // (gE: d1's gradient; gm: dm's, half the move)
                      if (GF.blin && j < 3)   // level_stiffness (B-lin): the sticking twist's change with the ball's end position, its vector slope (a patch_friction contact: one ball, no part)
                         c += h * (j == 0 ? GF.twD1V.x : j == 1 ? GF.twD1V.y : GF.twD1V.z);
-                     if (di)   // damping_integral: dMw/dfe on h dfe/du (h kc g1; a terms contact: kvE)
-                        c += twF * (terms ? kvE[j] : h * kc * gE[j]);
+                     if (di)   // damping_integral: dMw/dfe on h dfe/du (h kc g1)
+                        c += twF * (h * kc * gE[j]);
                      for (int p = 0; p < nbod; p++)
                      {
                         const int iw = 6 * bi[p] + 3;
@@ -12969,8 +12620,7 @@ namespace GroupStep
                      }
                   }
                // leverRollSlope: rolling at the limit, ball p's spin row h s_p mhR lim changes with N by s_p mhR muRr R (h dN/du_j); h dN/du = kn g1 (g1 the end depth's
-               // gradient; a terms contact: kv). rolling_patch: limN = R (muRr + N dmuRr/dN), and limF = d lim/dfe through the patch aE on h dfe/du (h kc g1; a terms
-               // contact: kvE)
+               // gradient). rolling_patch: limN = R (muRr + N dmuRr/dN), and limF = d lim/dfe through the patch aE on h dfe/du (h kc g1)
                if (set.leverRollSlope && limN > 0.0)
                   for (int p = 0; p < nbod; p++)
                   {
@@ -12979,11 +12629,11 @@ namespace GroupStep
                      for (int j = 0; j < na + nq; j++)
                         if (ix[j] >= 0)
                         {
-                           const double c = terms ? kv[j] : kn * gE[j];
+                           const double c = kn * gE[j];
                            J[iw][ix[j]] += c * mr.x; J[iw + 1][ix[j]] += c * mr.y; J[iw + 2][ix[j]] += c * mr.z;
                            if (limF != 0.0)
                            {
-                              const double cF = terms ? kvE[j] : h * kc * gE[j];
+                              const double cF = h * kc * gE[j];
                               J[iw][ix[j]] += cF * mf.x; J[iw + 1][ix[j]] += cF * mf.y; J[iw + 2][ix[j]] += cF * mf.z;
                            }
                         }
@@ -13127,19 +12777,7 @@ namespace GroupStep
                         for (int q = 0; q < na + nq; q++)
                            if (ix[q] >= 0)
                            {
-                              double a;
-                              if (terms)
-                              {
-                                 const double kd = di ? dSl : L.gammaKK > 0.0 ? kkJac : cD + cDp * dd;
-                                 a = kd * gd[p3] * gd[q];
-                                 for (int t = 0; t < hm.nt; t++)
-                                    if (tOn[t])
-                                       a += h * tk[t] * tgF[t][p3] * tgE[t][q];
-                                 if (dirOn)
-                                    a += gK[p3][q];
-                              }
-                              else
-                                 a = kn * gm[p3] * gm[q];
+                              const double a = kn * gm[p3] * gm[q];
                               wg[ix[q]] -= wq * a / h;
                            }
                      wg[qi] += qf[j];
@@ -13871,7 +13509,7 @@ namespace GroupStep
          return true;
       }
       // squash_first (HitCostDesign E2; paper runs/2026-12-04-hitcost forma6.scalar, formD.py): each ball not held whose pressed contacts (start depth > 0) are all static
-      // surfaces on their frozen frame (an event point's members: depth d1 = d0 - grad n . dc exactly, FrozenShift) and none a union of terms, and that touches no part and no
+      // surfaces on their frozen frame (an event point's members: depth d1 = d0 - grad n . dc exactly, FrozenShift), and that touches no part and no
       // ball: its move along each contact's normal n solved from that normal row alone, m (2 s / h - 2 v0 . n) = h (N(d0, d1) grad + m g . n + the other pressed contacts'
       // normal forces along n, held per sweep), s = n . dc, the tangential move held at the carried guess. N = max(0, fe + fd), the solve's own normal law (Eval: the chord fe,
       // the damping cD dd / h with damping_integral's means, or the committed forms), its slope dN/dd1 = kc + d(cD dd)/dd1 / h (damping_integral 0: the coefficient's own
@@ -13929,7 +13567,7 @@ namespace GroupStep
                const Item &it = item[k];
                if (farNow[k] || (it.a != i && it.b != i) || d0s[k] <= 0.0)
                   continue;
-               ok = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->part < 0 && h0s[k].nt == 0 && k < (int)evFz.size() && evFz[(size_t)k].on;
+               ok = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->part < 0 && k < (int)evFz.size() && evFz[(size_t)k].on;
                sk.push_back(k);
                p0q[(size_t)k] = law[k].AtHeld(d0s[k]);   // (held: the step's start point, piece 1d)
             }
@@ -15150,11 +14788,9 @@ namespace GroupStep
    };
 
    // [Contact] the elastic seam (multi-contact piece 1): today's elastic force, moved here unchanged (same operations, same order). The compression's discrete gradient
-   // over the move (ball a's centre, then ball b's, or the columns' coordinates); a union of hinge terms: each term by its own chord and its own exact gradient (hinge_piece_sum).
+   // over the move (ball a's centre, then ball b's, or the columns' coordinates).
    inline Item::ElasticEnd Item::Elastic(const Hit &h0, const Hit &h1, const Hit &hm, const double d0, const double *dq, const double *iM, const int na, const int nq, const double noiseD,
-                                         const Settings &set, const bool trace, const bool wantKc, double *gm, double *gd, std::vector<std::array<double, 4>> &tg, std::vector<double> &tk,
-                                         std::vector<char> &tOn, std::vector<std::array<double, 4>> &tgE, std::vector<std::array<double, 4>> &tgF,
-                                         std::vector<std::array<double, 4>> &tFv) const
+                                         const Settings &set, const bool trace, const bool wantKc, double *gm, double *gd) const
    {
       ElasticEnd o;
       const double d1 = h1.delta, dm = hm.delta;
@@ -15187,76 +14823,11 @@ namespace GroupStep
       }
       else
          Group::Gonzalez(gm, d1 - d0, noiseD, dq, iM, na + nq, set.gonzalezMass, gd, trace ? &o.cf0U : nullptr);
-      // the elastic force sum_t s_t fe_t gd_t does sum_t s_t dU_t = dU exactly. The contact's normal force N_el and its direction G (the ball's part a unit normal) are that
-      // sum's; the damping acts along G on the rate G . dq / h: its loss cD (G . dq)^2 / h is exact for any G, so no misfit reaches the part through it. (A massless part's
-      // spring is in its U*: not here.)
-      o.terms = hm.nt > 0 && h1.nt == hm.nt && h0.nt == hm.nt && nq == 1;
-      double dd = d1 - d0, feT = 0.0;
-      if (o.terms)
-      {
-         if (tk.size() < (size_t)hm.nt)
-         {
-            tg.resize((size_t)hm.nt);
-            tgE.resize((size_t)hm.nt);
-            tgF.resize((size_t)hm.nt);
-            tFv.resize((size_t)hm.nt);
-            tk.resize((size_t)hm.nt);
-            tOn.resize((size_t)hm.nt);
-         }
-         double *Fel = o.Fel;
-         for (int t = 0; t < hm.nt; t++)
-         {
-            const double a0 = h0.t[t].d, a1 = h1.t[t].d, am = hm.t[t].d, s = hm.t[t].s;
-            tOn[t] = a0 > 0.0 || a1 > 0.0;
-            if (!tOn[t])
-               continue;
-            const V3 &tn = hm.t[t].n;
-            tg[t][0] = -tn.x; tg[t][1] = -tn.y; tg[t][2] = -tn.z; tg[t][3] = hm.t[t].slope;
-            if (set.endGradSlope)   // d a1/du: the end place's own gradient
-            {
-               const V3 &en = h1.t[t].n;
-               tgE[t][0] = -en.x; tgE[t][1] = -en.y; tgE[t][2] = -en.z; tgE[t][3] = h1.t[t].slope;
-            }
-            else
-               tgE[t] = tg[t];
-            double gdT[Group::kGradMax];
-            bool cf0T = false;
-            Group::Gonzalez(tg[t].data(), a1 - a0, noiseD, dq, iM, 4, set.gonzalezMass, gdT, trace ? &cf0T : nullptr);
-            if (cf0T && t < 64)
-               o.tCf0 |= 1ull << t;
-            for (int j = 0; j < 4; j++)   // the slope's row side: the direction this term's force acts along (termForceRows), or its mid gradient
-               tgF[t][j] = set.termForceRows ? gdT[j] : tg[t][j];
-            double fT, kT;   // the term's chord and its slope (the law's ElasticP on the term's own path)
-            ElasticP(PathOf(PtOf(a0), PtOf(a1)), fT, kT);   // (a term's depths are not the contact's own: not held, piece 1d)
-            for (int j = 0; j < 4; j++)
-            {
-               tFv[t][j] = s * fT * gdT[j];   // (each term's own share: patch_friction's per-group load, P3)
-               Fel[j] += s * fT * gdT[j];
-            }
-            tk[t] = s * kT;
-         }
-         const double nEl = std::sqrt(Fel[0] * Fel[0] + Fel[1] * Fel[1] + Fel[2] * Fel[2]);
-         if (nEl > 1e-300)
-         {
-            feT = nEl;
-            for (int j = 0; j < 4; j++)
-               gd[j] = Fel[j] / nEl;
-         }
-         else
-            for (int j = 0; j < 4; j++)   // (no elastic force: the union's own mid gradient carries the damping)
-               gd[j] = gm[j];
-         dd = gd[0] * dq[0] + gd[1] * dq[1] + gd[2] * dq[2] + gd[3] * dq[3];
-      }
-      // the chord and its exact slope (the law's ElasticP; a terms contact: the terms' sum, its slope (F(d1) - sum) / (d1 - d0) as before, K / 2 for a vanishing change)
+      // the elastic force fe gd does dU exactly over the move; the damping acts along gd on the rate gd . dq / h: its loss cD (gd . dq)^2 / h is exact for any gd, so no misfit
+      // reaches the part through it. (A massless part's spring is in its U*: not here.) The chord and its exact slope: the law's ElasticP
+      const double dd = d1 - d0;
       double kcP = 0.0;
-      if (o.terms)
-      {
-         o.fe = feT;
-         kcP = std::fabs(d1 - d0) > 1e-13 ? (FP(o.P.p1) - o.fe) / (d1 - d0) : 0.5 * K(std::max(std::max(dm, d1), 0.0));
-      }
-      else
-         ElasticP(o.P, o.fe, kcP);
-      o.feT = feT;
+      ElasticP(o.P, o.fe, kcP);
       o.dd = dd;
       o.dE = o.fe * dd;
       if (wantKc)

@@ -15,7 +15,7 @@ G4. Contact system runs once per 1 ms cycle, not per stock sub-interval.
 Core (1.55): EngineDesign 8 approved; pieces 1 (law) and 2 (surfaces) committed ceb4bd2a0; hit/step patches there off until decided.
 Core next: ring out of hold. Later: rest friction at 1 ms (F4). Reads (ReadsDesign): all built; open: timing (no gain seen in play).
 Turn table test 4 (1.43, GapTurnDesign): gap_turn + ball_guess_kept committed ea1b1a7a4 (contact 888 -> 459 us/cycle). Faults (user 12-08: none allowed): pair form 9452ba05a, magnet reach 8dc701891; open 1.68 (Newton at the friction kink). runs/2026-12-08-lead/log.md.
-Static surfaces (1.64): held read for any feature count, once per cycle; slide meshes and rubbers on it (runs/2026-12-11-cup-cost). Wires (O10): bar read with turning term, pin and opening slopes (wire_bars 1). Next: wires' held record (B), union terms deleted (C); sw15 fit.
+Static surfaces (1.64): held read for any feature count, once per cycle; slide meshes and rubbers on it (runs/2026-12-11-cup-cost). Wires (O10): bars and joints, turning term, pin and opening slopes, on the held record; union terms deleted. Next: sw15 fit; 66, 64.
 Jet bumpers (section 4): ring overhaul (4.2) waits on the user. runs/2026-12-07-skirt-lead/log.md.
 Step halvings (1.42, 1.50): averaged push (push_average, bca6c9925) cleared stress v2 76690 and 249784 (tested on 2df841ee4, not on 6988fb3e1). Cost not run. Rest: 1.50 below. runs/2026-11-23-lead19/log.md.
 Drop targets: branch drop-axis (wt-drop-axis, not merged). PAUSED (user 11-22): hits 15-30x over 30 us. To be rewritten on the shared path to ModelStandards; drop-axis code not reused (user 11-22). DropTargetDesign 6 STATUS.
@@ -25,7 +25,7 @@ N12. Physical kicker hole sizes (user 2026-11-17, 'extend at some point'): today
 N10. Performance tests: not built; review TestMatrixDesign with the user when building them. Includes the stress table driver clock after start-up and the 144 Hz frame budget. Any safety-net trip (e.g. the cord's hold and let-go) fails the run.
 
 ## 1. Contact system (tasks)
-62. Turning term in the shared Jacobian (user 12-07; hinge wires done under wire_bars; disc rim lacks it at every depth, even pressed: openF2.md): flipper bat, gates/spinners, disc, sling plate (unconfirmed) lack it; the jet bumper has it (skirt, ring, centre body: 57eb128e0).
+62. Turning term in the shared Jacobian (user 12-07; hinge wires done; disc rim lacks it at every depth, even pressed: openF2.md): flipper bat, gates/spinners, disc, sling plate (unconfirmed) lack it; the jet bumper has it (skirt, ring, centre body: 57eb128e0).
 39. Stress v2 cost over rule 5: worst 7-cycle window 5.97 ms focused (limit 3 ms), worst cycle 1.86 ms, test driver taken out (skirt-lead log, cost read; 2026-12-07). Cause not traced.
 13. Moving script/animated primitives: details from the user.
 27. Shared stop piece (runs/2026-11-22-stops/design.md): (a) done d408b70ac; (b) on branch stops-wip (ad9578d64), not merged: fix the released-row search first (s4_results 5-6). Then (c) = 1.52 (user 11-22).
@@ -83,7 +83,7 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 7. Plate gates: bottom edge at or above the ball's centre at rest, the wire-gate rule (user 2026-11-19). Today 20 mm from a 31.75 mm pivot puts it 1.1 mm below at the 15 deg rest: a back hit lifts the ball over Gorgar Ramp2 (runs/2026-11-19-laptop-lead/gate).
 8. Ball-gate restitution comes from the stock Elasticity (Gorgar 1.1 gives damping 0, no loss in the contact); needs a physical steel-on-steel value (user 2026-11-19).
 10. Plate pressed at its edge: the hinge read gives Hw 0 (a face's level form), so the slope there differs from the unpressed side's edge Hessian (runs/2026-12-11-cup-cost/openF1.md 2; user 12-12).
-9. Gate flex shared by all its contacts (user 12-11): the bend (kb) is a per-contact series spring, so a ball on two wires flexes the gate per wire: 1 N, kb 977 N/m: today 512 um, wire_bars 588, real ~1023 (runs/2026-12-11-cup-cost/wireplan.md 5).
+9. Gate flex shared by all its contacts (user 12-11): the bend (kb) is a per-contact series spring, so a ball on two wires flexes the gate per wire: 1 N, kb 977 N/m: old union terms 512 um, bars and joints 588, real ~1023 (runs/2026-12-11-cup-cost/wireplan.md 5).
 
 ## 6. Magnets (rules: ModelStandards section 8)
 2. Energy by construction for magnets (goal G2): pair force not energy exact; iron-core and plug cases unchecked.
