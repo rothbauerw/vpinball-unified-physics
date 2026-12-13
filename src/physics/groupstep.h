@@ -255,6 +255,17 @@ namespace GroupStep
    {
       long lookups = 0, entries = 0, set = 0;
       long cidTouch = 0;   // contact_identity (piece 2a): steps set by a touching item's entry's predicted touch
+      // contact identity 2b-3 (contact_identity 1): FrictionGroups' calls and those on an item with contacts (target 0); accepted steps with contact groups, the groups summed and
+      // the most in one step; patches holding pieces of two contacts, pressed patches in none and the deepest (m); at the events (ContactListAccept) the books' springs: events,
+      // those that rose, the largest rise (any match, J) and the losses booked (J)
+      long fgCalls = 0, fgCid = 0, cidSteps = 0, cidGroups = 0, cidGroupsMax = 0, cidTwo = 0, cidNone = 0, cidEvents = 0, cidRises = 0;
+      double cidNoneD = 0.0, cidRiseMax = -1e300, cidLossJ = 0.0;
+      // contact identity 2b-3b (brief_cidp2b3b): born groups (pressed patches in no contact, grouped among themselves) summed over the accepted steps with contact groups and the
+      // most in one step, the steps with any; accepted steps whose contact groups ran on an empty list (a first touch); pressed start / end patches in no group (target 0) and
+      // middle ones (as FrictionGroups': a middle patch sharing no piece with a group); a born group's piece with no pressed node in its read (its surface unknown); start - end
+      // patch pairs of a born and a contact's patch sharing a piece (one group in FrictionGroups', two here); accepted
+      // steps whose Eval ran FrictionGroups on an item that had contacts or formed some at the step's end (target 0)
+      long cidBorn = 0, cidBornMax = 0, cidBornSteps = 0, cidFirst = 0, cidNoGroup = 0, cidNoGroupMid = 0, cidBornMiss = 0, cidBornShare = 0, fgFormed = 0;
    };
    inline PieceStats pieceStats;
    // reads piece 1 counters (ReadsDesign 3, 4; always on, cheap; logged every 1000 contact cycles and at the table's end, ContactSystem): each caller's reads probed or taken
@@ -1513,8 +1524,9 @@ namespace GroupStep
       double kReff = 0.0;                        // (diagnostics: the contact's reff when kt1 .. were stored)
       bool pmLev = false;                        // level_stiffness: that step had one friction group on the level form (B-lin): pmEs, pmEr hold its springs at its end stiffness
       std::vector<ContactList::Entry> cl;        // contact identity 2b-1: a fixed static surface's contacts at the last accepted step's end (ContactListAccept; ContactMem::cl between cycles)
-      double ShearE(const double d) const { return pmMulti || pmLev ? pmEs : 0.5 * Kt(d) * xi.Dot(xi); }
-      double RollE(const double d) const { return pmMulti || pmLev ? pmEr : 0.5 * Kr(d) * ra.th.Dot(ra.th) + 0.5 * Ktw(d) * ra.tw * ra.tw; }
+      // the springs' stored energy the books read (J): contact identity 2b-3, an item with contacts (cl): theirs, each at the stiffness its memory was stored at (ContactList::StoredE)
+      double ShearE(const double d) const { return !cl.empty() ? ContactList::StoredE(cl, false) : pmMulti || pmLev ? pmEs : 0.5 * Kt(d) * xi.Dot(xi); }
+      double RollE(const double d) const { return !cl.empty() ? ContactList::StoredE(cl, true) : pmMulti || pmLev ? pmEr : 0.5 * Kr(d) * ra.th.Dot(ra.th) + 0.5 * Ktw(d) * ra.tw * ra.tw; }
       // [Contact] the elastic seam (multi-contact piece 1): the contact's stored energy at a place of the ball, V of its depth. The energy books read it here.
       double Energy(const Hit &h) const { return V(h.delta); }
       // the stiffness slot k: the held kH (dk/dc = 0), read through here so a later piece can give it a law of its own. No reader yet. (An accessor, not a field:
@@ -3827,6 +3839,8 @@ namespace GroupStep
          it.pmMulti = false;
          it.pmLev = false;
          it.kStored = false;
+         for (ContactList::Entry &c : it.cl)   // (contact identity 2b-3: the contacts' springs, booked above, let go)
+            ContactList::Release(c);
          lSt[k] = lawSt[k] = 0;   // (reads piece 1: the step's kept law read: the item opened)
       }
       // hit_event F3, F4: each member judged at the state now (SlowForces' steady forces, the lasting test of 2.4 / 2.8); a member landed in this point (2) is a hit, not judged.
@@ -9898,11 +9912,7 @@ namespace GroupStep
          if (lw)
             LinkUnion(h0, h1, hm, c0, c1, k, [&](const int a, const int b) { par[find(b)] = find(a); });
          else
-            for (int i = 0; i < n0; i++)
-               if (h0.pat[i].d > 0.0)
-                  for (int j = 0; j < n1; j++)
-                     if (h1.pat[j].d > 0.0 && SharePiece(h0, h0.pat[i], h1, h1.pat[j]))
-                        par[find(n0 + j)] = find(i);
+            ShareLinks(h0, h1, [](const int) { return true; }, [&](const int a, const int b) { par[find(b)] = find(a); });
          int ng = 0;
          for (int x = 0; x < nn; x++)
             if (pat(x).d > 0.0)
@@ -9920,7 +9930,46 @@ namespace GroupStep
             gStart[i] = gid[i];
          for (int j = 0; j < n1; j++)
             fgEnd[j] = gid[n0 + j];
-         for (int g = 0; g < ng; g++)
+         for (int g = 0; g < ng; g++)   // (a middle patch is the group's when it shares a piece with one of its patches; link_windows: by the same components)
+            FillGroup(g, h0, h1, hm, c0, c1, cm, gid.data(), [&](const int, const HitPatch &P) {
+               if (!lw)
+                  return MidShares(h0, h1, hm, P, gid.data(), g);
+               bool hit = false;
+               for (int x = 0; x < nn && !hit; x++)
+                  if (gid[x] == g)
+                     hit = LwIn(hm, P, LwRoot(x < n0 ? h0 : h1, pat(x)));
+               return hit;
+            });
+         return ng;
+      }
+      // patch_friction: the start - end link by shared pieces (Coulomb friction's stretch is the rubber's at the same pieces of the surface: a start patch and an end patch that
+      // share a piece hold one stretch): each pressed start patch i and pressed end patch j sharing a piece, join(i, n0 + j); take(x) whether patch x (start x < n0, end n0 + j)
+      // takes part (FrictionGroups: every patch; CidGroups: the born patches, those holding no piece of a contact)
+      template <class Take, class Join> static void ShareLinks(const Hit &h0, const Hit &h1, const Take &take, const Join &join)
+      {
+         const int n0 = h0.npat, n1 = h1.npat;
+         for (int i = 0; i < n0; i++)
+            if (h0.pat[i].d > 0.0 && take(i))
+               for (int j = 0; j < n1; j++)
+                  if (h1.pat[j].d > 0.0 && take(n0 + j) && SharePiece(h0, h0.pat[i], h1, h1.pat[j]))
+                     join(i, n0 + j);
+      }
+      // patch_friction: a middle patch P (of hm) is group g's when it shares a piece with one of its start or end patches (gid: each start, then end patch's group)
+      static bool MidShares(const Hit &h0, const Hit &h1, const Hit &hm, const HitPatch &P, const int *gid, const int g)
+      {
+         const int n0 = h0.npat, nn = n0 + h1.npat;
+         for (int x = 0; x < nn; x++)
+            if (gid[x] == g && SharePiece(hm, P, x < n0 ? h0 : h1, x < n0 ? h0.pat[x] : h1.pat[x - n0]))
+               return true;
+         return false;
+      }
+      // a friction group's inputs from its own patches (FrictionGroups' groups; contact identity 2b-3: a contact's, CidGroups): gid the group of each start patch, then each end
+      // patch (-1 none), inMid(p, P) whether middle patch p (P) is the group's. d0, d1 its start's and end's depth (several patches: the level form's one depth (sum d^2.5)^0.4), at the
+      // middle its patches' level form and their normal (none: its reference patch's plane, the deepest end patch, else start patch), the end gradient from the reference
+      template <class Mid> void FillGroup(const int g, const Hit &h0, const Hit &h1, const Hit &hm, const V3 &c0, const V3 &c1, const V3 &cm, const int *gid, const Mid &inMid)
+      {
+         const int n0 = h0.npat, nn = n0 + h1.npat;
+         const auto pat = [&](const int x) -> const HitPatch & { return x < n0 ? h0.pat[x] : h1.pat[x - n0]; };
          {
             FG &G = fgS[g];
             G = FG();
@@ -9977,11 +10026,7 @@ namespace GroupStep
                const HitPatch &P = hm.pat[p];
                if (P.d <= 0.0)
                   continue;
-               bool hit = false;
-               for (int x = 0; x < nn && !hit; x++)
-                  if (gid[x] == g)
-                     hit = lw ? LwIn(hm, P, LwRoot(x < n0 ? h0 : h1, pat(x))) : SharePiece(hm, P, x < n0 ? h0 : h1, pat(x));   // (link_windows: by the same components)
-               if (!hit)
+               if (!inMid(p, P))
                   continue;
                const double d15 = P.d * std::sqrt(P.d);
                sm += P.d * d15;
@@ -10038,8 +10083,187 @@ namespace GroupStep
             for (int j = 0; j < hm.nc && j < 7; j++)   // P3b piece 2: a translating column's depth slope, the group's own (nD . V: peak3.py; slope x grad is the merged contact's)
                G.gm[3 + j] = G.nD.Dot(hm.c[j].V());
          }
+      }
+      // contact identity 2b-3 (brief_cidp2b3; ContactIdentityDesign 5.4; P6Design 4.4): the step's friction groups are the item's contacts (Item::cl, fixed through the step's
+      // rounds: decided at events, StaticSurfaceDesign 11.5). A read's patch (h0, h1, hm) is the contact's that holds one of its pieces (by the piece id; CidOf); a patch holding
+      // pieces of two contacts (a crease pressed inside the step): the lower-numbered contact's, counted. A contact with a pressed start or end patch is a group (fgCon: its
+      // contact), filled by FillGroup from its own patches. 2b-3b (brief_cidp2b3b): the pressed patches holding no piece of a contact (a face that started pressing inside the
+      // step; every patch of a first touch, the list empty) are grouped among themselves as FrictionGroups groups patches (a start and an end patch sharing a piece hold one
+      // stretch, ShareLinks; a middle patch in no contact is a group's when it shares a piece with it, MidShares), each a BORN group (fgCon -1): its stretch starts at zero (the
+      // rubber unstretched where it first touches; CidBorn), its load on its own path (GroupLoad), its end memory carried into the contact formed from it at the step's end
+      // (ContactListAccept: an entry of the list before the match). The contacts' groups first, in the list's order, then the born ones in their first patch's order. Returns the
+      // count; gStart, fgEnd as FrictionGroups'
+      int CidGroups(const Item &it, const Hit &h0, const Hit &h1, const Hit &hm, const V3 &c0, const V3 &c1, const V3 &cm)
+      {
+         const int n0 = h0.npat, n1 = h1.npat, nn = n0 + n1, nc = (int)it.cl.size();
+         fgEnd.assign(n1, -1);
+         fgJoins = fgSplits = 0;
+         gStart.assign(n0, -1);
+         fgCon.clear();
+         cidTwo = cidNone = 0;
+         cidNoneD = 0.0;
+         cidBornN = cidNoGroup = cidNoGroupMid = cidBornMiss = cidBornShare = 0;
+         thread_local std::vector<int> con, cg, midG, par, root;
+         std::vector<int> &gid = cidGid;
+         gid.assign(nn, -1);
+         con.assign(nn, -1);
+         cg.assign(nc, -1);
+         midG.assign(hm.npat, -1);
+         cidMidC.assign(hm.npat, -1);
+         for (int x = 0; x < nn; x++)   // (each pressed start and end patch's contact, -1 none)
+         {
+            const HitPatch &P = x < n0 ? h0.pat[x] : h1.pat[x - n0];
+            if (P.d > 0.0)
+               con[x] = CidOf(it, x < n0 ? h0 : h1, P);
+         }
+         for (int p = 0; p < hm.npat; p++)
+            if (hm.pat[p].d > 0.0)
+               cidMidC[p] = CidOf(it, hm, hm.pat[p]);
+         for (int x = 0; x < nn; x++)   // (the contacts pressed at an end are the groups, in the list's order)
+            if (con[x] >= 0)
+               cg[con[x]] = -2;
+         int ng = 0;
+         for (int j = 0; j < nc; j++)
+            if (cg[j] == -2)
+            {
+               cg[j] = ng++;
+               fgCon.push_back(j);
+            }
+         for (int x = 0; x < nn; x++)
+            if (con[x] >= 0)
+               gid[x] = cg[con[x]];
+         for (int p = 0; p < hm.npat; p++)
+            if (cidMidC[p] >= 0)
+               midG[p] = cg[cidMidC[p]];   // (a contact pressed only at the middle: no group, -1)
+         par.resize(nn);   // (the born patches: linked by shared pieces, as FrictionGroups' today)
+         root.assign(nn, -1);
+         for (int x = 0; x < nn; x++)
+            par[x] = x;
+         const auto find = [&](int x) { while (par[x] != x) x = par[x] = par[par[x]]; return x; };
+         const auto pressed = [&](const int x) { return (x < n0 ? h0.pat[x] : h1.pat[x - n0]).d > 0.0; };
+         ShareLinks(h0, h1, [&](const int x) { return con[x] < 0; }, [&](const int a, const int b) { par[find(b)] = find(a); });
+         for (int x = 0; x < nn; x++)
+            if (pressed(x) && con[x] < 0)
+            {
+               const int r = find(x);
+               if (root[r] < 0)
+               {
+                  root[r] = ng++;
+                  fgCon.push_back(-1);
+                  cidBornN++;
+               }
+               gid[x] = root[r];
+            }
+         for (int x = 0; x < nn; x++)
+            cidNoGroup += pressed(x) && gid[x] < 0 ? 1 : 0;
+         ShareLinks(h0, h1, [](const int) { return true; }, [&](const int a, const int b) { cidBornShare += (con[a] < 0) != (con[b] < 0) ? 1 : 0; });   // (counter: a born and a contact's patch sharing a piece)
+         if ((int)fgS.size() < std::max(ng, 1))
+            fgS.resize(std::max(ng, 1));
+         if (ng == 0)
+         {
+            for (int p = 0; p < hm.npat; p++)
+               cidNoGroupMid += hm.pat[p].d > 0.0 ? 1 : 0;
+            fgS[0] = FG();   // (none: the block's first-group reads see an empty group)
+            return 0;
+         }
+         for (int i = 0; i < n0; i++)
+            gStart[i] = gid[i];
+         for (int j = 0; j < n1; j++)
+            fgEnd[j] = gid[n0 + j];
+         for (int g = 0; g < ng; g++)
+            FillGroup(g, h0, h1, hm, c0, c1, cm, gid.data(), [&](const int p, const HitPatch &P) { return fgCon[(size_t)g] >= 0 ? midG[p] == g : cidMidC[p] < 0 && MidShares(h0, h1, hm, P, gid.data(), g); });
+         for (int p = 0; p < hm.npat; p++)   // (a pressed middle patch in no group: its contact pressed only at the middle, or a born one sharing no piece with a born group)
+            if (hm.pat[p].d > 0.0 && midG[p] < 0)
+            {
+               bool in = false;
+               for (int g = 0; g < ng && !in && cidMidC[p] < 0; g++)
+                  in = fgCon[(size_t)g] < 0 && MidShares(h0, h1, hm, hm.pat[p], gid.data(), g);
+               cidNoGroupMid += in ? 0 : 1;
+            }
          return ng;
       }
+      // contact identity 2b-3b: a born group's start memory: none (the rubber unstretched where it first touches: the stretch, angles and slip record zero, stored at no stiffness),
+      // as a new patch's in FrictionGroups' groups (GroupMemory finding no piece)
+      static void CidBorn(FG &G)
+      {
+         G.touching = false;
+         G.xi = V3();
+         G.ra = RubberContact::RollAngle();
+         G.sm = RubberContact::SlipMem();
+         G.ks = G.krs = G.kws = 0.0;
+         G.trFound = -2;
+      }
+      // contact identity 2b-3b: born group g's entry for the list before the match (ContactListAccept): its surfaces the pieces of its patches (start, end and middle), each
+      // with its kind from the pressed node of the same id in that patch's read (Hit::nd; a piece with no node: counted, left out), its point, normal and depth the deepest such
+      // node's at the end read, else the middle, else the start (Form's rule), c the ball's centre at the step's end
+      void CidBornEntry(const Hit &h0, const Hit &h1, const Hit &hm, const int g, const V3 &cEnd, ContactList::Entry &e)
+      {
+         const int n0 = h0.npat, nn = n0 + h1.npat;
+         e.surfs.clear();
+         e.d = -1.0;
+         e.c = cEnd;
+         e.how = 'B';
+         int best = -1;   // (the read the point comes from: 2 the end, 1 the middle, 0 the start)
+         const auto add = [&](const Hit &h, const HitPatch &P, const int rank) {
+            for (int q = 0; q < P.pn; q++)
+            {
+               const int id = h.pc[P.p0 + q];
+               int f = -1;
+               for (int j = 0; j < h.nn && f < 0; j++)
+                  f = h.nd[j].id == id ? j : -1;
+               if (f < 0)
+               {
+                  cidBornMiss++;
+                  continue;
+               }
+               const ContactList::Node &nd = h.nd[f];
+               e.surfs.push_back({ nd.id, nd.kind });
+               if (rank > best || (rank == best && nd.d > e.d))
+               {
+                  best = rank;
+                  e.d = nd.d;
+                  e.n = nd.n;
+                  e.p = nd.p;
+               }
+            }
+         };
+         for (int x = 0; x < nn; x++)
+            if (cidGid[(size_t)x] == g)
+               add(x < n0 ? h0 : h1, x < n0 ? h0.pat[x] : h1.pat[x - n0], x < n0 ? 0 : 2);
+         for (int p = 0; p < hm.npat; p++)
+            if (hm.pat[p].d > 0.0 && cidMidC[p] < 0 && MidShares(h0, h1, hm, hm.pat[p], cidGid.data(), g))
+               add(hm, hm.pat[p], 1);
+         std::sort(e.surfs.begin(), e.surfs.end());
+         e.surfs.erase(std::unique(e.surfs.begin(), e.surfs.end()), e.surfs.end());
+      }
+      // contact identity 2b-3: the contact of item it's list holding a piece of patch P of read h (-1 none); two: the lower-numbered (Entry::serial). Counts both cases (CidGroups)
+      int CidOf(const Item &it, const Hit &h, const HitPatch &P)
+      {
+         const int nc = (int)it.cl.size();
+         int c = -1;
+         bool two = false;
+         for (int q = 0; q < P.pn; q++)
+            for (int j = 0; j < nc; j++)
+               if (j != c && ContactList::HasId(it.cl[(size_t)j], h.pc[P.p0 + q]))
+               {
+                  two = two || c >= 0;
+                  if (c < 0 || it.cl[(size_t)j].serial < it.cl[(size_t)c].serial)
+                     c = j;
+               }
+         cidTwo += two ? 1 : 0;
+         if (c < 0)
+         {
+            cidNone++;
+            cidNoneD = std::max(cidNoneD, P.d);
+         }
+         return c;
+      }
+      std::vector<int> fgCon;                  // contact identity 2b-3: each friction group's contact (its index in Item::cl; CidGroups)
+      int cidTwo = 0, cidNone = 0;             // (CidGroups' last call: patches holding pieces of two contacts, pressed patches in none and the deepest of those, m)
+      double cidNoneD = 0.0;
+      std::vector<int> cidGid, cidMidC;        // 2b-3b (CidGroups' last call): each start, then end patch's group (-1 none); each middle patch's contact (-1 none)
+      int cidBornN = 0, cidNoGroup = 0, cidNoGroupMid = 0, cidBornMiss = 0, cidBornShare = 0;   // (its born groups, pressed start / end and middle patches in no group, born pieces with no node,
+                                                                                          // start - end pairs of a born and a contact's patch sharing a piece: one group in FrictionGroups')
       // level_stiffness (B-lin, plan runs/2026-11-22-per-peak 2.4b; paper/p2b_avg2.py, p2b_avg2_out.txt; levelk.py): a friction group's shear, rolling and twist stiffness from
       // the level form (the same the elastic energy uses: sum over the peaks of u^p less their passes'), averaged over the step. B: one group's (blS[g]); on false: today's
       // PatchMeans on the group's d0, d1 (one piece, or one peak with no role change: bit for bit today's). m the means of u^p, lev0 / lev1 the level form at the start / end;
@@ -10443,6 +10667,57 @@ namespace GroupStep
          double kt, kr, kw;
       };
       mutable std::vector<GmRead> gmRead;   // (Eval's scratch, capacity reused)
+      // contact identity 2b-3: group G's memory from its contact e (matched at the last event, ContactList::Match): the stretch, the rolling and twist angles, the stiffnesses
+      // they were stored at (ks, krs, kws: plan 2.4's memory rule onto the group's start stiffness, in the block) and the friction_edge record. While the item touches; none before
+      static void CidMemory(const Item &it, const ContactList::Entry &e, FG &G)
+      {
+         G.touching = it.touching;
+         G.xi = it.touching ? e.xi : V3();
+         G.ra = it.touching ? e.ra : RubberContact::RollAngle();
+         G.sm = it.touching ? e.sm : RubberContact::SlipMem();
+         G.ks = it.touching ? e.kt : 0.0;
+         G.krs = it.touching ? e.kr : 0.0;
+         G.kws = it.touching ? e.kw : 0.0;
+         G.trFound = it.touching ? 1 : -2;
+      }
+      // a friction group's start stiffness as its step takes it (plan 2.4's split shares, k0p): B-lin's level form (B), else the law's at its start depth; a ring node's line grip
+      // (R5) for the shear
+      static void GroupStartK(const Item &L, const BLin *B, FG &G)
+      {
+         if (B != nullptr)
+            LevK(L, B->lev0, G.k0p, G.kr0p, G.kw0p);
+         else
+         {
+            G.k0p = L.KtP(G.P.p0);
+            G.kr0p = L.KrP(G.P.p0);
+            G.kw0p = L.KtwP(G.P.p0);
+         }
+         if (G.ktW0 > 0.0 || G.ktW1 > 0.0)   // ring contact (R5): a ring node's start stiffness, the line grip (as the shear block's k0)
+            G.k0p = L.ktPerA / 8.0 * (G.ktW0 > 0.0 ? G.ktW0 : G.ktW1);
+      }
+      // contact identity 2b-3: per item, the last Eval's contact groups' end memory (each group's contact c, its end stretch and angles, the end stiffness they are stored at,
+      // its friction_edge record), the Eval that wrote it (evalSerial) and its counts (groups, patches in two contacts, pressed patches in none and the deepest, m): ContactListAccept
+      // writes the accepted Eval's into Item::cl before the match
+      struct CidEnd
+      {
+         int c = 0;
+         V3 xi;
+         RubberContact::RollAngle ra;
+         double kt = 0.0, kr = 0.0, kw = 0.0;
+         RubberContact::SlipMem sm;
+      };
+      struct CidStat
+      {
+         long long ev = -1;
+         int g = 0, two = 0, none = 0;
+         double noneD = 0.0;
+         int born = 0, noGroup = 0, noGroupMid = 0, bornMiss = 0, bornShare = 0;   // (2b-3b: born groups, pressed patches in no group, born pieces with no node, born-contact shares)
+         bool first = false;                                         // (2b-3b: the Eval ran on an empty list, a first touch)
+      };
+      std::vector<std::vector<CidEnd>> cidEnd;
+      std::vector<std::vector<ContactList::Entry>> cidBornE;   // contact identity 2b-3b: per item, the last Eval's born groups' entries (CidBornEntry, their end memory) for the match
+      std::vector<CidStat> cidSt;
+      std::vector<long long> fgEv;   // (2b-3b counters: per item, the last Eval that ran FrictionGroups on it)
 
       bool Eval(double h, const double *xv, double *Res, const Jac J, bool useCache)
       {
@@ -10866,8 +11141,22 @@ namespace GroupStep
             }
             // compact_contact: one piece pressed at the start, the same at the end: FrictionGroups' one group (its start patch pressed), B-lin off by its own rule (one piece),
             // no GroupMemory (no groups carried: CompactBegin), so none of them runs; the !multiF fill below is the group, and fgEnd / gStart / joins are not read for it
-            const int ngF = cpt ? 1 : pfPath ? FrictionGroups(h0, h1, hm, fc0, fc1, fcm, k) : 0;
-            const bool multiF = ngF > 1;
+            // contact identity 2b-3 (ContactIdentityDesign 5.4; brief_cidp2b3): a fixed static surface with contacts (Item::cl, formed and matched at events) takes each contact as
+            // its own friction group (CidGroups: the patches holding its surfaces, filled as FrictionGroups fills a group, FillGroup; its load on its own path, GroupLoad; its memory
+            // on the contact, CidMemory), one contact too: never FrictionGroups' grouping, link windows, B-lin or the piece memory. 2b-3b: a pressed patch in no contact is in a
+            // born group (CidGroups), its stretch from zero; an item whose reads carry pressed nodes (a surface read by its features: it forms contacts at events) with an empty
+            // list (a first touch) takes this path too, its patches all born. A surface whose reads carry no nodes (a static tube) forms no contacts: FrictionGroups, as today
+            const bool cidF = set.contactIdentity && (!it.cl.empty() || h0.nn > 0 || h1.nn > 0 || hm.nn > 0) && !pr && nq == 0;
+            const int ngF = cidF ? CidGroups(it, h0, h1, hm, fc0, fc1, fcm) : cpt ? 1 : pfPath ? FrictionGroups(h0, h1, hm, fc0, fc1, fcm, k) : 0;
+            if (set.contactIdentity && !cidF && !cpt && pfPath)   // (counters: FrictionGroups' calls, and those on an item with contacts: 0 by the rule above)
+            {
+               pieceStats.fgCalls++;
+               pieceStats.fgCid += it.cl.empty() ? 0 : 1;
+               if (fgEv.size() < (size_t)ni)
+                  fgEv.resize(ni, -1);
+               fgEv[k] = evalSerial;   // (ContactListAccept: an item forming contacts after a FrictionGroups step, counted)
+            }
+            const bool multiF = ngF > 1 || cidF;   // (contact identity: each contact's own group values, however many)
             const int ngLoop = multiF ? ngF : 1;
             if (fgS.empty())
                fgS.resize(1);
@@ -10875,7 +11164,7 @@ namespace GroupStep
                blS.resize(std::max(ngF, 1));
             for (int g = 0; g < std::max(ngF, 1); g++)   // level_stiffness: each group's B-lin (one group too: a split happens inside a one-group step)
                blS[g].on = false;
-            if (ngF > 0 && !cpt && LevelOn(L))
+            if (ngF > 0 && !cpt && !cidF && LevelOn(L))
                for (int g = 0; g < ngF; g++)
                   BLinGroup(L, h0, h1, g, fc0, fc1, blS[g]);
             if (ngF > 0 && LevelOn(L) && nq > 0 && hingeCol)   // P3 code 2: a wire shape's pieces are in the body frame (ProbeBars), so B-lin's slopes are too: turned to world at the
@@ -11011,25 +11300,22 @@ namespace GroupStep
                {
                   FG &Gg = fgS[g];
                   GroupLoad(L, h, Gg);
-                  GroupMemory(it, L, h0, g, Gg, k);
+                  if (cidF && fgCon[(size_t)g] >= 0)
+                     CidMemory(it, it.cl[(size_t)fgCon[(size_t)g]], Gg);
+                  else if (cidF)
+                     CidBorn(Gg);
+                  else
+                     GroupMemory(it, L, h0, g, Gg, k);
                }
             if (pfPath && ngF > 0)   // plan 2.4's memory rule: each group's stored stiffness ks (the patch rule from ks to its start stiffness k0 runs in the block below)
             {
                for (int g = 0; g < ngLoop; g++)
+                  GroupStartK(L, blS[g].on ? &blS[g] : nullptr, fgS[g]);
+               if (cidF)
                {
-                  FG &Gg = fgS[g];
-                  if (blS[g].on)
-                     LevK(L, blS[g].lev0, Gg.k0p, Gg.kr0p, Gg.kw0p);
-                  else
-                  {
-                     Gg.k0p = L.KtP(Gg.P.p0);
-                     Gg.kr0p = L.KrP(Gg.P.p0);
-                     Gg.kw0p = L.KtwP(Gg.P.p0);
-                  }
-                  if (Gg.ktW0 > 0.0 || Gg.ktW1 > 0.0)   // ring contact (R5): a ring node's start stiffness, the line grip (as the shear block's k0)
-                     Gg.k0p = L.ktPerA / 8.0 * (Gg.ktW0 > 0.0 ? Gg.ktW0 : Gg.ktW1);
+                  // (contact identity: ks, krs, kws the contact's own, CidMemory; a split's shares were taken at its event, ContactListAccept)
                }
-               if (!multiF && !(ngF == 1 && it.pmMulti))   // the item's one stretch: stored at kt1, kr1, kw1
+               else if (!multiF && !(ngF == 1 && it.pmMulti))   // the item's one stretch: stored at kt1, kr1, kw1
                {
                   if (it.kStored && fgS[0].touching)
                   {
@@ -11668,14 +11954,14 @@ namespace GroupStep
                pmEndOn.resize(ni, 0);
             }
             pmEnd[k].clear();
-            pmEndOn[k] = (signed char)(ngF == 0 ? 0 : multiF ? 2 : 1);
+            pmEndOn[k] = (signed char)(ngF == 0 || cidF ? 0 : multiF ? 2 : 1);   // (contact identity: the memory goes on the contacts, cidEnd)
             if (pmEndJoin.size() < (size_t)ni)
             {
                pmEndJoin.resize(ni, 0);
                pmEndSplit.resize(ni, 0);
             }
-            pmEndJoin[k] = (signed char)(ngF > 0 && !cpt ? std::min(fgJoins, 127) : 0);   // (compact_contact: one start and one end patch, neither)
-            pmEndSplit[k] = (signed char)(ngF > 0 && !cpt ? std::min(fgSplits, 127) : 0);
+            pmEndJoin[k] = (signed char)(ngF > 0 && !cpt && !cidF ? std::min(fgJoins, 127) : 0);   // (compact_contact: one start and one end patch, neither)
+            pmEndSplit[k] = (signed char)(ngF > 0 && !cpt && !cidF ? std::min(fgSplits, 127) : 0);
             if (ngF > 0 && !cpt && trLines < 400 && PatchTraceWin(pfMs))   // (VPX_PATCH_TRACE: this Eval's friction groups)
             {
                trLines++;
@@ -11701,7 +11987,7 @@ namespace GroupStep
                }
                PLOGI << s;
             }
-            if (ngF > 0 && it.touching)   // patch_friction (plan 2.4): the memory read (the item's or through the pieces, the stored-stiffness rule, a join's parallel rule, a group that is gone) (GroupMemory: a join's parallel rule, a group that is gone): the springs'
+            if ((ngF > 0 || cidF) && it.touching)   // patch_friction (plan 2.4): the memory read (the item's or through the pieces, the stored-stiffness rule, a join's parallel rule, a group that is gone) (GroupMemory: a join's parallel rule, a group that is gone): the springs'
             {                                       // energy the book holds at the start (ShearE, RollE) less what the groups hold after the rule is the rule's loss, booked in this step (>= 0)
                double hS = 0.0, hR = 0.0;
                for (int g = 0; g < ngLoop; g++)
@@ -11816,9 +12102,42 @@ namespace GroupStep
                static std::atomic<long long> nEvalMulti { 0 };
                PfCount(nEvalMulti, 1, "Evals with 2 or more friction groups", pfMs);
             }
-            if (ngF > 0)   // patch_friction: the end pieces with their group's memory (Accept keeps them on the item)
+            if (ngF > 0 || cidF)   // patch_friction: the end pieces with their group's memory (Accept keeps them on the item; contact identity: on the contacts)
             {
-               for (int j = 0; j < h1.npat; j++)
+               if (cidF)   // contact identity 2b-3: each group's end memory for its contact, stored at its end stiffness (the shear's k1, rolling and twist at its end depth)
+               {
+                  if (cidEnd.size() < (size_t)ni)
+                  {
+                     cidEnd.resize(ni);
+                     cidSt.resize(ni);
+                  }
+                  if (cidBornE.size() < (size_t)ni)
+                     cidBornE.resize(ni);
+                  std::vector<CidEnd> &ce = cidEnd[k];
+                  std::vector<ContactList::Entry> &be = cidBornE[k];
+                  ce.clear();
+                  be.clear();
+                  for (int g = 0; g < ngF; g++)
+                  {
+                     const FG &Gg = fgS[g];
+                     if (fgCon[(size_t)g] >= 0)
+                        ce.push_back({ fgCon[(size_t)g], Gg.xi1, Gg.ra1, Gg.k1, L.KrP(Gg.P.p1), L.KtwP(Gg.P.p1), Gg.smEnd });
+                     else   // (2b-3b: a born group's entry, its end memory at its end stiffness as a contact's)
+                     {
+                        be.emplace_back();
+                        ContactList::Entry &e = be.back();
+                        CidBornEntry(h0, h1, hm, g, b1[it.a].c, e);
+                        e.xi = Gg.xi1;
+                        e.ra = Gg.ra1;
+                        e.kt = Gg.k1;
+                        e.kr = L.KrP(Gg.P.p1);
+                        e.kw = L.KtwP(Gg.P.p1);
+                        e.sm = Gg.smEnd;
+                     }
+                  }
+                  cidSt[k] = CidStat { evalSerial, ngF, cidTwo, cidNone, cidNoneD, cidBornN, cidNoGroup, cidNoGroupMid, cidBornMiss, cidBornShare, it.cl.empty() };
+               }
+               for (int j = 0; !cidF && j < h1.npat; j++)
                {
                   const int g = cpt ? (h1.pat[j].d > 0.0 ? 0 : -1) : fgEnd[j];   // (compact_contact: FrictionGroups' answer, its one group while the end patch presses)
                   if (g < 0)
@@ -14564,25 +14883,82 @@ namespace GroupStep
       // pressing at the step's end forms its contacts from its end read's pressed nodes (Hit::nd chained through Hit::lk, ContactList::Form) and matches them to its list
       // (Item::cl, ContactList::Match: an event when the contacts' surfaces changed; a contact continues only onto the same surface or one linked to it in the item's held set,
       // CompactRec::links: none without a held record); an item not pressing ends its list. With no written end read (a joined item, a read not
-      // taken) the list stands until a later accepted step's. Traced only: no force reads the list (2b-2, 2b-3)
+      // taken) the list stands until a later accepted step's.
+      // Piece 2b-3 (brief_cidp2b3): the list carries the friction memory. First each contact takes its friction group's end memory from the accepted Eval (cidEnd; a contact with
+      // no group there is released: its energy was booked by that Eval's memory rule); then the match hands it on (a split shares each stored stiffness among the parts by their
+      // start stiffness, CidStartK). What the books' springs held before the event (ShearE, RollE: the contacts', or the item's one stretch before its first contacts) less what
+      // they hold after is the event's loss, booked (slip, roll) while the item touches; a rise is counted, never booked (energy enters only through drives)
       void ContactListAccept()
       {
          FILE *const tf = ContactListFile();
          thread_local std::vector<ContactList::Entry> cur;
+         thread_local std::vector<std::array<double, 3>> k0;
+         long stepG = 0, stepB = 0;
+         bool stepOwn = false, stepFirst = false;
          for (int k = 0; k < ni; k++)
          {
             Item &it = item[k];
             if (it.b >= 0 || it.s < 0 || shape[it.s] == nullptr || shape[it.s]->part >= 0)
                continue;
+            if (k < (int)cidSt.size() && cidSt[(size_t)k].ev == evalSerial)   // (2b-3: the accepted Eval ran this item's contact groups)
+            {
+               for (ContactList::Entry &c : it.cl)
+                  ContactList::Release(c);
+               for (const CidEnd &m : cidEnd[(size_t)k])
+               {
+                  ContactList::Entry &c = it.cl[(size_t)m.c];
+                  c.xi = m.xi;
+                  c.ra = m.ra;
+                  c.kt = m.kt;
+                  c.kr = m.kr;
+                  c.kw = m.kw;
+                  c.sm = m.sm;
+               }
+               // 2b-3b: each born group joins the list before the match as an entry (its surfaces, its end memory; numbered after the list's), so the match carries it into the
+               // contact formed from it by its own rules; one whose surfaces press in no contact at the end ends there (released, booked below). The list kept in Form's order
+               // (by first surface), as the contacts now are
+               int next = 1;
+               for (const ContactList::Entry &c : it.cl)
+                  next = std::max(next, c.serial + 1);
+               for (const ContactList::Entry &b : cidBornE[(size_t)k])
+               {
+                  it.cl.push_back(b);
+                  it.cl.back().serial = next++;
+               }
+               if (!cidBornE[(size_t)k].empty())
+                  std::stable_sort(it.cl.begin(), it.cl.end(), [](const ContactList::Entry &a, const ContactList::Entry &b) {
+                     return !a.surfs.empty() && (b.surfs.empty() || a.surfs.front() < b.surfs.front());
+                  });
+               const CidStat &s = cidSt[(size_t)k];
+               stepOwn = true;
+               stepG += s.g;
+               stepB += s.born;
+               stepFirst = stepFirst || s.first;
+               pieceStats.cidTwo += s.two;
+               pieceStats.cidNone += s.none;
+               pieceStats.cidNoneD = std::max(pieceStats.cidNoneD, s.noneD);
+               pieceStats.cidNoGroup += s.noGroup;
+               pieceStats.cidNoGroupMid += s.noGroupMid;
+               pieceStats.cidBornMiss += s.bornMiss;
+               pieceStats.cidBornShare += s.bornShare;
+            }
+            const bool fgRan = k < (int)fgEv.size() && fgEv[(size_t)k] == evalSerial;   // (counters: the accepted Eval ran FrictionGroups on this item)
             const Hit *const w = !farNow[k] && ie[k].d1 > 0.0 ? WrittenPeek(k) : nullptr;
             if (w == nullptr && !farNow[k] && ie[k].d1 > 0.0)
                continue;   // (pressing, no end read: the list stands)
             if (w == nullptr && it.cl.empty())
                continue;
+            const double dB = w != nullptr ? w->delta : 0.0;   // (the depth the books read the item's springs at: the written end read's)
+            const bool roll = set.rollModel == 1;
+            const double s0 = it.touching ? it.ShearE(dB) : 0.0, r0 = it.touching && roll ? it.RollE(dB) : 0.0;
             cur.clear();
+            k0.clear();
             if (w != nullptr)
+            {
                ContactList::Form(w->nd, w->nn, w->lk, w->nl, ball[it.a].c, cur);
-            const ContactList::Counts n = ContactList::Match(it.cl, cur, ball[it.a].c, Rec(k).links);   // (continuity only onto a linked surface: the record's held set's links)
+               CidStartK(law[k], *w, cur, k0);
+            }
+            const ContactList::Counts n = ContactList::Match(it.cl, cur, ball[it.a].c, Rec(k).links, &k0);   // (continuity only onto a linked surface: the record's held set's links)
             if (tf != nullptr && (n.ended > 0 || !cur.empty()))
             {
                fprintf(tf, "%u,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,", phaseMs, it.a, shape[it.s]->Name().c_str(), (int)cur.size(), n.same, n.kept, n.join, n.split, n.point, n.born, n.ended);
@@ -14594,7 +14970,67 @@ namespace GroupStep
                }
                fprintf(tf, "\n");
             }
+            const bool had = !it.cl.empty();
+            pieceStats.fgFormed += fgRan && (had || !cur.empty()) ? 1 : 0;   // (2b-3b: FrictionGroups on an item with contacts before or after: target 0)
             it.cl.assign(cur.begin(), cur.end());
+            if (had && cur.empty())   // (its last contact ended: the item's one stretch, the contacts' shadow, lets go with it)
+            {
+               it.xi = V3();
+               it.ra = RubberContact::RollAngle();
+               it.sm = RubberContact::SlipMem();
+            }
+            if (it.touching)   // (the books' springs across the event)
+            {
+               const double s1 = it.ShearE(dB), r1 = roll ? it.RollE(dB) : 0.0, rise = s1 + r1 - s0 - r0;
+               books.slipJ += std::max(s0 - s1, 0.0);
+               books.rollJ += std::max(r0 - r1, 0.0);
+               pieceStats.cidLossJ += std::max(s0 - s1, 0.0) + std::max(r0 - r1, 0.0);
+               pieceStats.cidRiseMax = std::max(pieceStats.cidRiseMax, rise);
+               const bool event = n.same != (int)cur.size() || n.ended > 0;
+               pieceStats.cidEvents += event ? 1 : 0;
+               pieceStats.cidRises += event && rise > 0.0 ? 1 : 0;
+            }
+         }
+         if (stepOwn)   // (counters: accepted steps with contact groups, their groups summed and the most in one step)
+         {
+            pieceStats.cidSteps++;
+            pieceStats.cidGroups += stepG;
+            pieceStats.cidGroupsMax = std::max(pieceStats.cidGroupsMax, stepG);
+            pieceStats.cidBorn += stepB;
+            pieceStats.cidBornMax = std::max(pieceStats.cidBornMax, stepB);
+            pieceStats.cidBornSteps += stepB > 0 ? 1 : 0;
+            pieceStats.cidFirst += stepFirst ? 1 : 0;
+         }
+      }
+      // contact identity 2b-3: each contact of cur (formed from the end read w) its start stiffness as its next step takes it (k0: shear, rolling, twist; Match's split shares):
+      // its patches in w (those holding its surfaces), their level form's one depth (sum d^2.5)^0.4 (one patch: its depth; a ring node's: its line grip), GroupStartK there
+      void CidStartK(const Item &L, const Hit &w, const std::vector<ContactList::Entry> &cur, std::vector<std::array<double, 3>> &k0) const
+      {
+         k0.assign(cur.size(), std::array<double, 3> { 0.0, 0.0, 0.0 });
+         for (size_t i = 0; i < cur.size(); i++)
+         {
+            double s = 0.0, d1p = 0.0, ktW = 0.0;
+            int np = 0;
+            for (int p = 0; p < w.npat; p++)
+            {
+               const HitPatch &P = w.pat[p];
+               bool in = false;
+               for (int q = 0; q < P.pn && !in; q++)
+                  in = ContactList::HasId(cur[i], w.pc[P.p0 + q]);
+               if (!in || !(P.d > 0.0))
+                  continue;
+               s += P.d * P.d * std::sqrt(P.d);
+               d1p = P.d;
+               ktW = P.ktW;
+               np++;
+            }
+            if (np == 0)
+               continue;
+            FG G;
+            G.P.p0 = L.At(np == 1 ? d1p : std::pow(s, 0.4));
+            G.ktW0 = np == 1 ? ktW : 0.0;
+            GroupStartK(L, nullptr, G);
+            k0[i] = { G.k0p, G.kr0p, G.kw0p };
          }
       }
       void Accept(double h, bool onStop)

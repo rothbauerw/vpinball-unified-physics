@@ -4537,6 +4537,18 @@ struct ContactSystemImpl
                fprintf(f, "cycles %ld us/cycle %.2f max %.0f steps %ld rounds %ld halvings %ld energysteps %ld failed %ld balls %d\n", n, us / n, usMax, steps, rounds, halv, eSteps, fails, g.nb);
                fprintf(f, "pieces lookups %ld entries %ld stepsset %ld cid_touch %ld\n", GroupStep::pieceStats.lookups, GroupStep::pieceStats.entries, GroupStep::pieceStats.set,
                        GroupStep::pieceStats.cidTouch);   // (shared_step_only counters; contact_identity piece 2a: steps set by a touching item's entry)
+               {   // (contact identity 2b-3: FrictionGroups' calls and those on items with contacts; contact groups per accepted step with any, mean and most; patches in two contacts,
+                   // pressed in none and the deepest; the events' springs: events, rises, the largest rise at any match and the losses booked)
+                  const GroupStep::PieceStats &ps = GroupStep::pieceStats;
+                  fprintf(f, "cid fg_calls %ld fg_calls_cid %ld group_steps %ld groups_mean %.3f groups_max %ld two %ld none %ld none_deep_um %.4f match_events %ld match_rises %ld match_rise_max_uJ %.6g match_loss_uJ %.6g\n",
+                          ps.fgCalls, ps.fgCid, ps.cidSteps, ps.cidSteps > 0 ? (double)ps.cidGroups / (double)ps.cidSteps : 0.0, ps.cidGroupsMax, ps.cidTwo, ps.cidNone, ps.cidNoneD * 1e6,
+                          ps.cidEvents, ps.cidRises, ps.cidRiseMax > -1e299 ? ps.cidRiseMax * 1e6 : 0.0, ps.cidLossJ * 1e6);
+                  // (2b-3b: born groups per accepted step with contact groups, mean and most, and the steps with any; first-touch steps on the contact path; pressed start / end
+                  // patches in no group (target 0) and middle ones; born pieces with no node; steps whose Eval ran FrictionGroups on an item with contacts before or after (target 0))
+                  fprintf(f, "cid3b born_mean %.3f born_max %ld born_steps %ld first_touch_steps %ld nogroup %ld nogroup_mid %ld born_miss %ld born_contact_shares %ld fg_on_contact_items %ld\n",
+                          ps.cidSteps > 0 ? (double)ps.cidBorn / (double)ps.cidSteps : 0.0, ps.cidBornMax, ps.cidBornSteps, ps.cidFirst, ps.cidNoGroup, ps.cidNoGroupMid, ps.cidBornMiss,
+                          ps.cidBornShare, ps.fgFormed);
+               }
                {   // (friction_edge, KinkDesign 4: accepted steps' edge stops (moves cut at a bend) and the most in one step, switches grip -> slip and slip -> grip, back-crossings held on grip,
                   // grip groups trimmed at mu N and their excess impulse (N s), negative slip losses (energy made: count, uJ, most in one step), the largest force change at a switch / mu N,
                   // groups past the item's slots)
@@ -6584,6 +6596,8 @@ namespace
                h = FnvV(h, q.kt);
                h = FnvV(h, q.kr);
                h = FnvV(h, q.kw);
+               h = FnvV(h, q.sm.set);   // (2b-3: its friction_edge record)
+               h = FnvV(h, q.sm.slip);
                h = FnvV(h, q.how);
             }
          }

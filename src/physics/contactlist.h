@@ -5,6 +5,7 @@
 // last accepted step's contacts by continuity (P6Design 3.2), a join or a split by the parallel rule on the memory (3.3). Piece 2b-1 forms, matches and traces only: nothing
 // reads the list for a force yet (2b-2 the push, 2b-3 the friction from it)
 #include <vector>
+#include <array>
 #include <algorithm>
 #include <cmath>
 #include "physics/rubbercontact.h"
@@ -57,7 +58,8 @@ namespace ContactList
    };
    // one contact of the ball's list (ContactIdentityDesign 5.5; P6Design 3.1's state, the part piece 2b-1 carries): a number that follows it while it lives (traced), its surfaces
    // (sorted), its deepest surface's point, normal and depth and the ball's centre at the last accepted step's end; its friction memory (the stretch xi, the rolling and twist
-   // angles ra, the stiffnesses kt, kr, kw they were stored at, 0 none): carried by the matching, written by no step yet (2b-3). how: how it came at its last event (trace):
+   // angles ra, the stiffnesses kt, kr, kw they were stored at, 0 none; its friction_edge grip / slip record sm): carried by the matching, written at each accepted step's end
+   // from its friction group's end (2b-3, GroupStep::ContactListAccept). how: how it came at its last event (trace):
    // '=' the same surfaces, 'a' the only one before and now, sharing or linked (P6Design 3.2 a), 'c' its surfaces shared with one contact before, 'J' a join, 'S' a split,
    // 'p' by its point among the linked ones (3.2 b), 'B' born
    struct Entry
@@ -69,8 +71,31 @@ namespace ContactList
       V3 xi;
       RubberContact::RollAngle ra;
       double kt = 0.0, kr = 0.0, kw = 0.0;
+      RubberContact::SlipMem sm;
       char how = 'B';
    };
+   // the contact holds a surface of read piece id (a read's patch piece: its id, whatever its kind; surfaces sorted by id)
+   inline bool HasId(const Entry &e, const int id)
+   {
+      const auto it = std::lower_bound(e.surfs.begin(), e.surfs.end(), id, [](const Surf &s, const int v) { return s.id < v; });
+      return it != e.surfs.end() && it->id == id;
+   }
+   // the springs' stored energy of a list (each at the stiffness its memory was stored at, J): shear sum 1/2 kt |xi|^2; roll: rolling 1/2 kr |th|^2 + twist 1/2 kw tw^2
+   inline double StoredE(const std::vector<Entry> &l, const bool roll)
+   {
+      double s = 0.0;
+      for (const Entry &e : l)
+         s += roll ? 0.5 * e.kr * e.ra.th.Dot(e.ra.th) + 0.5 * e.kw * e.ra.tw * e.ra.tw : 0.5 * e.kt * e.xi.Dot(e.xi);
+      return s;
+   }
+   // a contact's memory released (its springs let go: their energy lost)
+   inline void Release(Entry &e)
+   {
+      e.xi = V3();
+      e.ra = RubberContact::RollAngle();
+      e.kt = e.kr = e.kw = 0.0;
+      e.sm = RubberContact::SlipMem();
+   }
    // the contacts of one read: its nodes chained through its links (union-find: one contact per connected set, MergeBars' patches as they are grouped), each contact's surfaces
    // sorted, its deepest node's point, normal and depth (the first on equal depths), c the ball's centre; the contacts in the order of their first surface (the held read and the
    // full read list the same nodes in other orders: the same contacts)
@@ -157,11 +182,15 @@ namespace ContactList
    // linked to it in the held set (links: the item's record's HeldLinks; brief_cidp2b1m, user 2026-12-12): one before and one now that share a surface or are linked: the same
    // contact (3.2 a). Otherwise a contact that shares surfaces with contacts before (the dent's surfaces, ContactIdentityDesign 2) continues the one it shares with ('c'), joins
    // several ('J': the parallel rule (k1 x1 + k2 x2) / (k1 + k2) per spring, each turned into its plane with its length kept, the stiffnesses added) or is one of a contact's parts
-   // ('S': each part takes its memory turned into its plane, at the stiffness it was stored at; the patch rule onto each part's own stiffness is 2b-3's); one that shares none
+   // ('S'). A contact before whose surfaces go to several now (a split, finding F1 of runs/2026-12-13-lead/log.md) shares its stored stiffness among them in proportion to
+   // their own start stiffness (k0: per contact now its shear, rolling and twist stiffness at its start depth, as its next step takes it; null or all 0: equal shares), each
+   // part taking its stretch turned into its plane, length kept, at its share: the parts' springs hold at most what it held (by spring, 1/2 k |x|^2 summed over the shares; a
+   // join of shares by the parallel rule only loses). The patch rule onto each contact's own stiffness is its step's (GroupStep's memory rule); one that shares none
    // takes, among the contacts before that no other took and that are linked to it, the one whose point, moved by the ball's tangential move since, lies nearest its own, if its
    // normal is nearer than half the angle to the next nearest such one's (3.2 b, 'p'), else it is born ('B': no memory). A contact before that nothing took has ended (its memory
    // released by the parallel rule: energy only lost). Returns the counts
-   inline Counts Match(const std::vector<Entry> &before, std::vector<Entry> &cur, const V3 &cNow, const std::vector<std::pair<int, int>> &links)
+   inline Counts Match(const std::vector<Entry> &before, std::vector<Entry> &cur, const V3 &cNow, const std::vector<std::pair<int, int>> &links,
+                       const std::vector<std::array<double, 3>> *const k0 = nullptr)
    {
       Counts n;
       const size_t nb = before.size(), nc = cur.size();
@@ -176,6 +205,7 @@ namespace ContactList
          e.kt = b.kt;
          e.kr = b.kr;
          e.kw = b.kw;
+         e.sm = b.sm;
       };
       bool same = nb == nc;
       for (size_t i = 0; same && i < nc; i++)
@@ -200,9 +230,19 @@ namespace ContactList
       thread_local std::vector<int> kids, given;   // per contact before: the contacts now that share its surfaces; whether its number is given
       kids.assign(nb, 0);
       given.assign(nb, 0);
+      thread_local std::vector<std::array<double, 3>> ks;   // per contact before: its parts' start stiffnesses summed (the shares' denominators)
+      ks.assign(nb, std::array<double, 3> { 0.0, 0.0, 0.0 });
       for (size_t i = 0; i < nc; i++)
          for (size_t j = 0; j < nb; j++)
-            kids[j] += Shares(cur[i], before[j]) ? 1 : 0;
+            if (Shares(cur[i], before[j]))
+            {
+               kids[j]++;
+               for (int s = 0; s < 3 && k0 != nullptr; s++)
+                  ks[j][(size_t)s] += (*k0)[i][(size_t)s];
+            }
+      const auto share = [&](const size_t j, const size_t i, const int s) {   // contact i's share of contact j's stiffness s (0 shear, 1 rolling, 2 twist)
+         return ks[j][(size_t)s] > 0.0 ? (*k0)[i][(size_t)s] / ks[j][(size_t)s] : 1.0 / kids[j];
+      };
       for (size_t i = 0; i < nc; i++)
       {
          Entry &e = cur[i];
@@ -216,19 +256,21 @@ namespace ContactList
                parents++;
                if (first < 0)
                   first = (int)j;
-               sx = sx + Turn(b.xi, e.n) * b.kt;
-               sth = sth + Turn(b.ra.th, e.n) * b.kr;
-               stw += b.ra.tw * b.kw;
-               wt += b.kt;
-               wr += b.kr;
-               ww += b.kw;
+               const double kt = b.kt * share(j, i, 0), kr = b.kr * share(j, i, 1), kw = b.kw * share(j, i, 2);   // (its share of each stored stiffness)
+               sx = sx + Turn(b.xi, e.n) * kt;
+               sth = sth + Turn(b.ra.th, e.n) * kr;
+               stw += b.ra.tw * kw;
+               wt += kt;
+               wr += kr;
+               ww += kw;
             }
          if (parents == 0)
             continue;
-         if (parents == 1)
+         if (parents == 1 && kids[(size_t)first] == 1)
             take(e, before[(size_t)first]);
          else
          {
+            e.sm = before[(size_t)first].sm;   // (friction_edge: the first's record, as GroupMemory's first piece found)
             e.xi = wt > 0.0 ? sx * (1.0 / wt) : V3();
             e.ra.th = wr > 0.0 ? sth * (1.0 / wr) : V3();
             e.ra.tw = ww > 0.0 ? stw / ww : 0.0;
