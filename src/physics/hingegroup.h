@@ -297,7 +297,8 @@ namespace HingeGroup
       // the cycle's list of one side for a ball whose centre was c at the cycle's start and can move reach in it (group A): every piece whose exact distance from c, the part at the
       // range's reference angle cycQ0, less the most c moves relative to the part over the range (in the part's frame: the chord 2 rho sin(dth / 2), rho = c's distance from the axis,
       // dth = the range's farther end from cycQ0, at most pi), is within R + reach. The range is a size only (CycleRangeHolds). Order kept
-      void CycleNear(const int surface, const V3 &c, const double R, const double reach, std::vector<int> &list, int &nPieces) const
+      // brief_wireB: cbOut, limOut (optional) the list's body-frame centre (c at cycQ0) and the radius it is complete for there (R + reach + move): the held record's query
+      void CycleNear(const int surface, const V3 &c, const double R, const double reach, std::vector<int> &list, int &nPieces, V3 *const cbOut = nullptr, double *const limOut = nullptr) const
       {
          BuildJoints();
          list.clear();
@@ -308,6 +309,40 @@ namespace HingeGroup
          for (int i = 0; i < (int)ps.size(); i++)
             if (PieceDist(ps[(size_t)i], cb) - ps[(size_t)i].rr <= lim)
                list.push_back(i);
+         if (cbOut != nullptr)
+            *cbOut = cb;
+         if (limOut != nullptr)
+            *limOut = lim;
+      }
+      // compact_contact (brief_wireB, wire_bars): the held set of one side, chosen once per cycle (and at a touch or release) from its cycle list ids in the body frame: every listed
+      // piece (wire, joint or free end, plate quad, shared line) within R + reach of c0 (the list's body-frame centre at cycQ0; reach its room less R: the cycle's travel plus the
+      // part's own swing, CycleNear's chord), in list order; held = id * 4 + role (a wire or shared line kTubeHeldSeg, a joint or free end kTubeHeldJoint, a quad 0: the region).
+      // No count limit. The list's length
+      int HeldSet(const int surface, const V3 &c0, const double R, const double reach, const std::vector<int> &ids, std::vector<int> &held) const
+      {
+         BuildJoints();
+         held.clear();
+         const std::vector<Piece> &ps = pieces[(size_t)surface];
+         const double lim = R + reach;
+         for (const int id : ids)
+         {
+            const Piece &pc = ps[(size_t)id];
+            if (PieceDist(pc, c0) - pc.rr <= lim)
+               held.push_back(id * 4 + (pc.kind == 1 ? (int)RubberContact::kTubeHeldJoint : pc.kind == 2 ? 0 : (int)RubberContact::kTubeHeldSeg));
+         }
+         return (int)ids.size();
+      }
+      // compact_contact (brief_wireB): ProbeSurface's answer over the held set alone (ProbeBars' nodes, merge and tail on the held pieces, in list order); its far floor as
+      // ProbeSurface's (the list the full read would take here: nearNow, set by the caller as for the full read)
+      void ProbeHeld(const int surface, const V3 &c, const double R, const double dq, const std::vector<int> &held, Hit &h) const
+      {
+         const double th = q + dq;
+         const V3 dn = Down(th), fr = Front(th), rel = c - A, cb(rel.Dot(E), rel.Dot(dn), rel.Dot(fr));
+         BallSI b;
+         b.R = R;
+         ProbeBars(surface, cb, b, dn, fr, h, nullptr, nullptr, &held);
+         if (nearNow != nullptr && nearNow->floorReach >= 0.0)
+            h.gapFloor = nearNow->floorReach - (c - nearNow->floorC0).Length();
       }
       // the part finder, the range check after each solve (group A): the solved angle q + qe[0] inside [cycLo, cycHi]
       bool CycleRangeHolds(const double *qe) const override { return q + qe[0] >= cycLo && q + qe[0] <= cycHi; }
@@ -476,7 +511,8 @@ namespace HingeGroup
       // dD/dth = grad (cb x n).x: the Hit's slope (pb differs from cb along nb only) times grad, the group's rule. One contact (nt 0); the bend in series with it at the deepest
       // piece's wire (today's rule). Nothing pressed: the deepest piece's gap. Entries (step rule only): each listed wire or quad not pressing, its gap, world normal and column slope.
       // A plate's faces write no patches (as ProbeTerms). Open: a wire end lying on a face (overlapWarn)
-      void ProbeBars(const int surface, const V3 &cb, const BallSI &b, const V3 &dn, const V3 &fr, Hit &h, double *const deepD, V3 *const deepN) const
+      // held (brief_wireB): the held set's pieces (id * 4 + role, list order) in place of the list (nearNow) or every piece
+      void ProbeBars(const int surface, const V3 &cb, const BallSI &b, const V3 &dn, const V3 &fr, Hit &h, double *const deepD, V3 *const deepN, const std::vector<int> *const held = nullptr) const
       {
          BuildJoints();
          const double R = b.R, S = R + rho;
@@ -520,11 +556,12 @@ namespace HingeGroup
             h.en.Fit(h.ne + 1);
             HitEntryOf(h.en[h.ne++], d, nb, cb, R, dn, fr);
          };
-         const int nList = nearNow != nullptr ? (int)nearNow->ids.size() : (int)ps.size();
+         const int nList = held != nullptr ? (int)held->size() : nearNow != nullptr ? (int)nearNow->ids.size() : (int)ps.size();
+         const auto idAt = [&](const int li) { return held != nullptr ? (*held)[(size_t)li] >> 2 : nearNow != nullptr ? nearNow->ids[(size_t)li] : li; };
          RubberContact::BarNode nd;
          for (int li = 0; li < nList; li++)
          {
-            const int id = nearNow != nullptr ? nearNow->ids[(size_t)li] : li;
+            const int id = idAt(li);
             const Piece &pc = ps[(size_t)id];
             bool made = false;
             if (pc.kind == 0)
@@ -598,7 +635,7 @@ namespace HingeGroup
          }
          for (int li = 0; li < nList; li++)   // two pressed points through a wire with no pressed foot: its depth runs from one to the other without a peak inside
          {
-            const int id = nearNow != nullptr ? nearNow->ids[(size_t)li] : li;
+            const int id = idAt(li);
             if (ps[(size_t)id].kind != 0 || pieceNode[(size_t)id] >= 0 || we[(size_t)id][0] < 0 || we[(size_t)id][1] < 0)
                continue;
             const int a = pieceNode[(size_t)we[(size_t)id][0]], c = pieceNode[(size_t)we[(size_t)id][1]];

@@ -437,9 +437,10 @@ public:
    virtual bool GroupCycleNear(int, const V3 &, double, double, double, GroupStep::NearList &, int &) const { return false; }   // the part finder: the cycle's list (GroupStep::Shape::CycleNear); the 5th: the part's surface move bound this cycle (SurfaceContact::lbMove)
    // compact_contact (brief_heldC): a slide mesh read by its features takes the static held read at its rest-frame centre (SlideMesh::HeldSet, HeldRead; GroupStep::Shape::HeldSlide).
    // GroupHeldSlide: this surface does. GroupHeldSet: the held set from its cycle list's ids (c0 the list's rest-frame centre, reach its margin less R); the list's length, -1 none.
-   // GroupHeldRead: GroupProbe's pressed answer over the held set, its coordinates moved by trial; false: none presses, or the surface is off (the full read says so). Hinged parts,
-   // rubbers and wires: none (refused)
+   // GroupHeldRead: GroupProbe's pressed answer over the held set, its coordinates moved by trial; false: none presses, or the surface is off (the full read says so).
+   // brief_wireB: a hinge's wire shape read as bars and joints (GroupHeldWire) takes the same three in its body frame (contacthingepart.h)
    virtual bool GroupHeldSlide(int) const { return false; }
+   virtual bool GroupHeldWire(int) const { return false; }
    virtual int GroupHeldSet(int, const V3 &, double, double, const std::vector<int> &, std::vector<int> &held) const
    {
       held.clear();

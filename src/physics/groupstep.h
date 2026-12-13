@@ -546,7 +546,8 @@ namespace GroupStep
    // Shape::HeldSet: every listed feature within R + reach of c0; no count limit, its storage reused by the record), c0 and gap2 = reach^2 the ball's query centre and travel
    // bound that cycle; H an open record's start read; heldNow: this Eval's end and mid reads were both held (CompactOn; not the record's state)
    // links (contact identity 2b-1 matching by adjacency, brief_cidp2b1m): the held set's links (ContactList::HeldLinks, built with held; empty where held is), read by the contacts' matching
-   struct CompactRec { bool on = false, open = false, openEnd = false, touch = false, heldNow = false; Hit H; V3 c0; double gap2 = 0.0, R = 0.0; std::vector<int> held; std::vector<std::pair<int, int>> links; };
+   // hinge (brief_wireB): the frame tag, a hinge's wire shape (Shape::HeldWire): c0 and the held set in its body frame (RestCentre), its pieces' ids and roles (HingeGroup::Part::HeldSet)
+   struct CompactRec { bool on = false, open = false, openEnd = false, touch = false, heldNow = false, hinge = false; Hit H; V3 c0; double gap2 = 0.0, R = 0.0; std::vector<int> held; std::vector<std::pair<int, int>> links; };
    // peak_slope (plan runs/2026-11-22-per-peak 2.5a): the merged depth's Hessian for a level form of peaks and passes, e = s25^0.4, s25 = sum s_i d_i^2.5:
    // H = (M - 1.5 e^0.5 gm gm^T) / e^1.5, M = sum s_i (1.5 d_i^0.5 n_i n_i^T - d_i^1.5 (I - n_i n_i^T - t_i t_i^T) / r_i) (r_i = 0: n_i does not turn; t_i a line piece's axis), gm the merged depth's gradient on
    // the ball's centre (-n grad). One peak with no turn: M = 1.5 d^0.5 n n^T = 1.5 e^0.5 gm gm^T, H = 0 (to the rounding of e = (d^2.5)^0.4). False: no pressed sum.
@@ -689,7 +690,8 @@ namespace GroupStep
 
    // plan step 2b (runs/2026-12-08-surface-split/brief_step2b.md): a per-ball list that carries its own completeness: the feature (piece) ids, the query centre c0 (a
    // translating mesh: its rest frame at the cycle start) and radius r it is complete for (RubberContact::ListReach: Complete(c, R), the list; else the tree). r < 0: exact
-   // pieces, no centre (the hinge)
+   // pieces, no centre (the hinge's union terms, wire_bars 0). A hinge's wire shape read as bars (wire_bars 1, brief_wireB): c0 its body-frame centre at the cycle's reference
+   // angle, r = R + reach + the part's swing (CycleNear's), the held record's query only (its reads take the ids, exact pieces)
    struct NearList : RubberContact::ListReach
    {
       std::vector<int> ids;
@@ -726,8 +728,11 @@ namespace GroupStep
       // brief_heldC (user 2026-12-11): a slide mesh read by its features (HeldSlide) takes the same held read at its rest-frame centre (RestCentre): its query is its cycle list
       // l (c0 the list's rest-frame centre, reach its margin less R: the part's own slide move in the cycle included), HeldRead reads at its part's trial coordinates (trial)
       // brief_heldB (user 2026-12-11): a static tube (a rubber's centreline, not a cord band) takes the same record, its segments and joints as nodes (HeldTube: the check's source)
+      // brief_wireB (user 2026-12-13): a hinge's wire shape read as bars and joints (HeldWire) takes the same record in its body frame (RestCentre), its query its cycle list l
+      // (c0 the list's body-frame centre, reach its room less R: the cycle's travel plus the part's swing), HeldRead at the part's trial angle (trial)
       virtual bool HeldSlide() const { return false; }
       virtual bool HeldTube() const { return false; }
+      virtual bool HeldWire() const { return false; }
       virtual bool HeldQuery(V3 & /*c0*/, double & /*reach*/, const NearList * /*l*/) const { return false; }
       virtual int HeldSet(std::vector<int> &held, V3 & /*c0*/, double & /*reach*/, const NearList * /*l*/) const
       {
@@ -6040,6 +6045,7 @@ namespace GroupStep
          r.open = false;
          r.openEnd = false;   // (every field a record is hashed by is set at every build, none left from an earlier record: brief_snap.md item 1)
          r.heldNow = false;
+         r.hinge = false;
          r.held.clear();
          r.links.clear();
          r.touch = it.touching;
@@ -6051,8 +6057,11 @@ namespace GroupStep
          // point of the surface is farther than R from c and the read presses nothing: its answer is open with no read (Eval takes it off on d1, dm <= 0, as the full read's).
          // The end gap's value is read by touch prediction (ChooseStep's HermiteDips on gEnd = -d1): an item with a prediction this step keeps its end read (openEnd false)
          // brief_heldC: a slide mesh read by its features (Shape::HeldSlide) as a fixed surface, in its rest frame (HeldC): its one column (n . a) is its read's, unchanged
+         // brief_wireB: a hinge's wire shape read as bars (Shape::HeldWire) the same, in its body frame (HeldC); its one column (the angle's) is its read's, unchanged
          const bool slide = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->HeldSlide();
-         const bool src = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && (shape[it.s]->part < 0 || slide) && h0.nt == 0 && h0.nc == (slide ? 1 : 0);
+         const bool wire = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->HeldWire();
+         const bool src = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && (shape[it.s]->part < 0 || slide || wire) && h0.nt == 0 && h0.nc == (slide || wire ? 1 : 0);
+         r.hinge = src && wire;
          if (src && !it.touching && h0.delta < 0.0 && h0.delta > -1.0 && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on))
          {
             bool tp = false;
@@ -6101,7 +6110,7 @@ namespace GroupStep
          if (!set.compactContact)
             return false;
          const CompactRec &r = Rec(k);
-         return r.on && r.heldNow && r.held.size() == 1 && (r.held[0] & 3) == 0 && !item[k].pmMulti && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on);
+         return r.on && r.heldNow && !r.hinge && r.held.size() == 1 && (r.held[0] & 3) == 0 && !item[k].pmMulti && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on);   // (brief_wireB: a hinge's quad is not read by its plane)
       }
       // a probe's resets of a kept and reused hit (Probe's, and the held read's before it writes)
       static void ProbeClear(Hit &hp)
@@ -6131,7 +6140,12 @@ namespace GroupStep
             return 0;
          ProbeClear(h);
          shape[it.s]->trial = mv;
+         const bool listed = nearOn && it.nearK >= 0 && shape[it.s]->part >= 0;   // (brief_wireB: a part's read takes the list the full read takes here, Probe's rule: a hinge's far floor)
+         if (listed)
+            part[shape[it.s]->part]->nearNow = &nearL[(size_t)it.nearK];
          const bool on = shape[it.s]->HeldRead(A.c, A.R, r.held, h);
+         if (listed)
+            part[shape[it.s]->part]->nearNow = nullptr;
          shape[it.s]->trial = nullptr;
          static std::atomic<long long> nRd { 0 }, nTest { 0 }, nPress { 0 };
          CpCount(nRd, 1, "held reads (end, mid, step and cycle starts)", pfMs);
@@ -6187,7 +6201,7 @@ namespace GroupStep
          static std::atomic<long long> nEnt { 0 };
          CpCount(nEnt, 1, "held step starts from a written result (entries over the held set)", pfMs);
          if (CompactCheckOn())
-            CompactCheck(it, ball, h, "step start (written)", HeldClass(h), true);
+            CompactCheck(it, ball, h, "step start (written)", HeldClass(h), true, nullptr, true);
          return true;
       }
       // the first field in which hit a differs from hit b, null none (lengths by more than 1e-12 m, unit vectors and the gradient by more than 1e-9, counts, ids, signs and
@@ -6220,6 +6234,22 @@ namespace GroupStep
             return "gapFloor";
          if (a.np != b.np || a.nh != b.nh || a.nt != b.nt || a.nc != b.nc)
             return "np / nh / nt / nc";
+         {   // brief_wireB: the turning term's block (hs over the centre and columns, the normal's slope tn, each column's point speed and spin slopes tv, tw), relative to its size
+            const auto Lr = [](const double x, const double y) { return !(std::fabs(x - y) <= 1e-12 * std::max(1.0, std::max(std::fabs(x), std::fabs(y)))); };
+            for (int i = 0; i < a.nh; i++)
+               for (int j = 0; j < a.nh; j++)
+                  if (Lr(a.hs[i][j], b.hs[i][j]))
+                     return "hs";
+            for (int i = 0; i < 3; i++)
+               for (int j = 0; j < a.nh; j++)
+                  if (Lr(a.tn[i][j], b.tn[i][j]))
+                     return "tn";
+            for (int c = 0; a.nh > 0 && c < std::min(a.nc, 2); c++)
+               for (int i = 0; i < 3; i++)
+                  for (int j = 0; j < a.nh; j++)
+                     if (Lr(a.tv[c][i][j], b.tv[c][i][j]) || Lr(a.tw[c][i][j], b.tw[c][i][j]))
+                        return "tv / tw";
+         }
          for (int j = 0; j < a.nc; j++)   // (brief_heldC: a slide mesh's column, its coordinate, slope n . a, point speed and spin)
             if (a.c[j].coord != b.c[j].coord || !(std::fabs(a.c[j].slope - b.c[j].slope) <= 1e-9) || U(a.c[j].V(), b.c[j].V()) || U(a.c[j].W(), b.c[j].W()))
                return "column";
@@ -6269,29 +6299,37 @@ namespace GroupStep
       // apart (the first 20 logged, then at 2^n)
       // brief_heldC: source 'slide' (a slide mesh's record, its read at the trial's coordinates q: qEnd, qMid; null where they are) counted apart from the fixed surfaces' ('static');
       // brief_heldB: source 'tube' (a static tube's record: Shape::HeldTube) apart too
-      void CompactCheck(const Item &it, const Ball *bs, const Hit &hc, const char *where, const int cls, const bool entries = false, const double *const q = nullptr) const
+      // brief_wireB: source 'wire' (a hinge's wire shape: Shape::HeldWire) apart too; its reference reads the list the full read takes there (Probe's rule; a written step start's:
+      // the list of the attempt that wrote it, written), and its entries (ProbeBars writes them in every read) are compared at every read as at a step start
+      void CompactCheck(const Item &it, const Ball *bs, const Hit &hc, const char *where, const int cls, const bool entriesIn = false, const double *const q = nullptr, const bool written = false) const
       {
-         static std::atomic<long long> nChk { 0 }, nMiss { 0 }, nOpen { 0 }, nCls[3][4], nMissCls[3][4];
-         static const char *const clsChk[3][4] = { { "compact reads checked, class one piece", "compact reads checked, class open", "compact reads checked, class several pieces in one patch",
+         static std::atomic<long long> nChk { 0 }, nMiss { 0 }, nOpen { 0 }, nCls[4][4], nMissCls[4][4];
+         static const char *const clsChk[4][4] = { { "compact reads checked, class one piece", "compact reads checked, class open", "compact reads checked, class several pieces in one patch",
                                                      "compact reads checked, class several patches" },
                                                    { "compact reads checked, source slide, class one piece", "compact reads checked, source slide, class open",
                                                      "compact reads checked, source slide, class several pieces in one patch", "compact reads checked, source slide, class several patches" },
                                                    { "compact reads checked, source tube, class one piece", "compact reads checked, source tube, class open",
-                                                     "compact reads checked, source tube, class several pieces in one patch", "compact reads checked, source tube, class several patches" } };
-         static const char *const clsMiss[3][4] = { { "check misses, class one piece", "check misses, class open", "check misses, class several pieces in one patch",
+                                                     "compact reads checked, source tube, class several pieces in one patch", "compact reads checked, source tube, class several patches" },
+                                                   { "compact reads checked, source wire, class one piece", "compact reads checked, source wire, class open",
+                                                     "compact reads checked, source wire, class several pieces in one patch", "compact reads checked, source wire, class several patches" } };
+         static const char *const clsMiss[4][4] = { { "check misses, class one piece", "check misses, class open", "check misses, class several pieces in one patch",
                                                       "check misses, class several patches" },
                                                     { "check misses, source slide, class one piece", "check misses, source slide, class open",
                                                       "check misses, source slide, class several pieces in one patch", "check misses, source slide, class several patches" },
                                                     { "check misses, source tube, class one piece", "check misses, source tube, class open",
-                                                      "check misses, source tube, class several pieces in one patch", "check misses, source tube, class several patches" } };
-         const int src = shape[it.s]->part >= 0 ? 1 : shape[it.s]->HeldTube() ? 2 : 0;   // (brief_heldB: source 'tube', a static tube's record)
+                                                      "check misses, source tube, class several pieces in one patch", "check misses, source tube, class several patches" },
+                                                    { "check misses, source wire, class one piece", "check misses, source wire, class open",
+                                                      "check misses, source wire, class several pieces in one patch", "check misses, source wire, class several patches" } };
+         const int src = shape[it.s]->part >= 0 ? (shape[it.s]->HeldWire() ? 3 : 1) : shape[it.s]->HeldTube() ? 2 : 0;   // (brief_heldB: source 'tube', a static tube's record; brief_wireB 'wire')
+         const bool entries = entriesIn || src == 3;
          Hit l;
          shape[it.s]->trial = HeldMove(it, q);   // (a slide mesh: today's read at the same coordinates)
          // (a slide mesh outside an attempt, a step start: today's read on its cycle list, as the attempt's reads that wrote its result; the tree's node order differs)
-         const NearList *const nl = src == 1 && !(nearOn && it.nearK >= 0) ? HeldList((int)(&it - &item[0])) : nullptr;
+         // (a wire shape's written step start: the list of the attempt that wrote it; its other reads Probe's own rule)
+         const NearList *const nl = src == 1 && !(nearOn && it.nearK >= 0) ? HeldList((int)(&it - &item[0])) : src == 3 && written && !nearOn && it.nearK >= 0 ? &nearL[(size_t)it.nearK] : nullptr;
          if (nl != nullptr)
             part[shape[it.s]->part]->nearNow = nl;
-         Probe(it, bs, l, false, entries);   // (a step start: today's step-start read, ProbeStart: its entries over the ball's list)
+         Probe(it, bs, l, false, entriesIn);   // (a step start: today's step-start read, ProbeStart: its entries over the ball's list)
          if (nl != nullptr)
             part[shape[it.s]->part]->nearNow = nullptr;
          shape[it.s]->trial = nullptr;
@@ -6324,7 +6362,8 @@ namespace GroupStep
             double gMin = INFINITY;
             for (int x = 0; x < l.ne; x++)
             {
-               if (j < hc.ne && !(std::fabs(hc.en[j].d - l.en[x].d) > 1e-12) && !((hc.en[j].n - l.en[x].n).Length() > 1e-9))
+               if (j < hc.ne && !(std::fabs(hc.en[j].d - l.en[x].d) > 1e-12) && !((hc.en[j].n - l.en[x].n).Length() > 1e-9) && !(std::fabs(hc.en[j].slope - l.en[x].slope) > 1e-12)
+                   && hc.en[j].own == l.en[x].own)   // (brief_wireB: a part's piece's own slope too)
                {
                   j++;
                   continue;
@@ -9124,7 +9163,7 @@ namespace GroupStep
                if (CompactCheckOn())
                   CpTally(2, pfMs);
             }
-            if (CompactCheckOn() && it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && (shape[it.s]->part < 0 || shape[it.s]->HeldSlide()))
+            if (CompactCheckOn() && it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && (shape[it.s]->part < 0 || shape[it.s]->HeldSlide() || shape[it.s]->HeldWire()))
                CpTally(1, pfMs);   // (a fixed surface's or a slide mesh's full read pair, below)
          }
          PhaseScope ps(Clock().cur == phEvalRest ? phProbeEval : phProbeOther);

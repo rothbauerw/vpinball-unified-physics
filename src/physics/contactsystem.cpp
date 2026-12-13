@@ -2457,13 +2457,14 @@ struct ContactSystemImpl
       bool FixedSurface() const override { return mp == nullptr || mp->GroupSurfaceFixed(surface); }   // (the after-step check: a static surface, or a part's that never moves)
       bool HeldSlide() const override { return mp != nullptr && mp->GroupHeldSlide(surface); }   // (compact_contact: a slide mesh read by its features, brief_heldC)
       bool HeldTube() const override { return mp == nullptr && r != nullptr && r->HeldTube(); }   // (compact_contact: a static tube, brief_heldB)
+      bool HeldWire() const override { return mp != nullptr && mp->GroupHeldWire(surface); }   // (compact_contact: a hinge's wire shape read as bars, brief_wireB)
       // compact_contact: the ball's query this cycle: a fixed surface's (its finder query), a slide mesh's its cycle list l (rest-frame centre, margin less R); a static tube's
-      // its finder query too (brief_heldB, its segment list); a hinged part or wire: none
+      // its finder query too (brief_heldB, its segment list); a hinge's wire shape its cycle list l (brief_wireB: body-frame centre, room less R: travel plus the part's swing)
       bool HeldQuery(V3 &c0, double &reach, const GroupStep::NearList *const l) const override
       {
          if (mp == nullptr)
             return r->HeldQuery(*it, c0, reach);
-         if (l == nullptr || !HeldSlide())
+         if (l == nullptr || !(HeldSlide() || HeldWire()))
             return false;
          c0 = l->c0;
          reach = l->r - bs.R;
@@ -3784,8 +3785,8 @@ struct ContactSystemImpl
             keptNow = *kept.kr.h;
             sh->Held(keptNow, g.ball[it.a].R);
          }
-         GroupStep::CompactRec *held = nullptr;   // step 3a piece 3: the row's held record (compact_contact, a fixed surface or a slide mesh: brief_heldC), ended by a settings reload or the ball placed
-         if (g.set.compactContact && (sh->mp == nullptr || sh->HeldSlide()))
+         GroupStep::CompactRec *held = nullptr;   // step 3a piece 3: the row's held record (compact_contact, a fixed surface, a slide mesh: brief_heldC, a hinge's wire shape: brief_wireB), ended by a settings reload or the ball placed
+         if (g.set.compactContact && (sh->mp == nullptr || sh->HeldSlide() || sh->HeldWire()))
          {
             KeptHeld &kh = const_cast<SurfaceState &>(kept).held;
             if (kh.r == nullptr)
@@ -6481,6 +6482,7 @@ namespace
          return h;
       h = FnvV(h, r->open);
       h = FnvV(h, r->openEnd);
+      h = FnvV(h, r->hinge);   // (brief_wireB: the frame tag)
       h = FnvV(h, r->touch);
       h = FnvV(h, r->c0);
       h = FnvV(h, r->gap2);
@@ -6528,6 +6530,8 @@ namespace
             for (const SurfaceState &s : it.gsMore)
                f.memory = FnvSurfMemory(f.memory, s);
             f.memory = FnvHeld(f.memory, it.gs.held);   // (step 3a piece 3: the held record; a fixed surface's or a slide mesh's (one surface): gs only)
+            for (const SurfaceState &s : it.gsMore)    // (brief_wireB: a hinge's other sides' records)
+               f.memory = FnvHeld(f.memory, s.held);
          }
          // contact identity P1 (ContactIdentityDesign 5.5; the o8 check, C14): the ball's contact list, its length and every entry in order, every field (lasting and a ball pair's
          // end depth, stored energy and kept read new to the hash); a surface's entry with the contacts, a ball pair's with the pairs, as before

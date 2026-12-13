@@ -211,8 +211,28 @@ namespace HingeModel
          list.r = -1.0;   // (exact pieces, no centre)
          list.floorC0 = c;   // (the far test's floor, brief_aftercheck2 rule 5: HingeGroup's ProbeSurface)
          list.floorReach = reach;
-         gp.CycleNear(surface, c, R, reach, list.ids, n);
+         // wire_bars (brief_wireB): the list's centre in the body frame at the cycle's reference angle and the radius it is complete for there (R + reach + the part's swing),
+         // the held record's query (GroupStep::Shape::HeldQuery); the union's terms (wire_bars 0): none
+         gp.CycleNear(surface, c, R, reach, list.ids, n, gp.wireBars ? &list.c0 : nullptr, gp.wireBars ? &list.r : nullptr);
          return true;
+      }
+      // compact_contact (brief_wireB): a wire shape read as bars and joints (wire_bars) takes the held record in its body frame (RestCentre): the held set from its cycle list
+      // (HingeGroup::Part::HeldSet), each read ProbeBars over it at the trial angle (ProbeHeld). Off (not collidable): none, the full read says so; none pressing: false
+      bool GroupHeldWire(int) const override { return gp.wireBars; }
+      int GroupHeldSet(const int surface, const V3 &c0, const double R, const double reach, const std::vector<int> &ids, std::vector<int> &held) const override
+      {
+         held.clear();
+         if (!gp.wireBars)
+            return -1;
+         return gp.HeldSet(surface, c0, R, reach, ids, held);
+      }
+      bool GroupHeldRead(const int surface, const V3 &c, const double R, const double *const trial, const std::vector<int> &held, GroupStep::Hit &h) const override
+      {
+         if (!gp.wireBars || !collidable)
+            return false;
+         gp.ProbeHeld(surface, c, R, trial != nullptr ? trial[0] : 0.0, held, h);
+         h.off = false;   // (as GroupProbe)
+         return h.delta > 0.0;
       }
       int GroupCycleMisses(const int surface, const V3 &c, const double R, const double dq, const std::vector<int> &list) const override { return gp.CycleMisses(surface, c, R, dq, list); }
       double RegionDist(const V3 &c) const override { return gp.RegionDist(c); }   // (its bounding radius about its axis point, built from its pieces)
