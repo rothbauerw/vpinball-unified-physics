@@ -389,6 +389,7 @@ private:
    std::shared_ptr<RubberSurface> m_surface;   // a wall / primitive host: its faces (m_pts is then empty)
    int m_linkOver = 0;                         // edges on more than two faces, counted when the faces' shared edges are built at load (Link)
    int m_coreObj = -1;                         // static features piece 2: this mesh's object in CoreSurf::TheWorld().objs, set at FinderBuild (the compare mode's read; -1 none)
+   int m_tubeObj = -1;                         // build 1 (brief_b1): a static rubber's object (its shape table, BuildRubberFeatures) in CoreSurf::TheWorld().objs, set at FinderBuild; read only by VPX_TUBE_TABLE_CHECK (-1 none)
    mutable bool m_linkNoticed = false;        // that count reported (log and screen) at the first ball near the surface, once
    HitObject *m_eventCarrier = nullptr;        // see SetEventCarrier
    std::vector<Vertex3Ds> m_pts; // closed loop, last = first

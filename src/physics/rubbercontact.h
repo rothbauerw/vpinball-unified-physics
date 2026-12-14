@@ -408,6 +408,19 @@ namespace RubberContact
          return 0.0;
       return cosang / (1.0 / k + rho * cosang);
    }
+   // build 1 (runs/2026-12-13-lead29/brief_b1.md): ProbeTube's contact size at unit normal n (its tail below, the same arithmetic) for a rounded edge of the shape table
+   // (coresurfaces.h FeatReff): across 1 / (1/R + 1/rho); along from the edge's mean turning curvature k (0 or no horizontal bend direction: none) with the Meusnier cosine against
+   // the horizontal unit bend direction (dnx, dny); the along radius kept within 20 ball radii (the tube's guard 0.05 / R: a cutoff kept so the answers match, open for the user);
+   // reff = sqrt(R1 R2). Build 2 makes it the one copy (ProbeTube's play use goes)
+   inline double TubeReffLaw(const double R, const double rho, const double k, const double dnx, const double dny, const bool ok, const V3 &n)
+   {
+      double kLong = 0.0;
+      if (k > 1e-9 && ok)
+         kLong = TubeAlongCurvature(k, rho, -(n.x * dnx + n.y * dny));
+      const double R1 = 1.0 / (1.0 / R + 1.0 / rho);
+      const double R2 = 1.0 / std::max(1.0 / R + kLong, 0.05 / R);
+      return std::sqrt(R1 * R2);
+   }
 
    // What a static centreline gives for free on every probe: the bend at each vertex and the segment bounds. Built once (BuildTubePre); ProbeTube(..., &pre) then returns
    // exactly what ProbeTube without it does, minus the acos / sqrt per probe and with most segments rejected by their bounding sphere.

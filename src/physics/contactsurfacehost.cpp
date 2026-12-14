@@ -920,19 +920,20 @@ namespace
             const V3 &a = o.vtx[ef.v0], &b = o.vtx[ef.v1];
             const V3 q = RubberContact::SegNearest(a, b, c), dv = c - q;
             const double dist = dv.Length();
+            const double S = R + ft.Round(i);   // (build 1: a rounded edge's reach; S == R bit for bit at rounding 0)
             const int pa = patchOf(ef.ra), pb = ef.rb >= 0 ? patchOf(ef.rb) : -1;
             if (pa >= 0 && pb >= 0 && pa != pb)   // a ridge: unpressed between two pressed patches, its gap from R
             {
-               if (dist > 1e-12 && dist > R)
-                  out.push_back({ R - dist, dv / dist });
+               if (dist > 1e-12 && dist > S)
+                  out.push_back({ S - dist, dv / dist });
                return;
             }
             const V3 ab = b - a;
             const double ab2 = ab.Dot(ab), t = ab2 > 0.0 ? (c - a).Dot(ab) / ab2 : -1.0;
-            if (t < 0.0 || t > 1.0 || R - dist > 0.0 || dist <= 1e-12 || dv.Dot(L.tA[i - NR]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[i - NR]) > 0.0)
-                || (L.gEdge[i - NR] >= 0 && dv.Dot(L.tG[i - NR]) > 0.0))
-               return;   // (its foot off its segment, pressed, or c outside its normal cone; piece 5a: or on a groove's side)
-            out.push_back({ R - dist, dv / dist });
+            if (t < 0.0 || t > 1.0 || S - dist > 0.0 || dist <= 1e-12
+                || (ef.ra >= 0 && (dv.Dot(L.tA[i - NR]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[i - NR]) > 0.0) || (L.gEdge[i - NR] >= 0 && dv.Dot(L.tG[i - NR]) > 0.0))))
+               return;   // (its foot off its segment, pressed, or c outside its normal cone; piece 5a: or on a groove's side; build 1: a free line (no region) has no cone)
+            out.push_back({ S - dist, dv / dist });
          }
          else if (i >= ft.CurveBase())   // surface bundle B: a curved feature where c's foot is on it and c in its normal cone, not pressed: its gap and normal
          {
@@ -955,7 +956,8 @@ namespace
             const int k = i - NR - NE;
             const V3 dv = c - o.vtx[ft.corners[k]];
             const double dist = dv.Length();
-            if (R - dist > 0.0 || dist <= 1e-12)
+            const double S = R + ft.Round(i);   // (build 1: as an edge's)
+            if (S - dist > 0.0 || dist <= 1e-12)
                return;
             for (int x = L.cOff[k]; x < L.cOff[k + 1]; x++)
             {
@@ -966,7 +968,7 @@ namespace
             }
             if (L.gCorner[k] >= 0 && ft.grooves[L.gCorner[k]].Holds(c))
                return;   // (piece 5a: a groove holds c)
-            out.push_back({ R - dist, dv / dist });
+            out.push_back({ S - dist, dv / dist });
          }
       };
       if (list != nullptr)
@@ -2036,6 +2038,216 @@ static uint64_t SegMisses(const std::vector<RubberContact::V3> &pts, const Rubbe
    return m;
 }
 
+// ---- build 1 (runs/2026-12-13-lead29/brief_b1.md): VPX_TUBE_TABLE_CHECK=1 (log only; the ball's bytes do not change). At every static rubber read in play (the full read,
+// ProbeList; the held read, HeldProbePatches) the rubber's shape table (CoreSurf::BuildRubberFeatures) is also read by the shared full read (CoreSurf::FeatureRead) at the same
+// centre and compared with today's answer and today's nodes (BarsTube's full-read nodes and links over every segment: segment i <-> edge i, joint j <-> corner j): each matched
+// node's depth, normal, r; the answer's depth, normal, reff (relative), peaks and patches. Classes by the table's nodes: one segment, joint outside (one corner), inside a bend
+// (two edges and their corner hump), several (any other set). A today's joint node with no table node is a dropped outside leaf (the corner's test: c beyond one of its edges'
+// ends): counted apart, with its term (today's MergeBars with and without the dropped nodes: s25 and g equal bit for bit, else counted with the relative s25 change). The
+// thread's level-form outputs (PeakTerms, OnePeak, OwnTerms, NodePatch) are kept as today's read left them. Logged at 1, 2, 4, ... reads and with the finder totals (each
+// second of table time), and the first 8 reads with a difference beyond 1e-12 (m, unit normal, relative reff) or a different node set or count
+static bool TubeTableCheckOn()
+{
+   static const bool on = [] { const char *e = std::getenv("VPX_TUBE_TABLE_CHECK"); return e != nullptr && e[0] == '1'; }();
+   return on;
+}
+namespace
+{
+   struct TubeTableStats
+   {
+      std::mutex m;
+      long long reads = 0, open = 0, cls[4] = {}, diff[4] = {}, setMiss[4] = {}, dropReads = 0, dropNodes = 0, dropNonZero = 0, selfMiss = 0, notes = 0;
+      double worst[4] = {}, dropWorst = 0.0;
+   } g_tubeTable;
+   void TubeTableLog()   // (callers hold g_tubeTable.m)
+   {
+      static const char *const nm[4] = { "one segment", "joint outside", "inside a bend", "several" };
+      const TubeTableStats &s = g_tubeTable;
+      std::ostringstream o;
+      o << "Tube table check (build 1): rubber reads " << s.reads << " (neither presses " << s.open << ")";
+      for (int k = 0; k < 4; k++)
+         o << "; " << nm[k] << " " << s.cls[k] << " (differences > 1e-12 " << s.diff[k] << ", of them node set or count " << s.setMiss[k] << ", worst " << s.worst[k] << ")";
+      o << "; dropped outside leaves: reads " << s.dropReads << ", nodes " << s.dropNodes << ", term not 0 " << s.dropNonZero << " (worst relative s25 " << s.dropWorst
+        << "); today's patch count vs its rebuilt nodes' " << s.selfMiss << " misses";
+      PLOGI << o.str();
+   }
+}
+static void TubeTableCheck(const char *const name, const CoreSurf::Object &o, const std::vector<RubberContact::V3> &pts, const RubberContact::TubePre &pre, const double rho,
+                           const RubberContact::BallSI &bs, const RubberContact::V3 &c, const RubberContact::TubeProbe &pr, const int patchesToday)
+{
+   using RubberContact::V3;
+   using RubberContact::BarNode;
+   if (o.feat.edges.empty())
+      return;   // (no table: under 2 joints)
+   thread_local std::vector<RubberContact::PeakTerm> keepPT;
+   thread_local RubberContact::PeakTerm keepOP;
+   thread_local std::vector<RubberContact::OwnTerm> keepOT;
+   thread_local std::vector<int> keepNP;
+   keepPT = RubberContact::PeakTerms();
+   keepOP = RubberContact::OnePeak();
+   keepOT = RubberContact::OwnTerms();
+   keepNP = RubberContact::NodePatch();
+   // today's nodes: BarsTube's full read (every segment in index order; its joints first, then its foot; a foot linked to each pressed joint; no foot: its two pressed joints linked)
+   const int n = (int)pts.size();
+   const bool ring = n >= 2 && pts[0].x == pts[n - 1].x && pts[0].y == pts[n - 1].y && pts[0].z == pts[n - 1].z;
+   const int nv = ring ? n - 1 : n, ns = n - 1;
+   const double S = bs.R + rho;
+   thread_local std::vector<BarNode> tn, tn2;
+   thread_local std::vector<int> tf, jn, keep;
+   thread_local std::vector<std::pair<int, int>> ta, ta2;
+   tn.clear();
+   tf.clear();
+   ta.clear();
+   jn.assign((size_t)std::max(nv, 0), -2);
+   BarNode nd;
+   const auto joint = [&](int j) {
+      if (j >= nv)
+         j = 0;
+      if (jn[(size_t)j] == -2)
+      {
+         jn[(size_t)j] = -1;
+         if (RubberContact::TubeJointNode(c, pts[(size_t)j], S, nd))
+         {
+            jn[(size_t)j] = (int)tn.size();
+            tn.push_back(nd);
+            tf.push_back(ns + j);
+         }
+      }
+      return jn[(size_t)j];
+   };
+   for (int i = 0; i < ns; i++)
+   {
+      const V3 dm = c - pre.mid[(size_t)i];
+      const double lim = S + pre.rad[(size_t)i];
+      if (dm.Dot(dm) > lim * lim)
+         continue;
+      const int j0 = joint(i), j1 = joint(i + 1);
+      if (RubberContact::TubeSegNode(c, pts.data(), pre, i, S, nd))
+      {
+         const int k = (int)tn.size();
+         tn.push_back(nd);
+         tf.push_back(i);
+         if (j0 >= 0)
+            ta.emplace_back(k, j0);
+         if (j1 >= 0)
+            ta.emplace_back(k, j1);
+      }
+      else if (j0 >= 0 && j1 >= 0)
+         ta.emplace_back(j0, j1);
+   }
+   RubberContact::FoldSum fsT;
+   thread_local std::vector<RubberContact::PatchSum> tp;
+   const int peaksT = tn.empty() ? 0 : RubberContact::MergeBars(tn, ta, fsT, &tp);
+   const int patchT = tn.empty() ? 0 : peaksT <= 1 || tp.size() <= 1 ? 1 : (int)tp.size();
+   // the table's read (the shared full read, by its tree)
+   thread_local CoreSurf::FeatAnswer fa;
+   CoreSurf::FeatureRead(o, c, bs.R, rho, fa);
+   // node sets: each of today's nodes against the table's node of its feature
+   double worst = 0.0;
+   bool setMiss = false;
+   int drop = 0, matched = 0;
+   keep.clear();
+   for (int k = 0; k < (int)tn.size(); k++)
+   {
+      int x = -1;
+      for (int y = 0; y < (int)fa.nodeFeat.size(); y++)
+         if (fa.nodeFeat[(size_t)y] == tf[(size_t)k])
+            x = y;
+      if (x < 0)
+      {
+         if (tf[(size_t)k] >= ns)
+            drop++;
+         else
+            setMiss = true;
+         continue;
+      }
+      keep.push_back(k);
+      matched++;
+      const BarNode &a = tn[(size_t)k], &b = fa.nodes[(size_t)x];
+      worst = std::max({ worst, std::abs(a.d - b.d), (a.n - b.n).Length(), std::abs(a.r - b.r) });
+   }
+   if (matched != (int)fa.nodes.size())
+      setMiss = true;   // (a table node today has not)
+   int nE = 0, nC = 0, nH = 0;
+   for (int y = 0; y < (int)fa.nodes.size(); y++)
+      (fa.nodeFeat[(size_t)y] < ns ? nE : fa.nodes[(size_t)y].order == 1 ? nH : nC)++;
+   const int nT = nE + nC + nH, cls = nT == 1 && nE == 1 ? 0 : nT == 1 && nC == 1 ? 1 : nT == 3 && nE == 2 && nH == 1 ? 2 : 3;
+   // the dropped leaves' term: today's merge without them
+   bool dropNonZero = false;
+   double dropRel = 0.0;
+   if (drop > 0)
+   {
+      thread_local std::vector<int> remap;
+      remap.assign(tn.size(), -1);
+      tn2.clear();
+      for (const int k : keep)
+      {
+         remap[(size_t)k] = (int)tn2.size();
+         tn2.push_back(tn[(size_t)k]);
+      }
+      ta2.clear();
+      for (const auto &e : ta)
+         if (remap[(size_t)e.first] >= 0 && remap[(size_t)e.second] >= 0)
+            ta2.emplace_back(remap[(size_t)e.first], remap[(size_t)e.second]);
+      RubberContact::FoldSum fs2;
+      const int p2 = tn2.empty() ? 0 : RubberContact::MergeBars(tn2, ta2, fs2, nullptr);
+      dropNonZero = p2 != peaksT || fs2.s25 != fsT.s25 || fs2.g.x != fsT.g.x || fs2.g.y != fsT.g.y || fs2.g.z != fsT.g.z;
+      dropRel = fsT.s25 > 0.0 ? std::abs(fs2.s25 - fsT.s25) / fsT.s25 : 0.0;
+   }
+   // the answers
+   const int patchToday = patchesToday >= 0 ? patchesToday : patchT;
+   if (pr.overlap != fa.overlap)
+      setMiss = true;
+   else if (pr.overlap)
+   {
+      worst = std::max({ worst, std::abs(pr.delta - fa.delta), (pr.normal - fa.normal).Length(), pr.reff > 0.0 ? std::abs(pr.reff - fa.reff) / pr.reff : 1.0 });
+      if (peaksT != fa.peaks || patchToday != (int)fa.patches.size())
+         setMiss = true;
+   }
+   RubberContact::PeakTerms() = keepPT;
+   RubberContact::OnePeak() = keepOP;
+   RubberContact::OwnTerms() = keepOT;
+   RubberContact::NodePatch() = keepNP;
+   const bool open = !pr.overlap && !fa.overlap && tn.empty();
+   std::lock_guard<std::mutex> lk(g_tubeTable.m);
+   TubeTableStats &s = g_tubeTable;
+   s.reads++;
+   if (open)
+      s.open++;
+   else
+   {
+      s.cls[cls]++;
+      const bool bad = setMiss || worst > 1e-12;
+      if (bad)
+      {
+         s.diff[cls]++;
+         if (setMiss)
+            s.setMiss[cls]++;
+      }
+      s.worst[cls] = std::max(s.worst[cls], worst);
+      if (drop > 0)
+      {
+         s.dropReads++;
+         s.dropNodes += drop;
+         if (dropNonZero)
+            s.dropNonZero++;
+         s.dropWorst = std::max(s.dropWorst, dropRel);
+      }
+      if (pr.overlap && patchesToday >= 0 && patchesToday != patchT)
+         s.selfMiss++;
+      if ((bad || dropNonZero) && s.notes < 8)
+      {
+         s.notes++;
+         PLOGW << "Tube table check (build 1): " << name << " at c (" << c.x << ", " << c.y << ", " << c.z << "): class " << cls << ", today nodes " << tn.size() << " peaks " << peaksT
+               << " patches " << patchToday << " overlap " << pr.overlap << " depth " << pr.delta << " reff " << pr.reff << "; table nodes " << fa.nodes.size() << " (edges " << nE
+               << ", corners " << nC << ", humps " << nH << ") peaks " << fa.peaks << " patches " << fa.patches.size() << " overlap " << fa.overlap << " depth " << fa.delta << " reff "
+               << fa.reff << "; dropped " << drop << (dropNonZero ? " (term NOT 0)" : "") << "; worst field " << worst << (setMiss ? "; node set or count differs" : "");
+      }
+   }
+   if ((s.reads & (s.reads - 1)) == 0)
+      TubeTableLog();
+}
+
 bool ContactSurfaceHost::SegsOn() const
 {
    return g_finder.on && !CordModel();   // a cord band's centreline is not its surface (the cord moves): the whole tube, until P7
@@ -2274,6 +2486,8 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::Ball
    }
    else
       pr = RubberContact::BarsTube(bs, m_ptsSI.data(), n, m_radiusSI, c, m_tubePre, nullptr, nullptr, out);
+   if (m_tubeObj >= 0 && TubeTableCheckOn())   // build 1 check mode: the rubber's shape table read beside today's (log only)
+      TubeTableCheck(Name().c_str(), CoreSurf::TheWorld().objs[(size_t)m_tubeObj], m_ptsSI, m_tubePre, m_radiusSI, bs, c, pr, out != nullptr ? (int)out->size() : -1);
    if (prof)
    {
       g_segStats.calls[1]++;
@@ -3007,6 +3221,7 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
          if (h == nullptr)
             continue;
          h->m_coreObj = -1;
+         h->m_tubeObj = -1;
          CoreSurf::Input x;
          x.name = h->Name();
          x.kind = h->MeshKind();
@@ -3150,6 +3365,8 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
          {
             if (in[i].tris == nullptr && (in[i].pts == nullptr || in[i].band))
                continue;
+            if (in[i].tris == nullptr && k < (int)CoreSurf::TheWorld().objs.size() && CoreSurf::TheWorld().objs[k].name == in[i].name)
+               inHost[i]->m_tubeObj = k;   // (build 1: a rubber's shape table)
             if (in[i].tris != nullptr && k < (int)CoreSurf::TheWorld().objs.size() && CoreSurf::TheWorld().objs[k].name == in[i].name)
             {
                inHost[i]->m_coreObj = k;
@@ -3915,7 +4132,10 @@ RubberContact::TubeProbe ContactSurfaceHost::HeldProbePatches(const RubberContac
    RubberContact::EpProbeLap(RubberContact::kEpTube);   // (VPX_EVAL_PROF: a tube's probe)
    if (RubberContact::EpHook().in)
       RubberContact::EpHook().tube++;
-   return RubberContact::BarsTubeHeld(bs, m_ptsSI.data(), (int)m_ptsSI.size(), m_radiusSI, c, m_tubePre, held, &out);
+   const RubberContact::TubeProbe pr = RubberContact::BarsTubeHeld(bs, m_ptsSI.data(), (int)m_ptsSI.size(), m_radiusSI, c, m_tubePre, held, &out);
+   if (m_tubeObj >= 0 && TubeTableCheckOn())   // build 1 check mode (as ProbeList's)
+      TubeTableCheck(Name().c_str(), CoreSurf::TheWorld().objs[(size_t)m_tubeObj], m_ptsSI, m_tubePre, m_radiusSI, bs, c, pr, (int)out.size());
+   return pr;
 }
 // local_hit build 2 (runs/2026-12-04-localhit/build2/brief.md): the faces the ball can press while its centre moves up to reach from c are ONE plane, of normal n. The ball's
 // face query (it.Faces, the list the step-start entries are built from, StepPieces) holds every face within R + room of c (QueryRoom), so
@@ -4094,6 +4314,11 @@ void ContactSurfaceHost::FinderTotals(const bool force)
       return;
    g.nextTotalsMs = now + 1000;
    PatchCheckLog(false);   // patch check mode (VPX_PATCH_CHECK=1): running totals
+   if (TubeTableCheckOn())   // build 1 check mode (VPX_TUBE_TABLE_CHECK=1): running totals
+   {
+      std::lock_guard<std::mutex> lk(g_tubeTable.m);
+      TubeTableLog();
+   }
    if (GroupStep::partFinderProf)   // the part finder's counters, running totals once a second of table time (VPX_CHECK_PROFILE or VPX_FINDER_CHECK)
       PLOGI << GroupStep::PartFinderReport();
    if (g.queries == 0)

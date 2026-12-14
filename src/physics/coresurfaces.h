@@ -426,6 +426,21 @@ namespace CoreSurf
          int edges = 0, corners = 0;
       };
       std::vector<MeshSeam> meshSeams;
+      // rubbers in the shape table, build 1 (runs/2026-12-13-lead29/brief_b1.md): a static tube's table (BuildRubberFeatures): its segments are edges with no region (ra = rb = -1, a
+      // free line: freeEdges counts them), its joints corners. round, per feature id: the geometric rounding, a surface at that distance about the feature (the tube radius); a
+      // feature presses within S = R + round of the centre (depth S - distance, turn radius the distance). Empty: 0 for every feature (every mesh: its reads unchanged bit for bit).
+      // bend, per edge: the tube's along-size data (ProbeTube's law, TubeReffLaw): the mean of its two joints' turning curvature (0 at a chain's ends and a ring's joint 0, as
+      // TubePre's) and the horizontal unit bend direction at joint clamp(i, 1, n - 2) with its ok flag
+      std::vector<double> round;
+      double roundMax = 0.0;
+      int freeEdges = 0;
+      struct EdgeBend
+      {
+         double k = 0.0, dnx = 0.0, dny = 0.0;
+         bool ok = false;
+      };
+      std::vector<EdgeBend> bend;
+      double Round(const int id) const { return round.empty() ? 0.0 : round[(size_t)id]; }
       int Count() const { return (int)(regions.size() + edges.size() + corners.size() + grooves.size() + curves.size()); }
       int GrooveBase() const { return (int)(regions.size() + edges.size() + corners.size()); }   // piece 5a: the first groove's id
       int CurveBase() const { return GrooveBase() + (int)grooves.size(); }   // surface bundle B: the first curved feature's id
@@ -528,7 +543,7 @@ namespace CoreSurf
    {
       std::vector<Object> objs;
       std::vector<Profile> profiles;
-      double buildMs = 0.0, checkMs = 0.0, featMs = 0.0, featCheckMs = 0.0, shapeMs = 0.0;   // shapeMs: author shapes P1a (FindMeshShapes); featMs: the features' part of buildMs; featCheckMs: the feature check
+      double buildMs = 0.0, checkMs = 0.0, featMs = 0.0, featCheckMs = 0.0, shapeMs = 0.0, rubberMs = 0.0;   // rubberMs: build 1, the rubbers' shape tables (BuildRubberFeatures)   // shapeMs: author shapes P1a (FindMeshShapes); featMs: the features' part of buildMs; featCheckMs: the feature check
    };
    inline World &TheWorld() { static World w; return w; }
 
@@ -993,6 +1008,12 @@ namespace CoreSurf
          const V3 &a = o.vtx[ft.edges[id - R].v0], &b = o.vtx[ft.edges[id - R].v1];
          lo = V3(std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z));
          hi = V3(std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z));
+         if (!ft.round.empty())   // (build 1: a rounded feature's box holds its surface)
+         {
+            const double r = ft.round[(size_t)id];
+            lo = lo - V3(r, r, r);
+            hi = hi + V3(r, r, r);
+         }
          return;
       }
       if (id >= ft.CurveBase())   // surface bundle B: a curved feature's box (MarkCurveFaces)
@@ -1008,6 +1029,12 @@ namespace CoreSurf
          return;
       }
       lo = hi = o.vtx[ft.corners[id - R - E]];
+      if (!ft.round.empty())   // (build 1: as an edge's)
+      {
+         const double r = ft.round[(size_t)id];
+         lo = lo - V3(r, r, r);
+         hi = hi + V3(r, r, r);
+      }
    }
    // piece 5a: each groove's box (its held surface: the square end's arc from rim to rim and the axis's end at len, where it leaves the top) and the floor faces it replaces: every
    // face with area whose three vertices lie within 0.1 mm of the cylinder (the strips' creases stand 20 um off it), in plan at -0.1 mm <= sp <= Lg + 0.1 mm and at most 0.1 mm over the
@@ -2773,6 +2800,78 @@ namespace CoreSurf
       t.rc = rc;
       t.a = rc;   // the circle THROUGH its points (EngineDesign 8.3, user 2026-12-05): a drawn centreline's points lie on the curve
    }
+   // ---- build 1 (runs/2026-12-13-lead29/brief_b1.md): a rubber's (static tube's) shape table, beside BuildTube: pts the centreline as the host reads it (ContactSurfaceHost m_ptsSI;
+   // a closed ring repeats its first point at the end, the two one joint: BarsTube's rule), r the tube radius. vtx the joints; edges the segments i -> i + 1 (no regions: a free line);
+   // corners the joints (a ring's point n - 1 is joint 0); links cOff / cEdge from the polyline (corner j: its segments j - 1, j); every feature rounded r; per edge the tube's
+   // bend data from TubePre (the same arithmetic as ProbeTube's); the box tree as a mesh's. No faces: nothing of the mesh's checks reads it. Nothing in play reads it (build 1:
+   // VPX_TUBE_TABLE_CHECK compares its read with the tube's)
+   inline void BuildRubberFeatures(Object &o, const std::vector<V3> &pts, const double r)
+   {
+      const int n = (int)pts.size();
+      if (n < 2)
+         return;
+      const bool ring = pts[0].x == pts[n - 1].x && pts[0].y == pts[n - 1].y && pts[0].z == pts[n - 1].z;
+      const int nv = ring ? n - 1 : n, ns = n - 1;
+      if (nv < 2)
+         return;
+      Features &ft = o.feat;
+      o.vtx.assign(pts.begin(), pts.begin() + nv);
+      ft.edges.resize((size_t)ns);
+      for (int i = 0; i < ns; i++)
+      {
+         EdgeFeat &ef = ft.edges[(size_t)i];
+         ef.v0 = i;
+         ef.v1 = i + 1 >= nv ? 0 : i + 1;
+      }
+      ft.freeEdges = ns;
+      ft.corners.resize((size_t)nv);
+      for (int j = 0; j < nv; j++)
+         ft.corners[(size_t)j] = j;
+      FeatLinks &L = ft.links;
+      L.cOff.assign(1, 0);
+      for (int j = 0; j < nv; j++)   // (corner j's segments: j - 1 (a chain's joint 0: none), then j (a chain's last joint: none); a ring's joint 0: 0 and ns - 1)
+      {
+         if (j > 0)
+            L.cEdge.push_back(j - 1);
+         if (j < ns)
+            L.cEdge.push_back(j);
+         if (j == 0 && ring)
+            L.cEdge.push_back(ns - 1);
+         L.cOff.push_back((int)L.cEdge.size());
+      }
+      L.vCorner.resize((size_t)nv);
+      for (int j = 0; j < nv; j++)
+         L.vCorner[(size_t)j] = ns + j;
+      L.vEdge.assign((size_t)nv, -1);
+      L.tA.assign((size_t)ns, V3());
+      L.tB.assign((size_t)ns, V3());
+      L.tG.assign((size_t)ns, V3());
+      L.gEdge.assign((size_t)ns, -1);
+      L.gCorner.assign((size_t)nv, -1);
+      L.built = true;
+      ft.round.assign((size_t)(ns + nv), r);
+      ft.roundMax = r;
+      RubberContact::TubePre pre;
+      RubberContact::BuildTubePre(pre, pts.data(), n);
+      ft.bend.resize((size_t)ns);
+      for (int i = 0; i < ns; i++)
+      {
+         Features::EdgeBend &b = ft.bend[(size_t)i];
+         b.k = 0.5 * (pre.kap[(size_t)i] + pre.kap[(size_t)i + 1]);
+         const int j = std::min(std::max(i, 1), n - 2);
+         b.dnx = pre.dnx[(size_t)j];
+         b.dny = pre.dny[(size_t)j];
+         b.ok = pre.dnOk[(size_t)j] != 0;
+      }
+      const int N = ft.Count();
+      ft.order.resize((size_t)N);
+      for (int i = 0; i < N; i++)
+         ft.order[(size_t)i] = i;
+      RubberContact::BuildTree(ft.nodes, ft.order, [&o](const int i, V3 &lo, V3 &hi) { FeatureBox(o, i, lo, hi); }, 0, N, 4);
+      ft.bytes = sizeof(Features) + ft.edges.size() * sizeof(EdgeFeat) + ft.corners.size() * sizeof(int) + ft.nodes.size() * sizeof(RubberContact::FinderNode)
+                 + ft.order.size() * sizeof(int) + (L.cOff.size() + L.cEdge.size() + L.vCorner.size() + L.vEdge.size() + L.gEdge.size() + L.gCorner.size()) * sizeof(int)
+                 + (L.tA.size() + L.tB.size() + L.tG.size() + o.vtx.size()) * sizeof(V3) + ft.round.size() * sizeof(double) + ft.bend.size() * sizeof(Features::EdgeBend);
+   }
 
    // ---- the check (core_surfaces 2): distances of a point to the object as today holds it (its faces) and as held here (closed forms) ----
    inline double TodayDist(const Object &o, const V3 &p, int &face, int *kindOut = nullptr, V3 *qOut = nullptr)   // (kind: ClosestOnTriangle's, q: the nearest point)
@@ -3587,6 +3686,37 @@ namespace CoreSurf
       reffFar = 0.0;
       if (id < NR)
          return reffFar = R;
+      if (const double rr = ft.Round(id); rr > 0.0 && id < ft.GrooveBase())   // build 1: a rounded edge, the tube's law (TubeReffLaw: across rr, along its bend); a rounded corner the
+      {                                                                          // nearer of its edges' (ProbeTube's clamped nearest point, ties the lower index: the tube's at a joint)
+         int e = id - NR;
+         if (id >= NR + NE)
+         {
+            const FeatLinks &L = ft.links;
+            const int k = id - NR - NE;
+            double best = INFINITY;
+            e = -1;
+            for (int x = L.cOff[(size_t)k]; x < L.cOff[(size_t)k + 1]; x++)
+            {
+               const int ei = L.cEdge[(size_t)x] - NR;
+               const V3 &a = o.vtx[ft.edges[(size_t)ei].v0], t = o.vtx[ft.edges[(size_t)ei].v1] - a;
+               const double L2 = t.Dot(t);
+               if (L2 <= 0.0)
+                  continue;
+               const double s = std::min(std::max((c - a).Dot(t) / L2, 0.0), 1.0);
+               const V3 dv = c - (a + t * s);
+               const double d2 = dv.Dot(dv);
+               if (d2 < best || (d2 == best && ei < e))
+               {
+                  best = d2;
+                  e = ei;
+               }
+            }
+            if (e < 0)
+               return reffFar = R;
+         }
+         const Features::EdgeBend &bd = ft.bend[(size_t)e];
+         return reffFar = RubberContact::TubeReffLaw(R, rr, bd.k, bd.dnx, bd.dny, bd.ok, n);
+      }
       if (id >= ft.CurveBase())   // surface bundle B (D2): 1/R_i = 1/R + k_i; a sharp edge across: today's blend against its nearer side's face (BlendInv1, as an edge's)
       {
          const RubberContact::CurveShape &cs = ft.curves[id - ft.CurveBase()];
@@ -3791,13 +3921,15 @@ namespace CoreSurf
          nd = { R - dist, h < 0.0 ? rg.n * -1.0 : rg.n, 0, 0.0, V3(), 0.0 };
          return true;
       }
-      if (role == kHeldCorner)
+      const double S = R + ft.Round(i);   // (build 1: the reach of a rounded edge or corner; S == R bit for bit at rounding 0)
+      const int NRE = (int)ft.regions.size() + (int)ft.edges.size();
+      if (role == kHeldCorner || (role == kHeldHump && i >= NRE))   // (build 1: a corner's hump role, the pass inside a free line's bend: order 1, made where both its edges press)
       {
-         dv = c - o.vtx[ft.corners[(size_t)(i - (int)ft.regions.size() - (int)ft.edges.size())]];
+         dv = c - o.vtx[ft.corners[(size_t)(i - NRE)]];
          const double dist = dv.Length();
-         if (dist >= R || dist <= 1e-12)
+         if (role == kHeldCorner ? dist >= S || dist <= 1e-12 : dist <= 1e-12 || S - dist <= 0.0)
             return false;
-         nd = { R - dist, dv / dist, 0, dist, V3(), 0.0 };
+         nd = { S - dist, dv / dist, role == kHeldCorner ? 0 : 1, dist, V3(), 0.0 };
          return true;
       }
       const EdgeFeat &ef = ft.edges[(size_t)(i - (int)ft.regions.size())];
@@ -3805,15 +3937,15 @@ namespace CoreSurf
       const V3 q = RubberContact::SegNearest(a, b, c);
       dv = c - q;
       const double dist = dv.Length();
-      if (role == kHeldEdge ? dist >= R || dist <= 1e-12 : dist <= 1e-12 || R - dist <= 0.0)
+      if (role == kHeldEdge ? dist >= S || dist <= 1e-12 : dist <= 1e-12 || S - dist <= 0.0)
          return false;
       const V3 ax = b - a;
       if (role == kHeldEdge)
-         nd = { R - dist, dv / dist, 0, dist, ax / ax.Length(), 0.0 };
+         nd = { S - dist, dv / dist, 0, dist, ax / ax.Length(), 0.0 };
       else
       {
          const double t = EdgeT(o, ef, c);
-         nd = { R - dist, dv / dist, 1, dist, t > 0.0 && t < 1.0 ? ax / ax.Length() : V3(), 0.0 };
+         nd = { S - dist, dv / dist, 1, dist, t > 0.0 && t < 1.0 ? ax / ax.Length() : V3(), 0.0 };
       }
       return true;
    }
@@ -3834,6 +3966,8 @@ namespace CoreSurf
          const double t = EdgeT(o, ef, c);
          if (t < 0.0 || t > 1.0 || !FeatNodeAt(o, i, role, c, R, nd, dv))
             return false;
+         if (ef.ra < 0)   // (build 1: a free line, a tube's segment: its foot inside its segment is its whole test)
+            return true;
          return !(dv.Dot(L.tA[(size_t)e]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[(size_t)e]) > 0.0) || (L.gEdge[(size_t)e] >= 0 && dv.Dot(L.tG[(size_t)e]) > 0.0));
       }
       if (role == kHeldCorner)
@@ -3854,6 +3988,17 @@ namespace CoreSurf
          return !held;
       }
       return FeatNodeAt(o, i, role, c, R, nd, dv);
+   }
+   // build 1: corner k (0-based among corners) of a free line (a tube's joint): its two edges (0-based among edges), both regionless; false for any other corner (every mesh corner)
+   inline bool CornerFreeEdges(const Features &ft, const int k, int &e0, int &e1)
+   {
+      const FeatLinks &L = ft.links;
+      const int NR = (int)ft.regions.size();
+      if (L.cOff[(size_t)k + 1] - L.cOff[(size_t)k] != 2)
+         return false;
+      e0 = L.cEdge[(size_t)L.cOff[(size_t)k]] - NR;
+      e1 = L.cEdge[(size_t)L.cOff[(size_t)k] + 1] - NR;
+      return ft.edges[(size_t)e0].ra < 0 && ft.edges[(size_t)e1].ra < 0;
    }
    // the held read's diagnostic (VPX_COMPACT_CHECK counters only): the nodes the last FeatureReadHeld on this thread made (its held features pressing)
    inline int &HeldPressing()
@@ -4162,6 +4307,29 @@ namespace CoreSurf
             adj.emplace_back(k, regNode[ef.ra]);
             adj.emplace_back(k, regNode[ef.rb]);
          }
+      if (ft.freeEdges > 0)   // build 1: a free line's joint between two pressing edges (the inside of its bend) is their pass: a corner hump, linked to both (P6Design 0)
+      {
+         thread_local std::vector<int> edgeNode;   // (by edge: its node, -1 none; the pressed ones reset after)
+         if (edgeNode.size() < (size_t)NE)
+            edgeNode.resize((size_t)NE, -1);
+         const int n0 = (int)nodes.size();
+         for (int x = 0; x < n0; x++)
+            if (nodeFeat[(size_t)x] >= NR && nodeFeat[(size_t)x] < NR + NE)
+               edgeNode[(size_t)(nodeFeat[(size_t)x] - NR)] = x;
+         int e0, e1;
+         for (const int i : found)
+            if (i >= NR + NE && i < GB && CornerFreeEdges(ft, i - NR - NE, e0, e1) && edgeNode[(size_t)e0] >= 0 && edgeNode[(size_t)e1] >= 0
+                && FeatNodeAt(o, i, kHeldHump, c, R, nd, dv))
+            {
+               const int k = (int)nodes.size();
+               addNode(i, nd);
+               adj.emplace_back(k, edgeNode[(size_t)e0]);
+               adj.emplace_back(k, edgeNode[(size_t)e1]);
+            }
+         for (int x = 0; x < n0; x++)
+            if (nodeFeat[(size_t)x] >= NR && nodeFeat[(size_t)x] < NR + NE)
+               edgeNode[(size_t)(nodeFeat[(size_t)x] - NR)] = -1;
+      }
       for (const int i : found)
          if (i < NR)
             regNode[i] = -1;
@@ -4188,9 +4356,25 @@ namespace CoreSurf
          regNode.resize(NR, -1);
       BarNode nd;
       V3 dv;
+      const int NE = (int)ft.edges.size();
+      thread_local std::vector<int> edgeNode;   // (build 1, a free line's corner hump: by edge its node, -1 none; the held edges reset after)
+      if (ft.freeEdges > 0 && edgeNode.size() < (size_t)NE)
+         edgeNode.resize((size_t)NE, -1);
       for (const int h : held)
       {
          const int i = h >> 2, role = h & 3;
+         if (role == kHeldHump && i >= NR + NE)   // build 1: a free line's corner hump, where both its edges press (held only when both are: HeldSetReach)
+         {
+            int e0, e1;
+            if (!CornerFreeEdges(ft, i - NR - NE, e0, e1) || edgeNode[(size_t)e0] < 0 || edgeNode[(size_t)e1] < 0 || !FeatTakeAt(o, i, role, c, R, nd, dv))
+               continue;
+            const int k = (int)nodes.size();
+            nodes.push_back(nd);
+            nodeFeat.push_back(i);
+            adj.emplace_back(k, edgeNode[(size_t)e0]);
+            adj.emplace_back(k, edgeNode[(size_t)e1]);
+            continue;
+         }
          if (role == kHeldHump)
          {
             const EdgeFeat &ef = ft.edges[(size_t)(i - NR)];
@@ -4207,12 +4391,16 @@ namespace CoreSurf
             continue;
          if (role == kHeldRegion)
             regNode[i] = (int)nodes.size();
+         else if (role == kHeldEdge && ft.freeEdges > 0)
+            edgeNode[(size_t)(i - NR)] = (int)nodes.size();
          nodes.push_back(nd);
          nodeFeat.push_back(i);
       }
       for (const int h : held)
          if ((h & 3) == kHeldRegion)
             regNode[h >> 2] = -1;
+         else if ((h & 3) == kHeldEdge && ft.freeEdges > 0)
+            edgeNode[(size_t)((h >> 2) - NR)] = -1;
       HeldPressing() = (int)nodes.size();
       FeatureReadTail(o, c, R, rho, out, nodes, nodeFeat, adj);
    }
@@ -4337,6 +4525,17 @@ namespace CoreSurf
             const V3 &a = o.vtx[ef.v0], &b = o.vtx[ef.v1];
             const V3 p = RubberContact::SegNearest(a, b, c), dv = c - p;
             const double d = dv.Length();
+            if (const double rr = ft.Round(i); rr > 0.0)   // build 1: a rounded edge (its ends the corners' spheres): the surface rr out, its distance d - rr (negative inside)
+            {
+               if (d - rr >= best || d <= 1e-12)
+                  return;
+               best = d - rr;
+               n = dv / d;
+               q = p + n * rr;
+               const int v = p.x == a.x && p.y == a.y && p.z == a.z ? ef.v0 : p.x == b.x && p.y == b.y && p.z == b.z ? ef.v1 : -1;
+               id = v >= 0 && ft.links.vCorner[v] >= 0 ? ft.links.vCorner[v] : i;
+               return;
+            }
             if (d >= best)
                return;
             best = d;
@@ -4476,7 +4675,8 @@ namespace CoreSurf
             d2 = dv.Dot(dv);
             role = kHeldCorner;
          }
-         if (!(d2 < lim2))
+         const double li = lim + ft.Round(i);   // (build 1: a rounded feature reaches R + rounding + reach; li == lim bit for bit at rounding 0)
+         if (!(d2 < li * li))
             continue;
          held.push_back(i * 4 + role);
          if (role != kHeldCorner)
@@ -4490,6 +4690,14 @@ namespace CoreSurf
             if (ef.rb >= 0 && mark[(size_t)ef.ra] != 0 && mark[(size_t)ef.rb] != 0)
                held.push_back((held[(size_t)x] & ~3) | kHeldHump);
          }
+      if (ft.freeEdges > 0)   // build 1: a free line's held corner whose two edges are held, as a hump too (FeatureRead's corner hump)
+         for (int x = 0; x < nOwn; x++)
+            if ((held[(size_t)x] & 3) == kHeldCorner)
+            {
+               int e0, e1;
+               if (CornerFreeEdges(ft, (held[(size_t)x] >> 2) - NR - NE, e0, e1) && mark[(size_t)(NR + e0)] != 0 && mark[(size_t)(NR + e1)] != 0)
+                  held.push_back((held[(size_t)x] & ~3) | kHeldHump);
+            }
       if (links != nullptr && !none)   // (the held set's links: an edge's held regions, a corner's held edges; a hump is its edge's)
       {
          for (int x = 0; x < nOwn; x++)
@@ -4498,7 +4706,7 @@ namespace CoreSurf
             if (role == kHeldEdge)
             {
                const EdgeFeat &ef = ft.edges[(size_t)(i - NR)];
-               if (mark[(size_t)ef.ra] != 0)
+               if (ef.ra >= 0 && mark[(size_t)ef.ra] != 0)   // (build 1: a free line's edge has no region)
                   links->push_back({ kFeatPiece + ef.ra, kFeatPiece + i });
                if (ef.rb >= 0 && mark[(size_t)ef.rb] != 0)
                   links->push_back({ kFeatPiece + ef.rb, kFeatPiece + i });
@@ -4515,7 +4723,7 @@ namespace CoreSurf
          links->erase(std::unique(links->begin(), links->end()), links->end());
       }
       for (const int h : held)
-         if ((h & 3) != kHeldCorner)
+         if ((h & 3) != kHeldCorner && (h >> 2) < NR + NE)   // (build 1: a corner hump is no region or edge)
             mark[(size_t)(h >> 2)] = 0;
       if (none)
          held.clear();
@@ -4632,7 +4840,13 @@ namespace CoreSurf
             w.featMs += o.feat.buildMs;
          }
          else if (x.pts != nullptr && !x.band)
+         {
             BuildTube(o, *x.pts, x.tubeR);
+            const auto fa = std::chrono::steady_clock::now();
+            BuildRubberFeatures(o, *x.pts, x.tubeR);   // build 1: its shape table (read only by VPX_TUBE_TABLE_CHECK)
+            o.feat.buildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fa).count();
+            w.rubberMs += o.feat.buildMs;
+         }
          else
             continue;   // a cord band: its own model (P6Design 1), not a held surface
          o.buildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
@@ -4770,8 +4984,9 @@ namespace CoreSurf
          else
          {
             const Tube &t = o.tube;
-            std::snprintf(buf, sizeof(buf), "Core surfaces: %s (%s): tube of %d segments, radius %.3f mm: %s r %.3f mm (points %.3f), fit/band %.3g, build %.2f ms", o.name.c_str(), o.kind.c_str(), t.segs, t.r * 1e3,
-                          t.torus ? "exact torus" : "pieces (capsules; not one circle)", t.a * 1e3, t.rc * 1e3, t.residBand, o.buildMs);   // (a = rc: through the points)
+            std::snprintf(buf, sizeof(buf), "Core surfaces: %s (%s): tube of %d segments, radius %.3f mm: %s r %.3f mm (points %.3f), fit/band %.3g, build %.2f ms; shape table (build 1): edges %d, corners %d, tree nodes %d, %.3f ms",
+                          o.name.c_str(), o.kind.c_str(), t.segs, t.r * 1e3, t.torus ? "exact torus" : "pieces (capsules; not one circle)", t.a * 1e3, t.rc * 1e3, t.residBand, o.buildMs,
+                          (int)o.feat.edges.size(), (int)o.feat.corners.size(), (int)o.feat.nodes.size(), o.feat.buildMs);   // (a = rc: through the points)
             rep.push_back(buf);
             tubes++;
             tori += t.torus;
@@ -4794,8 +5009,8 @@ namespace CoreSurf
       if (g_on >= 2)
          std::snprintf(chk, sizeof(chk), ", check %.1f ms, %ld samples: flat largest %.3g m (%.3g of the band), hole cylinders %.3g and rings %.3g of corner-to-side + fit band", w.checkMs, samples, worstFlat, worstFlatBand, worstCylRel, worstRingRel);
       std::snprintf(buf, sizeof(buf), "Core surfaces (core_surfaces %d): %d objects: faces %ld -> flat surfaces %ld (multi-face %ld), exact shapes from declared sizes only: hole rings %ld, hole wall cylinders %ld (faces replaced %ld, faces left within 0.5 mm of them %ld), pieces %ld; tubes %ld (exact tori from centrelines %ld); "
-                    "T-junction faces %ld; flat dev/band max %.3g; profiles %d (non-convex turns %ld); build %.1f ms%s",
-                    g_on, (int)w.objs.size(), faces, flats, multi, rings, cyl, replaced, left, pieces, tubes, tori, tj, worstDev, (int)w.profiles.size(), concave, w.buildMs, chk);
+                    "T-junction faces %ld; flat dev/band max %.3g; profiles %d (non-convex turns %ld); build %.1f ms (of it the rubbers' shape tables, build 1: %.3f ms)%s",
+                    g_on, (int)w.objs.size(), faces, flats, multi, rings, cyl, replaced, left, pieces, tubes, tori, tj, worstDev, (int)w.profiles.size(), concave, w.buildMs, w.rubberMs, chk);
       rep.push_back(buf);
       {
          std::string tot;   // the features' totals line, whole
