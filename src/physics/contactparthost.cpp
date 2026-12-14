@@ -129,7 +129,63 @@ RubberContact::TubeProbe ContactPartHost::ProbeNearest(const RubberContact::Ball
       pr.delta = -INFINITY;
       return pr;
    }
-   return m_part->ProbeNearest(c, bs.R);   // (the radius passed, not set: the part's ball, which the solver's reads use, is left as it was)
+   // a part with shape tables (GroupHeldMesh: hinge sides, drop target, stand-up): the one nearest read over table pieces (CoreSurf::FeatureNearestProbe, the statics' and rubbers'),
+   // each table in its own frame (GroupRestCentre: the centre where the part is now; GroupRestToWorld: the normal back), its own tree, the largest depth over its tables. A
+   // translating mesh with no feature object (GroupSlideMesh, the triangle path): its triangle read (SlideMesh::Nearest) at its rest-frame centre. Else the part's own geometry
+   // (ContactMovingPart::ProbeNearest). The radius passed, not set: the part's ball, which the solver's reads use, is left as it was
+   double rho = 0.0;
+   const bool tables = m_part->GroupHeldMesh(0, false, rho) != nullptr;
+   const SlideMesh *const slide = tables ? nullptr : m_part->GroupSlideMesh();
+   if (!tables && slide == nullptr)
+      return m_part->ProbeNearest(c, bs.R);
+   RubberContact::TubeProbe pr;
+   if (m_part->ProbeOff())   // (the one rule, as Probe: no surface)
+   {
+      pr.dist = INFINITY;
+      pr.delta = -INFINITY;
+      return pr;
+   }
+   if (slide != nullptr)
+   {
+      RubberContact::V3 cr;
+      m_part->GroupRestCentre(0, c, nullptr, cr);
+      GroupStep::Hit h;
+      slide->Nearest(cr, bs.R, h);
+      pr.seg = 0;
+      pr.normal = h.n;
+      pr.dist = bs.R - h.delta;
+      pr.point = c - h.n * pr.dist;
+      pr.rho = 0.0;
+      pr.delta = h.delta;
+      pr.overlap = h.delta > 0.0;
+      pr.reff = h.reff;
+      return pr;
+   }
+   double bestD = -INFINITY;
+   RubberContact::V3 bestN;
+   int surf = -1;
+   for (int sf = 0; sf < m_part->GroupSurfaces(); sf++)
+   {
+      const CoreSurf::Object *const o = m_part->GroupHeldMesh(sf, false, rho);
+      RubberContact::V3 cr;
+      m_part->GroupRestCentre(sf, c, nullptr, cr);
+      const RubberContact::TubeProbe nr = CoreSurf::FeatureNearestProbe(*o, bs, cr, rho, nullptr, RubberContact::V3(), 0.0);
+      const double d = nr.seg >= 0 ? nr.delta : -INFINITY;   // (no piece within bs.R: none)
+      if (surf < 0 || d > bestD)
+      {
+         bestD = d;
+         bestN = m_part->GroupRestToWorld(sf, nr.normal);
+         surf = sf;
+      }
+   }
+   pr.seg = surf;
+   pr.normal = bestN;
+   pr.dist = bs.R - bestD;
+   pr.point = c - bestN * pr.dist;
+   pr.rho = 0.0;
+   pr.delta = bestD;
+   pr.overlap = bestD > 0.0;
+   return pr;
 }
 
 void ContactPartHost::VelocityAt(const RubberContact::TubeProbe &pr, RubberContact::V3 &v, RubberContact::V3 &w) const

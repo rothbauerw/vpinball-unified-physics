@@ -117,42 +117,6 @@ namespace HingeModel
          pr.reff = best.reff;
          return pr;
       }
-      // the push-out's read at any radius: the nearest piece's true depth over every surface: the deepest piece's own depth and normal (ProbeTable's deepD, deepN; wireplan 3g),
-      // not the merged depth, which at R + reach sums every piece in reach. A piece's depth is R - its distance (exact at any R)
-      RubberContact::TubeProbe ProbeNearest(const V3 &c, const double R) const override
-      {
-         RubberContact::TubeProbe pr;
-         if (ProbeOff())   // (the one rule, as Probe)
-         {
-            pr.dist = INFINITY;
-            pr.delta = -INFINITY;
-            return pr;
-         }
-         double bestD = -INFINITY;
-         V3 bestN;
-         int surf = -1;
-         for (int sf = 0; sf < gp.Surfaces(); sf++)
-         {
-            GroupStep::Hit h;
-            double d = -INFINITY;   // (the nearest feature's own depth and normal, ProbeTable)
-            V3 n;
-            gp.ProbeSurface(sf, c, R, 0.0, h, &d, &n);
-            if (surf < 0 || d > bestD)
-            {
-               bestD = d;
-               bestN = n;
-               surf = sf;
-            }
-         }
-         pr.seg = surf;
-         pr.normal = bestN;
-         pr.dist = R - bestD;
-         pr.point = c - bestN * pr.dist;
-         pr.rho = 0.0;
-         pr.delta = bestD;
-         pr.overlap = bestD > 0.0;
-         return pr;
-      }
       void SurfaceVelocity(const V3 &point, V3 &v, V3 &w) const override
       {
          w = gp.E * gp.rate;
@@ -179,7 +143,7 @@ namespace HingeModel
       int GroupSurfaces() const override { return gp.Surfaces(); }
       void GroupProbe(const int surface, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, const bool startPressed) const override
       {
-         gp.ProbeSurface(surface, c, R, trial != nullptr ? trial[0] : 0.0, h, nullptr, nullptr, startPressed);   // (startPressed: build 3's table read, FeatureProbe's rule c)
+         gp.ProbeSurface(surface, c, R, trial != nullptr ? trial[0] : 0.0, h, startPressed);   // (startPressed: build 3's table read, FeatureProbe's rule c)
          h.off = false;   // (every read says whether it is off)
          if (!collidable)
          {
@@ -196,6 +160,7 @@ namespace HingeModel
          out = gp.BodyCentre(c, move != nullptr ? move[0] : 0.0);
          return true;
       }
+      V3 GroupRestToWorld(int, const V3 &v) const override { return gp.BodyToWorld(v, 0.0); }   // (the body frame at its angle now back to world)
       // link_windows on a wire shape (P3 code 2): the body-frame segment c0b -> c1b (GroupRestCentre at the step's start and end), HingeGroup::Part::LinkWindows (the tubes' kit)
       void GroupLinkWindows(const int surface, const V3 &c0b, const V3 &c1b, const double R, std::vector<RubberContact::LinkWindow> &out) const override
       {

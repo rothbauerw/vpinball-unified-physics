@@ -236,23 +236,12 @@ struct SlideMesh
       RubberContact::LinkWindowsMesh(tris, nb, cand, c0r, c1r, R, out);
    }
 
-   // Today's target probe (one copy): the nearest face over every face at cr
-   void Nearest(const V3 &cr, const double R, GroupStep::Hit &h, const GroupStep::NearList *const list = nullptr) const
+   // the triangle read's nearest face over every face at cr (on the triangle path, no feature object: Probe's not-pressed answer, CheckOnePeak's and the push-out's,
+   // ContactPartHost::ProbeNearest)
+   void Nearest(const V3 &cr, const double R, GroupStep::Hit &h) const
    {
       RubberContact::BallSI b;
       b.R = R;
-      if (feat != nullptr)   // surface split (brief_near): the nearest feature's distance and normal at cr, the fixed mesh's one copy (not the contact read's merged depth)
-      {
-         RubberContact::PeakTerms().clear();
-         if (list == nullptr || list->r < 0.0)   // (step 2b: no per-ball list: its own tree, counted)
-         {
-            CoreSurf::g_slideNoList[kind].fetch_add(1, std::memory_order_relaxed);
-            NearestOf(CoreSurf::FeatureNearestProbe(*feat, b, cr, edgeRho, nullptr, V3(), 0.0), R, h);   // (brief_radius: exact within R as passed, its own tree)
-         }
-         else   // (step 2b: the list where complete for R at cr (ListReach::Complete); else the tree: FeatureNearestProbe's own rule)
-            NearestOf(CoreSurf::FeatureNearestProbe(*feat, b, cr, edgeRho, &list->ids, list->c0, list->r), R, h);
-         return;
-      }
       NearestOf(RubberContact::ProbeTriangles(b, tris, all, edgeRho, cr), R, h);
    }
    // the answer as Nearest writes it: no patches; nothing found: the far normal, and no depth (-1 m) only for a read with no feature object to ask (the triangle path's seg -1, no
@@ -346,8 +335,16 @@ public:
    virtual RubberContact::TubeProbe Probe(const V3 &c) const = 0;
    // the push-out's read (ContactPartHost::ProbeNearest, contactsystem PushOut; ReadsDesign 1): the true gap g from c to the part's nearest surface where it is now, for a ball of
    // radius R, at any R (the push-out reads at R + its reach): delta = R - g, the normal at the nearest point toward the ball. A distance, never a sum over pressed pieces (a hinge
-   // part's union, a mesh's merged patches); the part's state (its ball) is not touched, so the solver's reads are unchanged. Each part its own geometry
-   virtual RubberContact::TubeProbe ProbeNearest(const V3 &c, double R) const = 0;
+   // part's union, a mesh's merged patches); the part's state (its ball) is not touched, so the solver's reads are unchanged. A part with shape tables (GroupHeldMesh: a hinge
+   // side, a drop target, a stand-up) is read by the host's one route over them, a translating mesh with no feature object by its triangle read (GroupSlideMesh); neither
+   // overrides this; a part with its own geometry overrides it. Default: no surface
+   virtual RubberContact::TubeProbe ProbeNearest(const V3 &, double) const
+   {
+      RubberContact::TubeProbe pr;
+      pr.dist = INFINITY;
+      pr.delta = -INFINITY;
+      return pr;
+   }
    virtual bool ProbeOff() const { return false; }   // reads piece 4: Probe answers 'no surface' (a part off or not solid: an infinite gap) without reading
    virtual void SurfaceVelocity(const V3 &point, V3 &v, V3 &w) const = 0;
    virtual int AdvanceAlone(double dt) = 0;
@@ -412,6 +409,9 @@ public:
    // a translating mesh (P3b pieces 2-3, SlideMesh): the ball's centre c in the surface's rest frame with the part's coordinates moved by move (null = where they are): c - s a; false =
    // no rest frame (the surface turns, or the part has none): its patches and windows stay world. And the link windows on the rest-frame segment c0r -> c1r (SlideMesh::LinkWindows)
    virtual bool GroupRestCentre(int, const V3 &, const double *, V3 &) const { return false; }
+   virtual V3 GroupRestToWorld(int, const V3 &v) const { return v; }   // a direction in that frame (where the part is now) back to world: a translating mesh's frame is the world's
+   // a translating mesh's SlideMesh (drop target, stand-up; null: none): the push-out's read of one with no feature object, its triangle read (SlideMesh::Nearest at GroupRestCentre)
+   virtual const SlideMesh *GroupSlideMesh() const { return nullptr; }
    virtual void GroupLinkWindows(int, const V3 &, const V3 &, double, std::vector<RubberContact::LinkWindow> &out) const { out.clear(); }
    virtual bool GroupCycleNear(int, const V3 &, double, double, double, GroupStep::NearList &, int &) const { return false; }   // the part finder: the cycle's list (GroupStep::Shape::CycleNear); the 5th: the part's surface move bound this cycle (SurfaceContact::lbMove)
    // the one held path (HeldReadDesign 2, P1a): a slide mesh read by its features hands the path (GroupStep::Shape, contactsystem.cpp SurfaceShape) its feature object and edge

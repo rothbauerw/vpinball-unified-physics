@@ -1203,10 +1203,11 @@ RubberContact::TubeProbe CoreSurf::HeldMeshRead(const CoreSurf::Object &o, const
    return FeaturePressed(o, bs, c, fa, &out);
 }
 // surface split (runs/2026-12-08-surface-split/brief_near.md): the nearest point of an object's features to the ball's centre c as a probe answer (FeatureNearest: distance and
-// normal; delta R - dist; reff by FeatReff), one copy for the fixed mesh's push-out read (ContactSurfaceHost::ProbeNearest, the ball's list) and the target's (SlideMesh::Nearest,
-// list nullptr: every feature of its own object). Not the contact read: a pressed answer there is a merged depth, not a distance (ModelStandards 6)
-// brief_radius: exact within bs.R (the push-out's R + reach as passed): the list where complete for bs.R at c (c0, r: the ball's query), else the object's tree (the target: list
-// nullptr, always its tree)
+// normal; delta R - dist; reff by FeatReff), one copy for the fixed mesh's push-out read (ContactSurfaceHost::ProbeNearest, the ball's list) and a moving part's shape tables'
+// (ContactPartHost::ProbeNearest: hinge sides, drop target, stand-up; list nullptr: every feature of its own object). Not the contact read: a pressed answer there is a merged
+// depth, not a distance (ModelStandards 6)
+// brief_radius: exact within bs.R (the push-out's R + reach as passed): the list where complete for bs.R at c (c0, r: the ball's query), else the object's tree (a moving part's
+// table: list nullptr, always its tree)
 RubberContact::TubeProbe CoreSurf::FeatureNearestProbe(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const double rho, const std::vector<int> *const list,
                                                        const RubberContact::V3 &c0, const double r)
 {

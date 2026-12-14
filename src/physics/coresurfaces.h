@@ -4851,10 +4851,9 @@ namespace CoreSurf
                                                const std::vector<int> *list = nullptr, const V3 &c0 = V3(), double r = 0.0);   // (step 2b: the ball's per-cycle list, complete within r of c0; nullptr: the tree)
    // the one held path's round read (HeldReadDesign 2, P1a; contactsurfacehost.cpp): a feature-read mesh's held pieces at c in its frame, FeatureReadHeld then the one tail
    RubberContact::TubeProbe HeldMeshRead(const Object &o, const RubberContact::BallSI &bs, const V3 &c, double rho, const std::vector<int> &held, std::vector<RubberContact::TubeProbe> &out);
-   // step 2b: a translating mesh's reads with no per-ball list (the push-out, a probe outside a group attempt), by the object's tree: [0] stand-up, [1] drop target (logged with the finder totals)
-   inline std::atomic<long long> g_slideNoList[2] { { 0 }, { 0 } };
-   // surface split (brief_near): the nearest point of an object's features to c as a probe answer (distance, normal, delta R - dist, reff), one copy for the fixed mesh's push-out
-   // read (ContactSurfaceHost::ProbeNearest, the ball's list) and the target's (SlideMesh::Nearest, list nullptr: every feature of its own object); contactsurfacehost.cpp
+   // step 2b: a translating mesh's contact reads with no per-ball list (a probe outside a group attempt), by the object's tree: [0] stand-up, [1] drop target (logged with the finder totals)
+   inline std::atomic<long long> g_slideNoList[2] { { 0 }, { 0 } };   // surface split (brief_near): the nearest point of an object's features to c as a probe answer (distance, normal, delta R - dist, reff), one copy for the fixed mesh's push-out
+   // read (ContactSurfaceHost::ProbeNearest, the ball's list) and a moving part's shape tables' (ContactPartHost::ProbeNearest, list nullptr: every feature of its own object); contactsurfacehost.cpp
    // (brief_radius: exact within bs.R; c0, r: the ball's query the list came from, unread with list nullptr)
    RubberContact::TubeProbe FeatureNearestProbe(const Object &o, const RubberContact::BallSI &bs, const V3 &c, double rho, const std::vector<int> *list, const V3 &c0, double r);
    void FeatureLinkWindowsShared(const Object &o, const V3 &c0, const V3 &c1, double r, std::vector<RubberContact::LinkWindow> &out);

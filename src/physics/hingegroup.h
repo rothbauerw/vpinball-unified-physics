@@ -98,14 +98,13 @@ namespace HingeGroup
          return tau;
       }
       // One contact's probe: only that side's wires and faces, the part at its angle now + dq
-      // deepD, deepN: the deepest piece's own depth and world normal (ProbeNearest's push-out read), else unused
       // the side's shape table read in full (ProbeTable, the one path); startPressed: FeatureProbe's (StaticSurfaceDesign 11.3 rule c)
-      void ProbeSurface(const int surface, const V3 &c, const double R, const double dq, Hit &h, double *const deepD = nullptr, V3 *const deepN = nullptr, const bool startPressed = false) const
+      void ProbeSurface(const int surface, const V3 &c, const double R, const double dq, Hit &h, const bool startPressed = false) const
       {
          const double th = q + dq;
          const V3 dn = Down(th), fr = Front(th), rel = c - A, cb(rel.Dot(E), rel.Dot(dn), rel.Dot(fr));
          BuildJoints();
-         ProbeTable(surface, cb, R, dn, fr, h, deepD, deepN, startPressed);
+         ProbeTable(surface, cb, R, dn, fr, h, startPressed);
          // the far test's floor (brief_aftercheck2 rule 5), read by it alone: an unlisted feature had its surface distance from c0 in the part frame at cycQ0 > R + reach + move; the ball
          // moved |c - c0| since and the part's chord at it at most move (CycleNear's), so its gap now > reach - |c - c0|
          if (nearNow != nullptr && nearNow->floorReach >= 0.0)
@@ -258,18 +257,12 @@ namespace HingeGroup
       }
       double TableMs() const { return tableMs; }   // (the load's cost of the side tables, ms)
       // the full read at cb (body frame at the trial angle, frame dn, fr): FeatureProbe over the cycle list (nearNow: its features, centre and room; none: the table's tree), then the
-      // extras (TableHit). deepD, deepN (the push-out's read): the nearest feature's own depth and world normal (FeatureNearestProbe, exact within R; none: -inf)
-      void ProbeTable(const int surface, const V3 &cb, const double R, const V3 &dn, const V3 &fr, Hit &h, double *const deepD, V3 *const deepN, const bool startPressed) const
+      // extras (TableHit)
+      void ProbeTable(const int surface, const V3 &cb, const double R, const V3 &dn, const V3 &fr, Hit &h, const bool startPressed) const
       {
          const CoreSurf::Object &o = tables[(size_t)surface];
          BallSI b;
          b.R = R;
-         if (deepD != nullptr)
-         {
-            const TubeProbe nr = CoreSurf::FeatureNearestProbe(o, b, cb, 0.0, nullptr, V3(), 0.0);
-            *deepD = nr.seg >= 0 ? nr.delta : -INFINITY;
-            *deepN = E * nr.normal.x + dn * nr.normal.y + fr * nr.normal.z;
-         }
          RubberContact::PeakTerms().clear();   // (the thread's read state, as ProbePatches: the read writes what it finds)
          RubberContact::OnePeak().s = 0.0;
          RubberContact::OwnTerms().clear();
@@ -484,6 +477,13 @@ namespace HingeGroup
          const double th = q + dq;
          const V3 dn = Down(th), fr = Front(th), rel = c - A;
          return V3(rel.Dot(E), rel.Dot(dn), rel.Dot(fr));
+      }
+      // a body-frame direction at angle q + dq back to world (BodyCentre's frame: E, Down, Front)
+      V3 BodyToWorld(const V3 &v, const double dq) const
+      {
+         const double th = q + dq;
+         const V3 dn = Down(th), fr = Front(th);
+         return E * v.x + dn * v.y + fr * v.z;
       }
       // link_windows (rule T) on a wire shape (P3 code 2): c0b -> c1b the ball's centre in the body frame at the step's start and end (RestCentre), taken straight between (the chord
       // of the true body-frame path, which the turn bends). The static tubes' kit: each joint within reach R + rho (the wire's radius)

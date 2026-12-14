@@ -122,6 +122,11 @@ play identical, trap 112 digits only; snapshot 0; cost not above today's.
   DONE P1b (lead 30, 2026-12-13, user OK): RubberContact::SphereGap (depth, normal, distance; 1e-12 m cutoff) is the one copy for ball pairs,
   autoplunger tines, static corners / humps and the step-start corner entries; each keeps its own fallback, drop test, reff and curvDist (a
   rubber joint keeps the tube law: it stands for a bent tube). Play byte-equal (Gorgar, stress, gate, Monster Bash fork). Next: P1c.
+  DONE P1c step 1 (lead 30, 2026-12-13, user OK): the push-out's nearest read for hinge sides, drop targets and stand-ups is the one table read
+  (FeatureNearestProbe in the part's frame, ContactPartHost::ProbeNearest; normal back by GroupRestToWorld); their own copies deleted; pair rows
+  through SphereGap; a slide mesh with no feature object keeps SlideMesh::Nearest's triangle read until that path is deleted. Byte-equal, route
+  shown called (TEMP log) on placed-overlap drives. Left: step 2, the pressed rows' merged depths (ContactSystem push-out ~3073-3080, a patch's
+  fold sum, not a distance); bat, Revolve parts, tines, disc keep their own nearest until P3-P5.
 - P2 rims (with the rounding size), grooves, curves held, the refusal deleted; cost re-measured on hole rims. The Sys7 cup stays parked until
   its landing fault (cupB: 134 halvings) is understood.
 - P3 flipper bat.  P4 jet skirt and ring, button cap, plunger and autoplunger tips (the star-tip check first).  P5 disc and turntable, cord

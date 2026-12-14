@@ -3055,7 +3055,7 @@ struct ContactSystemImpl
          // it is read again for its nearest point at R + reach (ProbeNearest, a distance: not the patch read, whose merged answer is the Hertz energy sum of every pressed peak,
          // which read 2-7 mm false depths at R + reach): if within, one row at its depth less the reach (R - distance, slack), its normal, gradient 1. A static host's nearest
          // read is over the query list at R + reach from x0 (a face outside it is farther than R from every place within the reach: never violated); a moving part's is its
-         // own geometry's true distance where it is now (ContactMovingPart::ProbeNearest; without it the step landed the ball on the part, the row went, and the next step
+         // own geometry's true distance where it is now (ContactPartHost::ProbeNearest: its shape tables, else its own ProbeNearest; without it the step landed the ball on the part, the row went, and the next step
          // put it back inside: 200 reads, FAILED, runs/2026-12-07-skirt-lead)
          const auto read = [&]() {
             rows.clear();
@@ -3091,12 +3091,13 @@ struct ContactSystemImpl
                   if (j == set[q] || (qb >= 0 && qb < q))   // (a pair of two set balls once)
                      continue;
                   const V3 cb = qb >= 0 ? x[(size_t)qb] : B.c;
-                  const V3 dv = x[(size_t)q] - cb;
-                  const double dist = dv.Length(), d = w.bs.R + B.bs.R - dist;
+                  double d, dist;
+                  V3 n;
+                  const bool has = RubberContact::SphereGap(x[(size_t)q], cb, w.bs.R + B.bs.R, d, n, dist);   // (the one ball-pair read)
                   const double al = PushPairAllowed(w.pb, B.pb);
-                  if (d <= al - reach || dist <= 1e-12)
+                  if (d <= al - reach || !has)
                      continue;
-                  rows.push_back({ q, qb, dv / dist, 1.0, d, al, nullptr });
+                  rows.push_back({ q, qb, n, 1.0, d, al, nullptr });
                }
             }
             // pushband (brief rules 1-2): each band span within the reach whose cord a set ball is not on at the last accepted state, one row: depth R + rc less the distance from

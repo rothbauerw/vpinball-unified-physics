@@ -281,29 +281,6 @@ namespace DropSimple
          pr.reff = h.reff;
          return pr;
       }
-      // the push-out's read at any radius: the nearest face over every face of the mesh where it is now (SlideMesh::Nearest at the probe's own rest-frame centre c - z a, as ProbeAt
-      // with no move), its true gap (ProbeTriangles, exact at any R), not the merged answer of every pressed patch
-      RubberContact::TubeProbe ProbeNearest(const V3 &c, const double R) const override
-      {
-         RubberContact::TubeProbe pr;
-         if (ProbeOff())   // (the one rule, as Probe)
-         {
-            pr.dist = INFINITY;
-            pr.delta = -INFINITY;
-            return pr;
-         }
-         GroupStep::Hit h;
-         gp.mesh.Nearest(c - gp.mesh.a * gp.z, R, h, gp.nearNow);   // (step 2b: the push-out is outside an attempt: null, the tree, counted)
-         pr.seg = 0;
-         pr.normal = h.n;
-         pr.dist = R - h.delta;
-         pr.point = c - h.n * pr.dist;
-         pr.rho = 0.0;
-         pr.delta = h.delta;
-         pr.overlap = h.delta > 0.0;
-         pr.reff = h.reff;
-         return pr;
-      }
       void SurfaceVelocity(const V3 &, V3 &v, V3 &w) const override
       {
          v = V3(0.0, 0.0, gp.rate);
@@ -377,6 +354,7 @@ namespace DropSimple
          out = c - gp.mesh.a * (gp.z + (move != nullptr ? move[0] : 0.0));
          return true;
       }
+      const SlideMesh *GroupSlideMesh() const override { return &gp.mesh; }
       // the one held path (HeldReadDesign 2, P1a): its feature object; a round's read off (down, waiting, not collidable): none, the full read says so
       const CoreSurf::Object *GroupHeldMesh(int, const bool round, double &rho) const override
       {
