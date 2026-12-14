@@ -142,6 +142,11 @@ play identical, trap 112 digits only; snapshot 0; cost not above today's.
   rule, user 12-14: no shape treated apart); P2c the cup's landing fault's mechanism, once the cup runs on the held read.
   DONE P2a (lead 30, 2026-12-14, user OK): CoreSurf::FeatCurvedAt, the full read's groove node, ring spans and curve node as one function per
   feature id (the held read's to call in P2b). Byte-equal on Gorgar, sw15 cup drives; stress table last-digit drift (trap 112). Next: P2b.
+  DONE P2b (lead 30, 2026-12-14, user OK; key [Contact] held_curves default 1, 0 = the refusal): grooves, curves and rings held by their box,
+  read by FeatCurvedAt (id-range dispatch), edge-groove links, check classes per kind with a ring's own Hessian and ktGrads compared. Check:
+  stress 2.1 M curve pieces + 4096 ring spans, 0 misses; Hole1 groove's records 65,536 reads, 0 misses; full reads -20 % (stress), -53 % (groove
+  lane). UNCHECKED: a groove's floor node (no test ball reaches a floor: the lane wall keeps it 8.13 U off the axis). Next: delete the key's 0
+  path on acceptance; P2c (the cup's declared shapes, the rounded rim, the landing fault).
 - P3 flipper bat.  P4 jet skirt and ring, button cap, plunger and autoplunger tips (the star-tip check first).  P5 disc and turntable, cord
   posts, plate tube.  P6 the remaining refusals (event mode, the record rules of section 1).
 

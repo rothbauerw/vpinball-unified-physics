@@ -6194,6 +6194,25 @@ namespace GroupStep
          for (int j = 0; j < a.np; j++)
             if (T(a.pk[j], b.pk[j]))
                return "pk";
+         // P2b: a ring's own store entries (HitPeaks::own, OwnTake: a term's own Hessian M, a patch's two grip slope entries ktGrads), a's entry x against b's y, each value relative
+         // to the larger of the two matrices' largest entries (a presence apart is T's or the patch geometry's)
+         const auto Own = [&](const int x, const int y) {
+            if (x < 0 || y < 0 || x >= a.pk.nOwn || y >= b.pk.nOwn)
+               return false;
+            const std::array<double, 9> &p = a.pk.own[(size_t)x], &q = b.pk.own[(size_t)y];
+            double sc = 0.0;
+            for (int e = 0; e < 9; e++)
+               sc = std::max(sc, std::max(std::fabs(p[e]), std::fabs(q[e])));
+            for (int e = 0; e < 9; e++)
+               if (!(std::fabs(p[e] - q[e]) <= 1e-12 * sc))
+                  return true;
+            return false;
+         };
+         if (a.np == 0 && Own(a.one.own, b.one.own))
+            return "own M";
+         for (int j = 0; j < a.np; j++)
+            if (Own(a.pk[j].own, b.pk[j].own))
+               return "own M";
          if (a.npat != b.npat || a.npc != b.npc)
             return "patches / pieces";
          for (int j = 0; j < a.npat; j++)
@@ -6209,6 +6228,8 @@ namespace GroupStep
                return "patch pieces";
             if (x.gk != y.gk || P(x.ga, y.ga) || P(x.gb, y.gb) || x.gc != y.gc || x.ktG != y.ktG || L(x.ktW, y.ktW) || L(x.ktS, y.ktS))
                return "patch geometry";
+            if (x.ktG >= 0 && (Own(x.ktG, y.ktG) || Own(x.ktG + 1, y.ktG + 1)))   // (P2b: a ring patch's grip slopes and its normal's slope, values)
+               return "ktGrads";
          }
          for (int j = 0; j < a.npc; j++)
          {
@@ -6269,10 +6290,26 @@ namespace GroupStep
          shape[it.s]->trial = nullptr;
          CpCount(nChk, 1, "compact reads checked against today's read", pfMs);
          CpCount(nCls[src][cls], 1, clsChk[src][cls], pfMs);
+         // P2b: the reads where either answer has a groove, curved-feature or ring-span piece pressed (its pressed nodes' kinds, ContactList::kGroove / kCurve / kRing), counted
+         // by kind beside the classes (a read with several kinds in each)
+         static std::atomic<long long> nKind[3], nMissKind[3];
+         static const char *const kindChk[3] = { "compact reads checked, piece kind groove", "compact reads checked, piece kind curve", "compact reads checked, piece kind ring span" };
+         static const char *const kindMiss[3] = { "check misses, piece kind groove", "check misses, piece kind curve", "check misses, piece kind ring span" };
+         int kinds = 0;
+         for (int j = 0; j < hc.nn; j++)
+            kinds |= hc.nd[j].kind >= ContactList::kGroove && hc.nd[j].kind <= ContactList::kRing ? 1 << (hc.nd[j].kind - ContactList::kGroove) : 0;
+         for (int j = 0; j < l.nn; j++)
+            kinds |= l.nd[j].kind >= ContactList::kGroove && l.nd[j].kind <= ContactList::kRing ? 1 << (l.nd[j].kind - ContactList::kGroove) : 0;
+         const auto kindCount = [&](std::atomic<long long> *n, const char *const *what) {
+            for (int x = 0; x < 3; x++)
+               CpCount(n[x], (kinds >> x) & 1, what[x], pfMs);
+         };
+         kindCount(nKind, kindChk);
          if (cls == 1)
          {
             if (l.delta > 0.0)
             {
+               kindCount(nMissKind, kindMiss);
                CpCount(nMissCls[src][1], 1, clsMiss[src][1], pfMs);
                const long long c = ++nMiss;
                if (c <= 20 || (c & (c - 1)) == 0)
@@ -6312,6 +6349,7 @@ namespace GroupStep
             {
                fld = "entries";
                CpCount(nEntMiss, 1, "check misses, step-start entries (held lacks one within the reach, or has one today lacks)", pfMs);
+               kindCount(nMissKind, kindMiss);
             }
             const long long c = nEntOff.load();
             if (off > 0 && (fld != nullptr || c <= 10 || (c & (c - 1)) == 0))
@@ -6323,6 +6361,7 @@ namespace GroupStep
          }
          if (fld != nullptr)
          {
+            kindCount(nMissKind, kindMiss);
             CpCount(nMissCls[src][cls], 1, clsMiss[src][cls], pfMs);
             const long long c = ++nMiss;
             if (c <= 20 || (c & (c - 1)) == 0)   // (the first 20, then running totals at 2^n)

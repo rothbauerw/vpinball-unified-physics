@@ -3928,7 +3928,8 @@ namespace CoreSurf
       return dd > 0.0 ? (c - a).Dot(d) / dd : -1.0;
    }
    // held read for any number of features (runs/2026-12-11-cup-cost/heldplan.md 3, piece A): a held feature's role, the node kind it makes in FeatureRead, in the read's node order
-   // (regions, edges, corners, then humps; grooves and curves are never held). Packed into a record's list as id * 4 + role
+   // (regions, edges, corners, then humps; P2b, [Contact] held_curves: grooves and curves after the corners, taken by id range, their role bits unread). Packed into a record's
+   // list as id * 4 + role
    enum HeldRole { kHeldRegion = 0, kHeldEdge = 1, kHeldCorner = 2, kHeldHump = 3 };
    // feature i's node at c in its role (FeatureRead's per-kind arithmetic, the one copy: the full read calls it after its tests, the held read with none): false where the read
    // drops it (a region, edge or corner: dist >= R or <= 1e-12; a hump: dist <= 1e-12 or not pressed). dv: c less the nearest point (an edge's, a corner's, a hump's)
@@ -4395,12 +4396,13 @@ namespace CoreSurf
    // the held read (heldplan 3c; brief_heldA2: the set taken once per cycle): FeatureRead over the held features only (held: id * 4 + role in the read's node order,
    // CoreSurf::HeldSetReach), each node with its own test (FeatTakeAt, the full read's per-kind code), a hump where both its regions press this round, then the full read's own
    // tail (MergeBars, Finish, the patches); no list walk, no box test (a feature makes a node only within R of c, where its box is too): the same answer as FeatureRead at every c
-   // within the cycle's reach of the set's centre (no feature off the set comes within R there; the check mode compares it)
+   // within the cycle's reach of the set's centre (no feature off the set comes within R there; the check mode compares it). P2b: a held groove or curved feature (id >= GrooveBase,
+   // taken by id range before any role) by FeatCurvedAt, the full read's one copy (its own tests; a ring's spans found again at c every read)
    inline void FeatureReadHeld(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, const std::vector<int> &held)
    {
       using RubberContact::BarNode;
       const Features &ft = o.feat;
-      const int NR = (int)ft.regions.size();
+      const int NR = (int)ft.regions.size(), GB = ft.GrooveBase();
       FeatAnswerClear(out);
       thread_local std::vector<int> regNode, nodeFeat;
       thread_local std::vector<BarNode> nodes;
@@ -4420,6 +4422,11 @@ namespace CoreSurf
       for (const int h : held)
       {
          const int i = h >> 2, role = h & 3;
+         if (i >= GB)   // P2b: a groove or curved feature, by id (FeatCurvedAt: a groove's node, a curve's ring spans or node)
+         {
+            FeatCurvedAt(o, i, c, R, rho, out, nodes, nodeFeat);
+            continue;
+         }
          if (role == kHeldHump && i >= NR + NE)   // build 1: a free line's corner hump, where both its edges press (held only when both are: HeldSetReach)
          {
             int e0, e1;
@@ -4690,22 +4697,26 @@ namespace CoreSurf
    // held whose two regions are held, as a hump too. No count limit. A region with a top rim (Region::over: its curve decides near the rim) by its plane distance (no more than its
    // distance). Exact: a feature makes a node only within R of the centre c (its distance, 1-Lipschitz in c), so at every c within reach of c0 no feature off the set presses,
    // and each round runs each held feature's own test (FeatTakeAt); the list holds every feature within R + reach of c0 (its query's extent is at least reach). Dead edges and
-   // corners are left out (the full read skips them). False (held cleared): no list, or a groove or curved feature's box within R + reach of c0 (never held: the full read reads it)
-   // links (contact identity 2b-1 matching by adjacency, brief_cidp2b1m; optional): the held set's links, each held edge with each of its held regions and each held corner
-   // with each of its held edges, as read piece ids (kFeatPiece + id, smaller first, sorted; ContactList::HeldLinks); cleared first, none where false
+   // corners are left out (the full read skips them). P2b (curves, [Contact] held_curves 1): a groove or curved feature (every hole rim and wall, rim loop, author cylinder
+   // and cone) is held where its box is within R + reach of c0 (the full read admits it by its box within R of c: the box is its lower bound, HeldReadDesign 2), in the list's
+   // id order (after the corners, before the humps: the full read's node order); its role bits are a corner's and never read (FeatureReadHeld and the loops below take it by
+   // id range, i >= GrooveBase, before any role). False (held cleared): no list; curves 0 (today): also a groove or curved feature's box within R + reach of c0 (never held)
+   // links (contact identity 2b-1 matching by adjacency, brief_cidp2b1m; optional): the held set's links, each held edge with each of its held regions and its held groove
+   // (P2b: FeatureLinkWindows' edge-groove link), and each held corner with each of its held edges, as read piece ids (kFeatPiece + id, smaller first, sorted;
+   // ContactList::HeldLinks); cleared first, none where false
    inline bool HeldSetReach(const Object &o, const V3 &c0, const double R, const double reach, const std::vector<int> *const list, std::vector<int> &held,
-                            std::vector<std::pair<int, int>> *const links = nullptr)
+                            std::vector<std::pair<int, int>> *const links = nullptr, const bool curves = false)
    {
       held.clear();
       if (links != nullptr)
          links->clear();
       const Features &ft = o.feat;
-      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size(), GB = ft.GrooveBase();
+      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size(), GB = ft.GrooveBase(), CB = ft.CurveBase();
       if (list == nullptr || !(R > 0.0) || !(reach >= 0.0))
          return false;
-      thread_local std::vector<char> mark;   // (by region and edge id: held; cleared after)
-      if (mark.size() < (size_t)(NR + NE))
-         mark.resize((size_t)(NR + NE), 0);
+      thread_local std::vector<char> mark;   // (by region, edge and groove id: held; corners never marked; cleared after)
+      if (mark.size() < (size_t)CB)
+         mark.resize((size_t)CB, 0);
       const double lim = R + reach, lim2 = lim * lim;
       bool none = false;
       thread_local std::vector<int> lineHeld;   // (build 3: a hinge's held shared lines, appended after the crease humps)
@@ -4716,10 +4727,17 @@ namespace CoreSurf
          FeatureBox(o, i, lo, hi);
          if (!(RubberContact::BoxD2(lo, hi, c0) < lim2))   // (its box holds it: the feature is no nearer)
             continue;
-         if (i >= GB)   // (a groove or curved feature in reach: no record)
+         if (i >= GB)   // (a groove or curved feature in reach: P2b held by its box (read by FeatCurvedAt, its own tests); curves 0: no record)
          {
-            none = true;
-            break;
+            if (!curves)
+            {
+               none = true;
+               break;
+            }
+            held.push_back(i * 4 + kHeldCorner);
+            if (i < CB)
+               mark[(size_t)i] = 1;
+            continue;
          }
          if (i >= NR && ft.Dead(i))
             continue;
@@ -4779,7 +4797,7 @@ namespace CoreSurf
          held.insert(held.end(), lineHeld.begin(), lineHeld.end());
       if (ft.freeEdges > 0)   // build 1: a free line's held corner whose two edges are held, as a hump too (FeatureRead's corner hump)
          for (int x = 0; x < nOwn; x++)
-            if ((held[(size_t)x] & 3) == kHeldCorner)
+            if ((held[(size_t)x] & 3) == kHeldCorner && (held[(size_t)x] >> 2) < GB)
             {
                int e0, e1;
                if (CornerFreeEdges(ft, (held[(size_t)x] >> 2) - NR - NE, e0, e1) && mark[(size_t)(NR + e0)] != 0 && mark[(size_t)(NR + e1)] != 0)
@@ -4797,8 +4815,10 @@ namespace CoreSurf
                   links->push_back({ kFeatPiece + ef.ra, kFeatPiece + i });
                if (ef.rb >= 0 && mark[(size_t)ef.rb] != 0)
                   links->push_back({ kFeatPiece + ef.rb, kFeatPiece + i });
+               if (const int g = ft.links.gEdge[(size_t)(i - NR)]; g >= 0 && mark[(size_t)(GB + g)] != 0)   // (P2b: a groove's rim or end edge to its held groove, as FeatureLinkWindows)
+                  links->push_back({ kFeatPiece + i, kFeatPiece + GB + g });
             }
-            else if (role == kHeldCorner)
+            else if (role == kHeldCorner && i < GB)
             {
                const int k = i - NR - NE;
                for (int y = ft.links.cOff[(size_t)k]; y < ft.links.cOff[(size_t)k + 1]; y++)
@@ -4810,7 +4830,7 @@ namespace CoreSurf
          links->erase(std::unique(links->begin(), links->end()), links->end());
       }
       for (const int h : held)
-         if ((h & 3) != kHeldCorner && (h >> 2) < NR + NE)   // (build 1: a corner hump is no region or edge)
+         if (((h & 3) != kHeldCorner && (h >> 2) < NR + NE) || ((h >> 2) >= GB && (h >> 2) < CB))   // (build 1: a corner hump is no region or edge; P2b: a held groove)
             mark[(size_t)(h >> 2)] = 0;
       if (none)
          held.clear();
