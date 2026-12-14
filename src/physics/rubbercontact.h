@@ -1139,7 +1139,23 @@ namespace RubberContact
       double bLo = 0.0, bHi = 0.0;
       std::shared_ptr<const RimLoop> loop;   // kind 4 (brief_ring2 L1): its loop (built at load, shared by copies; never changed after)
       int tag = 0;   // a label only (VPX_GROUP_JAC_FILE's contact words; no law reads it): kind 0, 1 an author shape's end ring, 2 a ring two author shapes share (P1e join); 0 a cut's
+      // the arc's ends as unit vectors in (e1, e2): (cos a0, sin a0) and (cos(a0 + da), sin(a0 + da)), set once by CurveSetEnds when the shape enters its feature table
+      // (CoreSurf::PutCurve, after a0 / da are final): the arc test and the off-arc foot read them, so no read takes an angle (one shared speed-up; lead 32 brief_noang)
+      double u0x = 1.0, u0y = 0.0, u1x = 1.0, u1y = 0.0;
    };
+   inline void CurveSetEnds(CurveShape &s)
+   {
+      s.u0x = std::cos(s.a0);
+      s.u0y = std::sin(s.a0);
+      s.u1x = std::cos(s.a0 + s.da);
+      s.u1y = std::sin(s.a0 + s.da);
+   }
+   // the load-time check of the ends (brief_noang item 1): true when they differ from cos / sin of a0, a0 + da by more than 1e-15 (a0 / da written after CurveSetEnds)
+   inline bool CurveEndsOff(const CurveShape &s)
+   {
+      return std::abs(s.u0x - std::cos(s.a0)) > 1e-15 || std::abs(s.u0y - std::sin(s.a0)) > 1e-15 || std::abs(s.u1x - std::cos(s.a0 + s.da)) > 1e-15
+          || std::abs(s.u1y - std::sin(s.a0 + s.da)) > 1e-15;
+   }
    // a curved feature's foot at c: q its nearest point, f = |c - q| (a wall: a - rho), n (surface -> c), the node's r, t and k2' (BarNode), the surface's principal curvatures for
    // the Hertz radius (k1s across, k2s along, + convex toward the ball; a sharp edge's across left to the caller's blend over the side normals nf[0 .. nSide)), cone: c inside its
    // normal cone (an edge: every side's test; a wall: on its open side)
@@ -1174,15 +1190,45 @@ namespace RubberContact
    // P1d (arcs): c's azimuth in a shape's frame lies in its arc a0 .. a0 + da (a whole shape: always; within kRingAxis of the axis e1's azimuth). The one arc test (brief_dedup2
    // row 8): CurveFootOf, CurveDecides, RingSpansOf, CurveRingAt
    // (the arc a0 .. a0 + da given: one part of the shape's circle, CurveFootOf's arc)
+   // (brief_noang: no angle per read) c's direction p = (px, py) in (e1, e2) against the ends' unit vectors u0, u1 by the half-planes they bound: an arc up to pi is the
+   // intersection of the side ahead of u0 (cross(u0, p) >= 0) and the side behind u1 (cross(p, u1) >= 0); a longer arc their union. Same set as the azimuth's offset from a0
+   // within da (ends included); p need not be unit (only signs)
+   inline bool CurveInArcP(const double px, const double py, const double u0x, const double u0y, const double u1x, const double u1y, const double da)
+   {
+      if (da >= 6.283185307179586 - 1e-12)
+         return true;
+      const bool ahead = u0x * py - u0y * px >= 0.0, behind = px * u1y - py * u1x >= 0.0;
+      return da <= 3.141592653589793 ? ahead && behind : ahead || behind;
+   }
+   // c's direction in the shape's frame (on the axis, within kRingAxis: e1's, as the foot's axis limit)
+   inline void CurveDirOf(const CurveShape &s, const V3 &c, double &px, double &py)
+   {
+      const V3 dc = c - s.c;
+      px = dc.Dot(s.e1);
+      py = dc.Dot(s.e2);
+      if (!(std::sqrt(px * px + py * py) > kRingAxis))
+      {
+         px = 1.0;
+         py = 0.0;
+      }
+   }
+   // (the arc a0 .. a0 + da given: a closed edge's part, CurveArcOf, the push-out only: its ends' cos / sin here)
    inline bool CurveInArc(const CurveShape &s, const V3 &c, const double a0, const double da)
    {
       if (da >= 6.283185307179586 - 1e-12)
          return true;
-      const V3 dc = c - s.c;
-      const double dx = dc.Dot(s.e1), dy = dc.Dot(s.e2);
-      return CurveAngOff(std::sqrt(dx * dx + dy * dy) > kRingAxis ? std::atan2(dy, dx) : 0.0, a0) <= da;
+      double px, py;
+      CurveDirOf(s, c, px, py);
+      return CurveInArcP(px, py, std::cos(a0), std::sin(a0), std::cos(a0 + da), std::sin(a0 + da), da);
    }
-   inline bool CurveInArc(const CurveShape &s, const V3 &c) { return CurveInArc(s, c, s.a0, s.da); }
+   inline bool CurveInArc(const CurveShape &s, const V3 &c)   // the shape's own arc: its stored ends (CurveSetEnds)
+   {
+      if (s.da >= 6.283185307179586 - 1e-12)
+         return true;
+      double px, py;
+      CurveDirOf(s, c, px, py);
+      return CurveInArcP(px, py, s.u0x, s.u0y, s.u1x, s.u1y, s.da);
+   }
    // P1c step 3 (brief_p1c3, the push-out's rows): an edge that closes on itself (a whole circle edge, kind 0; a rim loop, kind 4) as kClosedArcs equal arcs, each its own nearest
    // point clamped to its arc (CurveFootOf with the arc). The circle is the union of its arcs, so every arc's distance >= R is exactly the circle's >= R (the same free places);
    // the arcs around the axis give a distance on every side, where the whole circle's one foot jumps across the axis as c crosses it
@@ -1334,16 +1380,26 @@ namespace RubberContact
       }
       const V3 dc = c - s.c;
       const double dx = dc.Dot(s.e1), dy = dc.Dot(s.e2), rho = std::sqrt(dx * dx + dy * dy);   // (part G2: in its frame; the world's for a cut)
-      double phi = rho > kRingAxis ? std::atan2(dy, dx) : 0.0;   // (brief_axis: on the axis every azimuth at one distance: e1's)
-      const double a0 = arc != nullptr ? arc->lo : s.a0, da = arc != nullptr ? arc->span : s.da;
-      if (!CurveInArc(s, c, a0, da))
+      // (brief_noang: no angle per read) the foot's azimuth as its cos / sin: c's direction dx / rho, dy / rho (brief_axis: on the axis every azimuth at one distance: e1's)
+      const bool onAxis = !(rho > kRingAxis);
+      double cphi = onAxis ? 1.0 : dx / rho, sphi = onAxis ? 0.0 : dy / rho;
+      const double da = arc != nullptr ? arc->span : s.da;
+      if (da < k2Pi - 1e-12)
       {
-         if (!ends || s.kind != 0)
-            return false;
-         const double off = CurveAngOff(phi, a0);
-         phi = off - da < k2Pi - off ? a0 + da : a0;   // (the nearer end)
+         // the arc's ends: the shape's stored ones; a closed edge's part (CurveArcOf, the push-out): its own, cos / sin here
+         const double u0x = arc != nullptr ? std::cos(arc->lo) : s.u0x, u0y = arc != nullptr ? std::sin(arc->lo) : s.u0y;
+         const double u1x = arc != nullptr ? std::cos(arc->lo + da) : s.u1x, u1y = arc != nullptr ? std::sin(arc->lo + da) : s.u1y;
+         const double px = onAxis ? 1.0 : dx, py = onAxis ? 0.0 : dy;   // (the test on c's unscaled direction, as CurveInArc's: one answer for every reader of the arc)
+         if (!CurveInArcP(px, py, u0x, u0y, u1x, u1y, da))
+         {
+            if (!ends || s.kind != 0)
+               return false;
+            const bool to1 = u1x * px + u1y * py > u0x * px + u0y * py;   // (the nearer end: the smaller angle to c's direction; a tie: a0's, as before)
+            cphi = to1 ? u1x : u0x;
+            sphi = to1 ? u1y : u0y;
+         }
       }
-      const V3 er = s.e1 * std::cos(phi) + s.e2 * std::sin(phi), ep = s.e2 * std::cos(phi) - s.e1 * std::sin(phi), ez = s.u;
+      const V3 er = s.e1 * cphi + s.e2 * sphi, ep = s.e2 * cphi - s.e1 * sphi, ez = s.u;
       if (s.kind == 0)
       {
          o.q = V3(s.c.x, s.c.y, s.c.z) + er * s.a;

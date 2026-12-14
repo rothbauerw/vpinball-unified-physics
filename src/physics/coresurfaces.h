@@ -1148,6 +1148,7 @@ namespace CoreSurf
    inline int PutCurve(Features &ft, const RubberContact::CurveShape &s, const int ri)
    {
       ft.curves.push_back(s);
+      RubberContact::CurveSetEnds(ft.curves.back());   // (brief_noang: the arc's ends as unit vectors, once, here where every curved feature enters its table after its a0 / da are final)
       ft.curveRim.push_back(ri);
       return (int)ft.curves.size() - 1;
    }
@@ -5406,6 +5407,7 @@ namespace CoreSurf
       int fMaxOut = 0;
       double fOutSum = 0.0, fWorst = 0.0, fWorstBand = 0.0;
       size_t fBytes = 0;
+      long fCurves = 0, fEndsOff = 0;   // (brief_noang item 1) the curved features, and those whose stored arc ends differ from cos / sin of a0, a0 + da by > 1e-15 (must be 0)
       std::map<std::string, long> fMismBy;
       for (const Object &o : w.objs)
       {
@@ -5490,6 +5492,9 @@ namespace CoreSurf
                fMaxOut = std::max(fMaxOut, ft.maxOutline);
                fOutSum += ft.meanOutline * (double)ft.regions.size();
                fBytes += ft.bytes;
+               fCurves += (long)ft.curves.size();
+               for (const RubberContact::CurveShape &cs : ft.curves)
+                  fEndsOff += RubberContact::CurveEndsOff(cs) ? 1 : 0;
                fUnclosed += ft.unclosed + ft.noRegion;
                fSamples += ft.samples;
                fMism += ft.kindMism;
@@ -5561,6 +5566,7 @@ namespace CoreSurf
                tot += "]";
             tot += ", (c) index misses + differences " + std::to_string(fMiss);
          }
+         tot += "; curve ends (brief_noang): " + std::to_string(fCurves) + " curved features, ends off cos / sin of a0, a0 + da by > 1e-15: " + std::to_string(fEndsOff);
          rep.push_back(tot);
       }
       if (g_meshCurves)   // author shapes P1a: totals always; one line per shape and per rejected group with VPX_MESH_SHAPE_LOG=1
