@@ -4072,6 +4072,227 @@ namespace CoreSurf
    }
    inline void FeatureReadTail(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, const std::vector<RubberContact::BarNode> &nodes,
                                const std::vector<int> &nodeFeat, const std::vector<std::pair<int, int>> &adj);
+   // groove or curved feature i's nodes at c (FeatureRead's per-kind code for these kinds, the one copy, beside FeatTakeAt; P2a): a groove where it holds c (piece 5a); a curve's
+   // ring spans where CurveRingAt (each touching span one node with its own term, its out.rings entry and its per-node ringDk / ringKtW / ringKtWg / ringDkg), else its node where
+   // c's foot is on it and c inside its normal cone. Appended to the read's nodes and nodeFeat (the full read calls it for its grooves, then for its curves: the read's order)
+   inline void FeatCurvedAt(const Object &o, const int i, const V3 &c, const double R, const double rho, FeatAnswer &out, std::vector<RubberContact::BarNode> &nodes,
+                            std::vector<int> &nodeFeat)
+   {
+      const Features &ft = o.feat;
+      const int GB = ft.GrooveBase(), CB = ft.CurveBase();
+      const auto add = [&](const int id, const double dist, const V3 &n, const int order, const double r, const V3 &t, const double k2 = 0.0) {
+         nodes.push_back({ R - dist, n, order, r, t, k2 });
+         nodeFeat.push_back(id);
+      };
+      if (i < CB)   // piece 5a: a groove, where it holds c: depth rho + R - Rg, normal toward the axis, turning about it at -rho (lead decisions 2, 4)
+      {
+         const GrooveFeat &g = ft.grooves[i - GB];
+         double s, rho;
+         V3 m;
+         if (!g.Foot(c, s, rho, m) || !g.HoldsAt(s, m) || !(rho + R - g.Rg > 0.0))
+            return;
+         add(i, g.Rg - rho, m * -1.0, 0, -rho, g.u);
+         return;
+      }
+      // surface bundle B: a curved feature, where c's foot is on it and c inside its normal cone (one contact per pressing direction; D1: r, t, k2')
+      const RubberContact::CurveShape &cs = ft.curves[i - CB];
+      if (RubberContact::CurveRingAt(cs, c))   // (P1c: an author's cone on its concave side, settled 3) ring contact (StaticSurfaceDesign 8 R1-R5): a circle edge (brief_ring2 L: a rim loop; K: a cone) is a line: each touching span one contact, the line law summed over its Gauss nodes (3 per half span)
+      {
+         RubberContact::RingSpan sp[RubberContact::kRingSpans];
+         bool fail = false;
+         thread_local std::vector<RubberContact::RingNode> rn;
+         rn.clear();
+         const int ns = RubberContact::RingSpansOf(cs, c, R, sp, rn, fail);
+         if (fail && o.coneFail.v.fetch_add(1) == 0)   // (brief_ring2 K, rule 8: a cone span's Newton not converged: counted, logged and shown once)
+         {
+            PLOGW << "static_curves: object " << o.name << ": a cone's span end (closed form in cos(azimuth)) had a negative discriminant or a root outside its range at c (" << c.x << ", " << c.y << ", " << c.z
+                  << "): the root clamped (counted)";
+            g_coneFailNew.store(true);
+         }
+         // brief_ringgrad (lead 26, user OK 12-08): the stored energy per kH s25 = (1/0.4) sum_k c W_k delta_k^2 (the line law, contactlaw.h) over the span's Gauss nodes,
+         // c = LineC(1, R): the fade held per touch (P6Design C12) through the hit's reff (the span's fade radius at its deepest node: probeOf below; held from touch start by the
+         // surface's held radius, the energy then 0.4 kH(reff) s25); no per-node live fade. Force = -kH grad(0.4 s25), its gradient exact: each node's motion through its span's
+         // ends (RingEnd: a free end by its implicit form, a cut end fixed) enters by the chain rule; m = Hess(0.4 s25) = 0.4 d(grad s25)/dc, symmetric
+         const double reffRef = R, cL = ContactLaw::LineC(1.0, R);
+         static const double gtq[3] = { -0.7745966692414834, 0.0, 0.7745966692414834 }, gwq[3] = { 5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0 };
+         // the span's fade radius: today's edge blend across against its nearer side's face (FeatReff's rule for a sharp curved edge) at node nd; a cone: none (reff R)
+         const auto nodeReff = [&](const RubberContact::RingNode &nd) { return RingNodeReff(cs, nd, c, R, rho); };
+         // a span's stored s25 at another centre (the gate's central difference, VPX_GROUP_JAC_MODE=1): the same read, span j; NaN where the read's spans differ
+         const auto s25At = [&](const V3 &c2, const int j, const int ns0) {
+            thread_local std::vector<RubberContact::RingNode> rn2;
+            rn2.clear();
+            RubberContact::RingSpan sp2[RubberContact::kRingSpans];
+            bool f2 = false;
+            if (RubberContact::RingSpansOf(cs, c2, R, sp2, rn2, f2) != ns0)
+               return std::numeric_limits<double>::quiet_NaN();
+            double s = 0.0;
+            for (int k = 0; k < sp2[j].nn; k++)
+            {
+               const RubberContact::RingNode &nd = rn2[(size_t)(sp2[j].n0 + k)];
+               if (nd.delta > 0.0 && nd.f > 1e-12 && nd.W > 0.0)
+                  s += ContactLaw::LineV(cL, nd.W, nd.delta) / 0.4;
+            }
+            return s;
+         };
+         for (int j = 0; j < ns; j++)
+         {
+            const RubberContact::RingSpan &S = sp[j];
+            FeatAnswer::Ring rg;
+            rg.feat = i;
+            rg.span = j;
+            rg.reffRef = reffRef;
+            rg.n0 = (int)out.ringDk.size();
+            rg.nn = S.nn;
+            // a closed circle or cone (every azimuth touching): its nodes sit at fixed angles from the ball's azimuth, so s25 is a function of (rho, z) alone; its Hessian
+            // by that form (below), free of the azimuth's 1 / rho
+            const bool sym = S.closed && cs.kind != 4;
+            double s25 = 0.0, m[9] = {}, vcc[9] = {}, dMax = 0.0;
+            V3 G;   // grad(0.4 s25)
+            int deep = -1;
+            const auto addOuter = [](double *a, const V3 &x, const V3 &y, const double k) {   // a += k x y^T
+               for (int p = 0; p < 3; p++)
+                  for (int q = 0; q < 3; q++)
+                     a[3 * p + q] += k * RubberContact::V3c(x, p) * RubberContact::V3c(y, q);
+            };
+            for (int k = 0; k < S.nn; k++)
+            {
+               const RubberContact::RingNode &nd = rn[(size_t)(S.n0 + k)];
+               out.ringDk.push_back(0.0);
+               out.ringKtW.push_back(0.0);
+               out.ringKtWg.push_back(V3());
+               out.ringDkg.push_back(V3());
+               if (!(nd.delta > 0.0) || !(nd.f > 1e-12) || !(nd.W > 0.0))
+                  continue;
+               if (nd.delta > dMax)
+               {
+                  dMax = nd.delta;
+                  deep = S.n0 + k;
+               }
+               // the node: V = cL w hw e(th, c), e = J delta^2, delta = R - sqrt(h); th = al A + be B, hw = (B - A) / 2 (al, be = (1 -+ g) / 2)
+               RubberContact::RingLoc Lc;
+               RubberContact::RingLocAt(cs, nd.seg, cs.kind == 4 ? nd.u : nd.th, c, Lc);
+               const double f = nd.f, i2f = 0.5 / f, i4f3 = 0.25 / (f * f * f), dl = nd.delta, J = Lc.J;
+               const double dT = -Lc.hT * i2f, dTT = -(Lc.hTT * i2f - Lc.hT * Lc.hT * i4f3);
+               const V3 dC = Lc.hC * -i2f, dCT = (Lc.hCT * i2f - Lc.hC * (Lc.hT * i4f3)) * -1.0;
+               double dCC[9];
+               for (int p = 0; p < 3; p++)
+                  for (int q = 0; q < 3; q++)
+                     dCC[3 * p + q] = -(Lc.hCC[3 * p + q] * i2f - RubberContact::V3c(Lc.hC, p) * RubberContact::V3c(Lc.hC, q) * i4f3);
+               const double e = J * dl * dl, eT = Lc.JT * dl * dl + 2.0 * J * dl * dT, eTT = Lc.JTT * dl * dl + 4.0 * Lc.JT * dl * dT + 2.0 * J * (dT * dT + dl * dTT);
+               const V3 eC = Lc.JC * (dl * dl) + dC * (2.0 * J * dl), eCT = Lc.JCT * (dl * dl) + (Lc.JC * dT + dC * Lc.JT) * (2.0 * dl) + (dC * dT + dCT * dl) * (2.0 * J);
+               double eCC[9] = {};
+               addOuter(eCC, Lc.JC, dC, 2.0 * dl);
+               addOuter(eCC, dC, Lc.JC, 2.0 * dl);
+               addOuter(eCC, dC, dC, 2.0 * J);
+               for (int x = 0; x < 9; x++)
+                  eCC[x] += 2.0 * J * dl * dCC[x];
+               const double gg = gtq[nd.gq], w = cL * gwq[nd.gq], hw = nd.hw, al = 0.5 * (1.0 - gg), be = 0.5 * (1.0 + gg);
+               const double VA = w * (-0.5 * e + hw * al * eT), VB = w * (0.5 * e + hw * be * eT);
+               const double VAA = w * (-al * eT + hw * al * al * eTT), VBB = w * (be * eT + hw * be * be * eTT), VAB = w * (0.5 * (al - be) * eT + hw * al * be * eTT);
+               const V3 VC = eC * (w * hw), VCA = (eC * -0.5 + eCT * (hw * al)) * w, VCB = (eC * 0.5 + eCT * (hw * be)) * w;
+               const V3 &dA = nd.dA, &dB = nd.dB;
+               s25 += w * hw * e / 0.4;
+               for (int x = 0; x < 9; x++)
+                  vcc[x] += eCC[x] * w * hw;
+               if (sym)
+                  G = G + VC;   // (the azimuth's term sum (VA + VB) e_phi / rho is 0: the mirrored set)
+               else
+               {
+                  G = G + VC + dA * VA + dB * VB;
+                  addOuter(m, VCA, dA, 1.0);
+                  addOuter(m, dA, VCA, 1.0);
+                  addOuter(m, VCB, dB, 1.0);
+                  addOuter(m, dB, VCB, 1.0);
+                  addOuter(m, dA, dA, VAA);
+                  addOuter(m, dB, dB, VBB);
+                  addOuter(m, dA, dB, VAB);
+                  addOuter(m, dB, dA, VAB);
+                  for (int x = 0; x < 9; x++)
+                     m[x] += eCC[x] * w * hw + VA * nd.hA[x] + VB * nd.hB[x];
+               }
+               // its friction (R5): the patch the shared friction groups load with F_k ((F_k / kH)^(2/3)), its line grip kt W (no fade: brief_ringgrad 4, see the result) and
+               // its slope dW = w (J dhw + hw (J_c + J_th dth))
+               const double Fk = ContactLaw::LineF(cL, nd.W, dl), ktW = ContactLaw::LineKt(1.0, R, R) * nd.W;
+               const V3 dTh = sym ? V3() : dA * al + dB * be, dHw = sym ? V3() : (dB - dA) * 0.5;
+               const V3 dW = (dHw * J + (Lc.JC + dTh * Lc.JT) * hw) * gwq[nd.gq];
+               out.ringDk.back() = std::cbrt(Fk * Fk);
+               out.ringKtW.back() = ktW;
+               out.ringKtWg.back() = dW * (ktW / nd.W);
+               // brief_ringpatch: the patch depth's exact slope. dk = F_k^(2/3), F_k = 2 cL W delta (cL held): d dk / dc = (2/3) dk (dW / W + d delta / dc), each total: the
+               // node's parameter th moving with its span's ends (dA, dB; a closed span's both phi_c's, so also where sym), d delta / dc = dC + dT dth, dW as above
+               const V3 dThE = dA * al + dB * be, dHwE = (dB - dA) * 0.5;
+               const V3 dWE = (dHwE * J + (Lc.JC + dThE * Lc.JT) * hw) * gwq[nd.gq], dDl = dC + dThE * dT;
+               out.ringDkg.back() = (dWE / nd.W + dDl / dl) * ((2.0 / 3.0) * out.ringDk.back());
+            }
+            if (!(s25 > 0.0))
+               continue;
+            if (sym)   // H = P vcc P + (S_rho / rho) e_phi e_phi^T (P = I - e_phi e_phi^T; on the axis S_rho / rho -> e_rho^T vcc e_rho)
+            {
+               const V3 u = cs.kind == 2 ? V3(0.0, 0.0, 1.0) : cs.u, dc = c - cs.c;
+               const double x = dc.Dot(cs.e1), y = dc.Dot(cs.e2), rr = std::sqrt(x * x + y * y);
+               const V3 eR = rr > RubberContact::kRingAxis ? (cs.e1 * x + cs.e2 * y) / rr : cs.e1 * std::cos(S.mid) + cs.e2 * std::sin(S.mid), eP = u.Cross(eR);
+               double P[9];
+               for (int p = 0; p < 3; p++)
+                  for (int q = 0; q < 3; q++)
+                     P[3 * p + q] = (p == q ? 1.0 : 0.0) - RubberContact::V3c(eP, p) * RubberContact::V3c(eP, q);
+               for (int p = 0; p < 3; p++)
+                  for (int q = 0; q < 3; q++)
+                  {
+                     double a = 0.0;
+                     for (int r = 0; r < 3; r++)
+                        for (int t = 0; t < 3; t++)
+                           a += P[3 * p + r] * vcc[3 * r + t] * P[3 * t + q];
+                     m[3 * p + q] = a;
+                  }
+               double kap = 0.0;
+               if (rr > RubberContact::kRingAxis)
+                  kap = G.Dot(eR) / rr;
+               else
+                  for (int p = 0; p < 3; p++)
+                     for (int q = 0; q < 3; q++)
+                        kap += RubberContact::V3c(eR, p) * vcc[3 * p + q] * RubberContact::V3c(eR, q);
+               addOuter(m, eP, eP, kap);
+            }
+            const V3 gs = G / 0.4;
+            const double D = std::pow(s25, 0.4), sc = 0.4 * D / s25;   // (grad D = 0.4 s25^-0.6 grad s25)
+            const V3 gD = gs * sc;
+            const double gl = gD.Length();
+            if (!(gl > 1e-12))
+               continue;
+            static const bool fdCheck = []() { const char *const e = getenv("VPX_GROUP_JAC_MODE"); return e != nullptr && atoi(e) == 1; }();
+            if (fdCheck)   // brief_ringgrad gate a (diagnostic): the coded grad s25 against central differences of the stored s25 (step 1e-4 D)
+               RingGradCheck(o, c, gs, D * 1e-4, [&](const V3 &c2) { return s25At(c2, j, ns); });
+            RubberContact::OwnTerm ot;
+            ot.g = gl;
+            for (int e = 0; e < 9; e++)
+               ot.m[e] = m[e];
+            ot.reff = deep >= 0 ? nodeReff(rn[(size_t)deep]) : R;
+            RubberContact::OwnTerms().push_back(ot);
+            // brief_span: the span normal n = -G / |G| (G = grad(0.4 s25), gD's direction), its slope dn = -(I - n n^T) m / |G| (m = Hess(0.4 s25), symmetric)
+            const V3 ns = gD / -gl;
+            const double Gl = G.Length();
+            for (int p = 0; p < 3; p++)
+               for (int q = 0; q < 3; q++)
+               {
+                  double a = 0.0;
+                  for (int r = 0; r < 3; r++)
+                     a += ((p == r ? 1.0 : 0.0) - RubberContact::V3c(ns, p) * RubberContact::V3c(ns, r)) * m[3 * r + q];
+                  rg.dn[(size_t)(3 * p + q)] = -a / Gl;
+               }
+            rg.node = (int)nodes.size();
+            RubberContact::BarNode bn { D, ns, 0, 0.0, V3(), 0.0 };
+            bn.own = (int)RubberContact::OwnTerms().size() - 1;
+            nodes.push_back(bn);
+            nodeFeat.push_back(i);
+            out.rings.push_back(rg);
+         }
+         return;
+      }
+      RubberContact::CurveFoot cf;
+      if (!RubberContact::CurveFootOf(cs, c, cf) || !cf.cone || cf.f >= R || cf.f <= 1e-12)
+         return;
+      add(i, cf.f, cf.n, 0, cf.r, cf.t, cf.k2);
+   }
    inline void FeatureRead(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, const std::vector<int> *const list = nullptr)
    {
       using RubberContact::BarNode;
@@ -4100,10 +4321,6 @@ namespace CoreSurf
       out.within = (int)found.size();
       if (regNode.size() < (size_t)NR)
          regNode.resize(NR, -1);
-      const auto add = [&](const int id, const double dist, const V3 &n, const int order, const double r, const V3 &t, const double k2 = 0.0) {
-         nodes.push_back({ R - dist, n, order, r, t, k2 });
-         nodeFeat.push_back(id);
-      };
       const auto addNode = [&](const int id, const BarNode &nd) {
          nodes.push_back(nd);
          nodeFeat.push_back(id);
@@ -4124,217 +4341,12 @@ namespace CoreSurf
       for (const int i : found)   // corners
          if (i >= NR + NE && i < GB && !ft.Dead(i) && FeatTakeAt(o, i, kHeldCorner, c, R, nd, dv))
             addNode(i, nd);
-      for (const int i : found)   // piece 5a: grooves, where they hold c: depth rho + R - Rg, normal toward the axis, turning about it at -rho (lead decisions 2, 4)
+      for (const int i : found)   // grooves (FeatCurvedAt, the one copy)
          if (i >= GB && i < CB)
-         {
-            const GrooveFeat &g = ft.grooves[i - GB];
-            double s, rho;
-            V3 m;
-            if (!g.Foot(c, s, rho, m) || !g.HoldsAt(s, m) || !(rho + R - g.Rg > 0.0))
-               continue;
-            add(i, g.Rg - rho, m * -1.0, 0, -rho, g.u);
-         }
-      for (const int i : found)   // surface bundle B: curved features, where c's foot is on them and c inside their normal cone (one contact per pressing direction; D1: r, t, k2')
+            FeatCurvedAt(o, i, c, R, rho, out, nodes, nodeFeat);
+      for (const int i : found)   // curved features (FeatCurvedAt: ring spans or a curve's node)
          if (i >= CB)
-         {
-            const RubberContact::CurveShape &cs = ft.curves[i - CB];
-            if (RubberContact::CurveRingAt(cs, c))   // (P1c: an author's cone on its concave side, settled 3) ring contact (StaticSurfaceDesign 8 R1-R5): a circle edge (brief_ring2 L: a rim loop; K: a cone) is a line: each touching span one contact, the line law summed over its Gauss nodes (3 per half span)
-            {
-               RubberContact::RingSpan sp[RubberContact::kRingSpans];
-               bool fail = false;
-               thread_local std::vector<RubberContact::RingNode> rn;
-               rn.clear();
-               const int ns = RubberContact::RingSpansOf(cs, c, R, sp, rn, fail);
-               if (fail && o.coneFail.v.fetch_add(1) == 0)   // (brief_ring2 K, rule 8: a cone span's Newton not converged: counted, logged and shown once)
-               {
-                  PLOGW << "static_curves: object " << o.name << ": a cone's span end (closed form in cos(azimuth)) had a negative discriminant or a root outside its range at c (" << c.x << ", " << c.y << ", " << c.z
-                        << "): the root clamped (counted)";
-                  g_coneFailNew.store(true);
-               }
-               // brief_ringgrad (lead 26, user OK 12-08): the stored energy per kH s25 = (1/0.4) sum_k c W_k delta_k^2 (the line law, contactlaw.h) over the span's Gauss nodes,
-               // c = LineC(1, R): the fade held per touch (P6Design C12) through the hit's reff (the span's fade radius at its deepest node: probeOf below; held from touch start by the
-               // surface's held radius, the energy then 0.4 kH(reff) s25); no per-node live fade. Force = -kH grad(0.4 s25), its gradient exact: each node's motion through its span's
-               // ends (RingEnd: a free end by its implicit form, a cut end fixed) enters by the chain rule; m = Hess(0.4 s25) = 0.4 d(grad s25)/dc, symmetric
-               const double reffRef = R, cL = ContactLaw::LineC(1.0, R);
-               static const double gtq[3] = { -0.7745966692414834, 0.0, 0.7745966692414834 }, gwq[3] = { 5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0 };
-               // the span's fade radius: today's edge blend across against its nearer side's face (FeatReff's rule for a sharp curved edge) at node nd; a cone: none (reff R)
-               const auto nodeReff = [&](const RubberContact::RingNode &nd) { return RingNodeReff(cs, nd, c, R, rho); };
-               // a span's stored s25 at another centre (the gate's central difference, VPX_GROUP_JAC_MODE=1): the same read, span j; NaN where the read's spans differ
-               const auto s25At = [&](const V3 &c2, const int j, const int ns0) {
-                  thread_local std::vector<RubberContact::RingNode> rn2;
-                  rn2.clear();
-                  RubberContact::RingSpan sp2[RubberContact::kRingSpans];
-                  bool f2 = false;
-                  if (RubberContact::RingSpansOf(cs, c2, R, sp2, rn2, f2) != ns0)
-                     return std::numeric_limits<double>::quiet_NaN();
-                  double s = 0.0;
-                  for (int k = 0; k < sp2[j].nn; k++)
-                  {
-                     const RubberContact::RingNode &nd = rn2[(size_t)(sp2[j].n0 + k)];
-                     if (nd.delta > 0.0 && nd.f > 1e-12 && nd.W > 0.0)
-                        s += ContactLaw::LineV(cL, nd.W, nd.delta) / 0.4;
-                  }
-                  return s;
-               };
-               for (int j = 0; j < ns; j++)
-               {
-                  const RubberContact::RingSpan &S = sp[j];
-                  FeatAnswer::Ring rg;
-                  rg.feat = i;
-                  rg.span = j;
-                  rg.reffRef = reffRef;
-                  rg.n0 = (int)out.ringDk.size();
-                  rg.nn = S.nn;
-                  // a closed circle or cone (every azimuth touching): its nodes sit at fixed angles from the ball's azimuth, so s25 is a function of (rho, z) alone; its Hessian
-                  // by that form (below), free of the azimuth's 1 / rho
-                  const bool sym = S.closed && cs.kind != 4;
-                  double s25 = 0.0, m[9] = {}, vcc[9] = {}, dMax = 0.0;
-                  V3 G;   // grad(0.4 s25)
-                  int deep = -1;
-                  const auto addOuter = [](double *a, const V3 &x, const V3 &y, const double k) {   // a += k x y^T
-                     for (int p = 0; p < 3; p++)
-                        for (int q = 0; q < 3; q++)
-                           a[3 * p + q] += k * RubberContact::V3c(x, p) * RubberContact::V3c(y, q);
-                  };
-                  for (int k = 0; k < S.nn; k++)
-                  {
-                     const RubberContact::RingNode &nd = rn[(size_t)(S.n0 + k)];
-                     out.ringDk.push_back(0.0);
-                     out.ringKtW.push_back(0.0);
-                     out.ringKtWg.push_back(V3());
-                     out.ringDkg.push_back(V3());
-                     if (!(nd.delta > 0.0) || !(nd.f > 1e-12) || !(nd.W > 0.0))
-                        continue;
-                     if (nd.delta > dMax)
-                     {
-                        dMax = nd.delta;
-                        deep = S.n0 + k;
-                     }
-                     // the node: V = cL w hw e(th, c), e = J delta^2, delta = R - sqrt(h); th = al A + be B, hw = (B - A) / 2 (al, be = (1 -+ g) / 2)
-                     RubberContact::RingLoc Lc;
-                     RubberContact::RingLocAt(cs, nd.seg, cs.kind == 4 ? nd.u : nd.th, c, Lc);
-                     const double f = nd.f, i2f = 0.5 / f, i4f3 = 0.25 / (f * f * f), dl = nd.delta, J = Lc.J;
-                     const double dT = -Lc.hT * i2f, dTT = -(Lc.hTT * i2f - Lc.hT * Lc.hT * i4f3);
-                     const V3 dC = Lc.hC * -i2f, dCT = (Lc.hCT * i2f - Lc.hC * (Lc.hT * i4f3)) * -1.0;
-                     double dCC[9];
-                     for (int p = 0; p < 3; p++)
-                        for (int q = 0; q < 3; q++)
-                           dCC[3 * p + q] = -(Lc.hCC[3 * p + q] * i2f - RubberContact::V3c(Lc.hC, p) * RubberContact::V3c(Lc.hC, q) * i4f3);
-                     const double e = J * dl * dl, eT = Lc.JT * dl * dl + 2.0 * J * dl * dT, eTT = Lc.JTT * dl * dl + 4.0 * Lc.JT * dl * dT + 2.0 * J * (dT * dT + dl * dTT);
-                     const V3 eC = Lc.JC * (dl * dl) + dC * (2.0 * J * dl), eCT = Lc.JCT * (dl * dl) + (Lc.JC * dT + dC * Lc.JT) * (2.0 * dl) + (dC * dT + dCT * dl) * (2.0 * J);
-                     double eCC[9] = {};
-                     addOuter(eCC, Lc.JC, dC, 2.0 * dl);
-                     addOuter(eCC, dC, Lc.JC, 2.0 * dl);
-                     addOuter(eCC, dC, dC, 2.0 * J);
-                     for (int x = 0; x < 9; x++)
-                        eCC[x] += 2.0 * J * dl * dCC[x];
-                     const double gg = gtq[nd.gq], w = cL * gwq[nd.gq], hw = nd.hw, al = 0.5 * (1.0 - gg), be = 0.5 * (1.0 + gg);
-                     const double VA = w * (-0.5 * e + hw * al * eT), VB = w * (0.5 * e + hw * be * eT);
-                     const double VAA = w * (-al * eT + hw * al * al * eTT), VBB = w * (be * eT + hw * be * be * eTT), VAB = w * (0.5 * (al - be) * eT + hw * al * be * eTT);
-                     const V3 VC = eC * (w * hw), VCA = (eC * -0.5 + eCT * (hw * al)) * w, VCB = (eC * 0.5 + eCT * (hw * be)) * w;
-                     const V3 &dA = nd.dA, &dB = nd.dB;
-                     s25 += w * hw * e / 0.4;
-                     for (int x = 0; x < 9; x++)
-                        vcc[x] += eCC[x] * w * hw;
-                     if (sym)
-                        G = G + VC;   // (the azimuth's term sum (VA + VB) e_phi / rho is 0: the mirrored set)
-                     else
-                     {
-                        G = G + VC + dA * VA + dB * VB;
-                        addOuter(m, VCA, dA, 1.0);
-                        addOuter(m, dA, VCA, 1.0);
-                        addOuter(m, VCB, dB, 1.0);
-                        addOuter(m, dB, VCB, 1.0);
-                        addOuter(m, dA, dA, VAA);
-                        addOuter(m, dB, dB, VBB);
-                        addOuter(m, dA, dB, VAB);
-                        addOuter(m, dB, dA, VAB);
-                        for (int x = 0; x < 9; x++)
-                           m[x] += eCC[x] * w * hw + VA * nd.hA[x] + VB * nd.hB[x];
-                     }
-                     // its friction (R5): the patch the shared friction groups load with F_k ((F_k / kH)^(2/3)), its line grip kt W (no fade: brief_ringgrad 4, see the result) and
-                     // its slope dW = w (J dhw + hw (J_c + J_th dth))
-                     const double Fk = ContactLaw::LineF(cL, nd.W, dl), ktW = ContactLaw::LineKt(1.0, R, R) * nd.W;
-                     const V3 dTh = sym ? V3() : dA * al + dB * be, dHw = sym ? V3() : (dB - dA) * 0.5;
-                     const V3 dW = (dHw * J + (Lc.JC + dTh * Lc.JT) * hw) * gwq[nd.gq];
-                     out.ringDk.back() = std::cbrt(Fk * Fk);
-                     out.ringKtW.back() = ktW;
-                     out.ringKtWg.back() = dW * (ktW / nd.W);
-                     // brief_ringpatch: the patch depth's exact slope. dk = F_k^(2/3), F_k = 2 cL W delta (cL held): d dk / dc = (2/3) dk (dW / W + d delta / dc), each total: the
-                     // node's parameter th moving with its span's ends (dA, dB; a closed span's both phi_c's, so also where sym), d delta / dc = dC + dT dth, dW as above
-                     const V3 dThE = dA * al + dB * be, dHwE = (dB - dA) * 0.5;
-                     const V3 dWE = (dHwE * J + (Lc.JC + dThE * Lc.JT) * hw) * gwq[nd.gq], dDl = dC + dThE * dT;
-                     out.ringDkg.back() = (dWE / nd.W + dDl / dl) * ((2.0 / 3.0) * out.ringDk.back());
-                  }
-                  if (!(s25 > 0.0))
-                     continue;
-                  if (sym)   // H = P vcc P + (S_rho / rho) e_phi e_phi^T (P = I - e_phi e_phi^T; on the axis S_rho / rho -> e_rho^T vcc e_rho)
-                  {
-                     const V3 u = cs.kind == 2 ? V3(0.0, 0.0, 1.0) : cs.u, dc = c - cs.c;
-                     const double x = dc.Dot(cs.e1), y = dc.Dot(cs.e2), rr = std::sqrt(x * x + y * y);
-                     const V3 eR = rr > RubberContact::kRingAxis ? (cs.e1 * x + cs.e2 * y) / rr : cs.e1 * std::cos(S.mid) + cs.e2 * std::sin(S.mid), eP = u.Cross(eR);
-                     double P[9];
-                     for (int p = 0; p < 3; p++)
-                        for (int q = 0; q < 3; q++)
-                           P[3 * p + q] = (p == q ? 1.0 : 0.0) - RubberContact::V3c(eP, p) * RubberContact::V3c(eP, q);
-                     for (int p = 0; p < 3; p++)
-                        for (int q = 0; q < 3; q++)
-                        {
-                           double a = 0.0;
-                           for (int r = 0; r < 3; r++)
-                              for (int t = 0; t < 3; t++)
-                                 a += P[3 * p + r] * vcc[3 * r + t] * P[3 * t + q];
-                           m[3 * p + q] = a;
-                        }
-                     double kap = 0.0;
-                     if (rr > RubberContact::kRingAxis)
-                        kap = G.Dot(eR) / rr;
-                     else
-                        for (int p = 0; p < 3; p++)
-                           for (int q = 0; q < 3; q++)
-                              kap += RubberContact::V3c(eR, p) * vcc[3 * p + q] * RubberContact::V3c(eR, q);
-                     addOuter(m, eP, eP, kap);
-                  }
-                  const V3 gs = G / 0.4;
-                  const double D = std::pow(s25, 0.4), sc = 0.4 * D / s25;   // (grad D = 0.4 s25^-0.6 grad s25)
-                  const V3 gD = gs * sc;
-                  const double gl = gD.Length();
-                  if (!(gl > 1e-12))
-                     continue;
-                  static const bool fdCheck = []() { const char *const e = getenv("VPX_GROUP_JAC_MODE"); return e != nullptr && atoi(e) == 1; }();
-                  if (fdCheck)   // brief_ringgrad gate a (diagnostic): the coded grad s25 against central differences of the stored s25 (step 1e-4 D)
-                     RingGradCheck(o, c, gs, D * 1e-4, [&](const V3 &c2) { return s25At(c2, j, ns); });
-                  RubberContact::OwnTerm ot;
-                  ot.g = gl;
-                  for (int e = 0; e < 9; e++)
-                     ot.m[e] = m[e];
-                  ot.reff = deep >= 0 ? nodeReff(rn[(size_t)deep]) : R;
-                  RubberContact::OwnTerms().push_back(ot);
-                  // brief_span: the span normal n = -G / |G| (G = grad(0.4 s25), gD's direction), its slope dn = -(I - n n^T) m / |G| (m = Hess(0.4 s25), symmetric)
-                  const V3 ns = gD / -gl;
-                  const double Gl = G.Length();
-                  for (int p = 0; p < 3; p++)
-                     for (int q = 0; q < 3; q++)
-                     {
-                        double a = 0.0;
-                        for (int r = 0; r < 3; r++)
-                           a += ((p == r ? 1.0 : 0.0) - RubberContact::V3c(ns, p) * RubberContact::V3c(ns, r)) * m[3 * r + q];
-                        rg.dn[(size_t)(3 * p + q)] = -a / Gl;
-                     }
-                  rg.node = (int)nodes.size();
-                  RubberContact::BarNode bn { D, ns, 0, 0.0, V3(), 0.0 };
-                  bn.own = (int)RubberContact::OwnTerms().size() - 1;
-                  nodes.push_back(bn);
-                  nodeFeat.push_back(i);
-                  out.rings.push_back(rg);
-               }
-               continue;
-            }
-            RubberContact::CurveFoot cf;
-            if (!RubberContact::CurveFootOf(cs, c, cf) || !cf.cone || cf.f >= R || cf.f <= 1e-12)
-               continue;
-            add(i, cf.f, cf.n, 0, cf.r, cf.t, cf.k2);
-         }
+            FeatCurvedAt(o, i, c, R, rho, out, nodes, nodeFeat);
       for (const int i : found)   // humps: a crease edge between two pressing regions, at its segment's depth when pressed
          if (i >= NR && i < NR + NE)
          {

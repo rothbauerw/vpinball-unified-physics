@@ -135,8 +135,13 @@ play identical, trap 112 digits only; snapshot 0; cost not above today's.
   cut wall) still one foot each (no failing case).
   DONE (user accepted 2026-12-14): the old push-out, push_piece_rows, the ProbeNearest overrides of the surface hosts and FeatureNearestProbe
   deleted; play byte-equal. Next: P1d (pressed pieces for every object, with the contact identity lead), P2.
-- P2 rims (with the rounding size), grooves, curves held, the refusal deleted; cost re-measured on hole rims. The Sys7 cup stays parked until
-  its landing fault (cupB: 134 halvings) is understood.
+- P2 rims (with the rounding size), grooves, curves held, the refusal deleted; cost re-measured on hole rims. CHANGED (user 2026-12-14: every
+  object on the held read, nothing left out): the rounded rim is in P2, not parked; cupB's landing fault (134 halvings) is found and fixed as
+  part of P2 (DevelopmentRules 9a), not a reason to leave the rim out. Pieces: P2a the full read's groove / curve / ring code as one function both
+  reads call (byte-equal); P2b the refusal deleted, these kinds held, the rounded rim with them (a rim's rounding is the shared S = R + rounding
+  rule, user 12-14: no shape treated apart); P2c the cup's landing fault's mechanism, once the cup runs on the held read.
+  DONE P2a (lead 30, 2026-12-14, user OK): CoreSurf::FeatCurvedAt, the full read's groove node, ring spans and curve node as one function per
+  feature id (the held read's to call in P2b). Byte-equal on Gorgar, sw15 cup drives; stress table last-digit drift (trap 112). Next: P2b.
 - P3 flipper bat.  P4 jet skirt and ring, button cap, plunger and autoplunger tips (the star-tip check first).  P5 disc and turntable, cord
   posts, plate tube.  P6 the remaining refusals (event mode, the record rules of section 1).
 
