@@ -116,7 +116,7 @@ VPX_EVAL_COST=<csv>        one row per accepted group step: balls, items by stat
 VPX_EVAL_PROF=<csv>        scoped timers inside Eval and the step's boxes, totals per run (the evalprof tables).
 VPX_TOUCH_LOG=<csv>        one row per accepted step per closed contact: ball, item, part, kind, depth, closing speed, touching / lasting, F(depth).
 VPX_COMPACT_CHECK=1        held reads (compact_contact: region, edge, corner, open) vs the full read, every Eval field; misses by class.
-VPX_TUBE_TABLE_CHECK=1     rubbers: each read vs its shape table's shared read, by class (log).
+VPX_TUBE_TABLE_CHECK=1     rubbers, wires: today's read vs the shape table's shared read, by class (log).
 VPX_HIT_TRACE=<csv>        hit_event: a row per event.     VPX_HIT_FROZEN_CHECK=1   hit_event: frozen vs live reads, worst difference.
 VPX_LOCALHIT_LOG=<csv>     local_hit: a row per part and contact struck: time, end (1 separation, 2 hold, 3 carried or cut, 4 failed, 0 handed back), surface.
 VPX_FEATURE_NEAREST_CHECK=1 nearest-feature reads vs all faces, per object and kind (d diff, band, angle, misses).

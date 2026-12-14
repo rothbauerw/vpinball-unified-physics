@@ -15,7 +15,7 @@ G4. Contact system runs once per 1 ms cycle, not per stock sub-interval.
 Core (1.55): EngineDesign 8 approved; pieces 1 (law) and 2 (surfaces) committed ceb4bd2a0; hit/step patches there off until decided.
 Core next: ring out of hold. Later: rest friction at 1 ms (F4). Reads (ReadsDesign): all built; open: timing (no gain seen in play).
 Turn table test 4 (1.43, GapTurnDesign): gap_turn + ball_guess_kept committed ea1b1a7a4 (contact 888 -> 459 us/cycle). Faults (user 12-08: none allowed): pair form 9452ba05a, magnet reach 8dc701891; open 1.68 (Newton at the friction kink). runs/2026-12-08-lead/log.md.
-Static surfaces (1.64): held read for any feature count, once per cycle; slide meshes and rubbers on it (runs/2026-12-11-cup-cost). Gaps (user 12-13): curved / groove features and most parts off it. HeldReadDesign.md AGREED 12-13 (lead 29); next: build P1-P6; cup on hold (cupB.patch).
+Static surfaces (1.64, HeldReadDesign AGREED 12-13): P1a b320f1cc4; rubbers + wires on the one path (key tube_shared_read): 330716671 and the builds 2-3 commit. Next: delete the old tube / wire reads (user OK), then P1b-P1d, P2. runs/2026-12-13-lead29/log.md.
 Jet bumpers (section 4): ring overhaul (4.2) waits on the user. runs/2026-12-07-skirt-lead/log.md.
 Step halvings (1.42, 1.50): averaged push (push_average, bca6c9925) cleared stress v2 76690 and 249784 (tested on 2df841ee4, not on 6988fb3e1). Cost not run. Rest: 1.50 below. runs/2026-11-23-lead19/log.md.
 Drop targets: branch drop-axis (wt-drop-axis, not merged). PAUSED (user 11-22): hits 15-30x over 30 us. To be rewritten on the shared path to ModelStandards; drop-axis code not reused (user 11-22). DropTargetDesign 6 STATUS.
@@ -48,9 +48,10 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 72. P6 contact identity (StaticSurfaceDesign 11.2, step 3b): a ball crossing the join of two author shapes (cup cones) splits its friction in two and loses load (0.22 of 0.72 N, runs/2026-12-09-author-curves/cupgroup.md). Check 3b keeps one contact there. No link patch (user 12-10).
 71. Rubber band round a post (cordfixed.h PostShape::Probe ~1052) gives no depth Hessian or normal turning (nh 0): band rows miss up to 2.7 % of their slope (runs/2026-12-09-author-curves/jacdiag.md). Fix: exact torus slopes via NormalSlope; gate: per-contact check on a band.
 69. Author mesh reduction and fold rounding (StaticSurfaceDesign 12.3, 12.5 P2-P3; agreed designs): PARKED by the user 12-09 (modifying meshes too risky).
-66. Contact radius accuracy (runs/2026-12-07-static-paper 5-7): EffectiveRadius lacks Hertz's elliptic correction (7-14 % soft on oval contacts); KappaEff (bumper, cap, rod, autoplunger) is not Hertz (+36-150 %); a touch keeps its start radius across an edge (rule along the ball-centre path).
+66. Contact radius accuracy (runs/2026-12-07-static-paper 5-7): EffectiveRadius lacks Hertz's elliptic factor (7-14 % soft); KappaEff (bumper, cap, rod, autoplunger) not Hertz (+36-150 %); radius held across an edge; gate plate edge eases to R near its face vs its 0.325 mm rounding (user 12-13).
 58. Rolling resistance on every hard surface (user 12-05): only the playfield has the 0.003 floor (contacthost.h:44).
 55. Cost of a ball: 21 us/cycle on the bench (stock 2.5), ~90 in play; the step breakdown (step-inventory) predates the massless skirt and touch_predict: re-measure on the head. Bounce: one impulse at touch. Evaluations per object per cycle up to 598 (Hgo2_19, time3).
+83. Rubber hit step size (user 12-13): unneeded rubber entries gone (HeldReadDesign Q3) made steps longer; bench: Hgo2_66 1.06 -> 1.27 mm, Hgo1_16 0.12 -> 0.19 mm. If hits need finer steps, the step rule's hit limit gives them (runs/2026-12-13-lead29/bench23.md).
 
 ## 2. Flippers
 1. Rubber separation at the end stop: details from the user.

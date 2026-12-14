@@ -2502,7 +2502,7 @@ struct ContactSystemImpl
          if (const CoreSurf::Object *const o = HeldMesh(rho, false))
          {
             const std::vector<int> *const ids = HeldMeshList(l, c0, reach);
-            if (ids == nullptr || !CoreSurf::HeldSetReach(*o, c0, bs.R, reach, ids, held, mp == nullptr ? &ContactList::HeldLinks() : nullptr))
+            if (ids == nullptr || !CoreSurf::HeldSetReach(*o, c0, bs.R, reach, ids, held, mp == nullptr && (o->feat.freeEdges == 0 || ContactSettings::Get().pressedAll) ? &ContactList::HeldLinks() : nullptr))   // (build 2: a bare-edge object's (a rubber's) links only with pressed_all)
                return -1;
             return (int)ids->size();
          }
@@ -2549,7 +2549,7 @@ struct ContactSystemImpl
                h.seg = pr.seg;
                return true;
             }
-            mp->GroupHeldColumns(surface, pr, plist, R, h);
+            mp->GroupHeldColumns(surface, cr, trial, pr, plist, R, h, held);
             h.rawReff = h.reff;
             h.rawKb = h.kb;
             h.rawKtb = h.ktb;

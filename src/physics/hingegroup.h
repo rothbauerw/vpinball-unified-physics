@@ -11,13 +11,17 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "physics/bodypart.h"
 #include "physics/contacthingebody.h"
+#include "physics/contactsettings.h"
+#include "physics/coresurfaces.h"
 #include "physics/rubbercontact.h"
 
 namespace HingeGroup
@@ -95,13 +99,32 @@ namespace HingeGroup
       }
       // One contact's probe: only that side's wires and faces, the part at its angle now + dq
       // deepD, deepN: the deepest piece's own depth and world normal (ProbeNearest's push-out read), else unused
-      void ProbeSurface(const int surface, const V3 &c, const double R, const double dq, Hit &h, double *const deepD = nullptr, V3 *const deepN = nullptr) const
+      // build 3 ([Contact] tube_shared_read 1): the side's shape table read in full (ProbeTable); startPressed: FeatureProbe's (StaticSurfaceDesign 11.3 rule c)
+      void ProbeSurface(const int surface, const V3 &c, const double R, const double dq, Hit &h, double *const deepD = nullptr, V3 *const deepN = nullptr, const bool startPressed = false) const
       {
          const double th = q + dq;
          const V3 dn = Down(th), fr = Front(th), rel = c - A, cb(rel.Dot(E), rel.Dot(dn), rel.Dot(fr));
          BallSI b;
          b.R = R;
-         ProbeBars(surface, cb, b, dn, fr, h, deepD, deepN);
+         if (TableOn())
+         {
+            BuildJoints();
+            if (TableCheckOn())   // VPX_TUBE_TABLE_CHECK=1 (build 3 'wire' classes): today's read over every piece of the side first, beside the table's (log only)
+            {
+               thread_local Hit hT;
+               thread_local std::vector<int> all;
+               all.clear();
+               for (int i = 0; i < (int)pieces[(size_t)surface].size(); i++)
+                  all.push_back(i * 4);
+               ProbeBars(surface, cb, b, dn, fr, hT, nullptr, nullptr, &all);
+               ProbeTable(surface, cb, R, dn, fr, h, deepD, deepN, startPressed);
+               TableCheck(surface, cb, R, hT, h);
+            }
+            else
+               ProbeTable(surface, cb, R, dn, fr, h, deepD, deepN, startPressed);
+         }
+         else
+            ProbeBars(surface, cb, b, dn, fr, h, deepD, deepN);
          // the far test's floor (brief_aftercheck2 rule 5), read by it alone: an unlisted piece had PieceDist(c0 in the part frame at cycQ0) - rr > R + reach + move; the ball
          // moved |c - c0| since and the part's chord at it at most move (CycleNear's), so its gap now > reach - |c - c0|
          if (nearNow != nullptr && nearNow->floorReach >= 0.0)
@@ -178,11 +201,21 @@ namespace HingeGroup
          list.clear();
          const V3 dn = Down(cycQ0), fr = Front(cycQ0), rel = c - A, cb(rel.Dot(E), rel.Dot(dn), rel.Dot(fr));
          const double dth = std::min(GroupStep::kPi, std::max(cycQ0 - cycLo, cycHi - cycQ0)), move = 2.0 * std::hypot(cb.y, cb.z) * std::sin(0.5 * dth), lim = R + reach + move;
-         const std::vector<Piece> &ps = pieces[(size_t)surface];
-         nPieces = (int)ps.size();
-         for (int i = 0; i < (int)ps.size(); i++)
-            if (PieceDist(ps[(size_t)i], cb) - ps[(size_t)i].rr <= lim)
-               list.push_back(i);
+         if (TableOn())   // build 3: the side table's features whose box (holding its rounded surface) lies within lim of cb, in id order (CoreSurf::FeatureList, the one list query)
+         {
+            const CoreSurf::Object &o = tables[(size_t)surface];
+            nPieces = o.feat.Count();
+            if (nPieces > 0)
+               CoreSurf::FeatureList(o, cb, lim, list);
+         }
+         else
+         {
+            const std::vector<Piece> &ps = pieces[(size_t)surface];
+            nPieces = (int)ps.size();
+            for (int i = 0; i < (int)ps.size(); i++)
+               if (PieceDist(ps[(size_t)i], cb) - ps[(size_t)i].rr <= lim)
+                  list.push_back(i);
+         }
          if (cbOut != nullptr)
             *cbOut = cb;
          if (limOut != nullptr)
@@ -234,6 +267,23 @@ namespace HingeGroup
          BuildJoints();
          const double th = q + dq;
          const V3 dn = Down(th), fr = Front(th), rel = c - A, cb(rel.Dot(E), rel.Dot(dn), rel.Dot(fr));
+         if (TableOn())   // build 3: the table's features within R of cb (their surface distance, TableDist) not on the list
+         {
+            const CoreSurf::Object &o = tables[(size_t)surface];
+            int n = 0;
+            size_t l = 0;
+            for (int i = 0; i < o.feat.Count(); i++)
+            {
+               if (l < list.size() && list[l] == i)
+               {
+                  l++;
+                  continue;
+               }
+               if (TableDist(o, i, cb) < R)
+                  n++;
+            }
+            return n;
+         }
          const std::vector<Piece> &ps = pieces[(size_t)surface];
          int n = 0;
          size_t l = 0;
@@ -601,6 +651,302 @@ namespace HingeGroup
          en.own = true;
       }
 
+      // ---- build 3 (runs/2026-12-13-lead29/brief_b3.md; HeldReadDesign 3, 6 Q5): [Contact] tube_shared_read 1: each side is read through its shape table (BuildTables, once at
+      // load in the body frame) by the one path of the meshes and rubbers: the full read FeatureProbe over the side's cycle list, the held round (HeldSetReach, HeldMeshRead: the
+      // engine's SurfaceShape over GroupHeldMesh), FeatureStepPieces, FeatureNearestProbe; the hinge's own extras after the one tail (TableHit). 0: today's ProbeBars ----
+      static bool TableOn() { return ContactSettings::Get().tubeSharedRead; }
+      static int &TableLastDeep()   // (the check's example: this thread's last table read's deepest feature)
+      {
+         thread_local int d = -1;
+         return d;
+      }
+      static bool TableCheckOn() { static const bool on = []() { const char *const e = getenv("VPX_TUBE_TABLE_CHECK"); return e != nullptr && e[0] == '1'; }(); return on; }
+      const CoreSurf::Object &Table(const int surface) const
+      {
+         BuildJoints();
+         return tables[(size_t)surface];
+      }
+      double TableMs() const { return tableMs; }   // (the load's cost of the side tables, ms)
+      // the full read at cb (body frame at the trial angle, frame dn, fr): FeatureProbe over the cycle list (nearNow: its features, centre and room; none: the table's tree), then the
+      // extras (TableHit). deepD, deepN (the push-out's read): the nearest feature's own depth and world normal (FeatureNearestProbe, exact within R; none: -inf)
+      void ProbeTable(const int surface, const V3 &cb, const double R, const V3 &dn, const V3 &fr, Hit &h, double *const deepD, V3 *const deepN, const bool startPressed) const
+      {
+         const CoreSurf::Object &o = tables[(size_t)surface];
+         BallSI b;
+         b.R = R;
+         if (deepD != nullptr)
+         {
+            const TubeProbe nr = CoreSurf::FeatureNearestProbe(o, b, cb, 0.0, nullptr, V3(), 0.0);
+            *deepD = nr.seg >= 0 ? nr.delta : -INFINITY;
+            *deepN = E * nr.normal.x + dn * nr.normal.y + fr * nr.normal.z;
+         }
+         RubberContact::PeakTerms().clear();   // (the thread's read state, as ProbePatches: the read writes what it finds)
+         RubberContact::OnePeak().s = 0.0;
+         RubberContact::OwnTerms().clear();
+         RubberContact::PatchPieces().Clear();
+         thread_local std::vector<TubeProbe> plist;   // (scratch kept per thread: capacity reused)
+         const std::vector<int> *const list = nearNow != nullptr ? &nearNow->ids : nullptr;
+         const TubeProbe pr = CoreSurf::FeatureProbeShared(o, b, cb, 0.0, &plist, startPressed, list, list != nullptr ? nearNow->c0 : V3(), list != nullptr ? nearNow->r : 0.0);
+         TableHit(surface, cb, dn, fr, pr, plist, R, h, list, false);
+      }
+      // the held round's extras (GroupHeldColumns, after CoreSurf::HeldMeshRead at the body-frame centre cb at angle q + dq): TableHit over the held set; the far floor as ProbeHeld's
+      void TableColumns(const int surface, const V3 &cb, const double dq, const TubeProbe &pr, const std::vector<TubeProbe> &plist, const double R, Hit &h, const std::vector<int> &held) const
+      {
+         const double th = q + dq;
+         const V3 dn = Down(th), fr = Front(th);
+         TableHit(surface, cb, dn, fr, pr, plist, R, h, &held, true);
+         if (nearNow != nullptr && nearNow->floorReach >= 0.0)
+            h.gapFloor = nearNow->floorReach - (A + E * cb.x + dn * cb.y + fr * cb.z - nearNow->floorC0).Length();
+      }
+      // the hinge's own extras after the one tail, unchanged in law (ProbeBars' tail): from the read pr (body frame; pressed: the merged answer, its peaks in PeakTerms / OnePeak,
+      // its patches plist with PatchPieces; open: the nearest feature, seg -1 none) the world normal, the column (cb x n).x at pb = cb - n (R - D+/2), the bend at the deepest
+      // feature's wire (featWire: an edge its wire, a joint its first wire, else -1), the turning term's Hessian at every depth (PeakHessian pressed; open the nearest feature's
+      // -(I - n n^T - t t^T) / r: an edge its axis where the foot is inside it, a corner a point, a plate's face 0), TurnHess, NormalSlope, tv, tw; patches only on a side whose
+      // ids hold no plate face or shared line (today's rule: a plate's faces write none), their normals world, gk the deepest feature's wire (1) or none (2); the step-start entries
+      // from FeatureStepPieces over ids (held: id * 4 + role, humps left out) with each one's column slope (HitEntryOf)
+      void TableHit(const int surface, const V3 &cb, const V3 &dn, const V3 &fr, const TubeProbe &pr, const std::vector<TubeProbe> &plist, const double R, Hit &h,
+                    const std::vector<int> *const ids, const bool heldIds) const
+      {
+         const CoreSurf::Object &o = tables[(size_t)surface];
+         const CoreSurf::Features &ft = o.feat;
+         const std::vector<int> &fw = featWire[(size_t)surface];
+         const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
+         const auto toW = [&](const V3 &v) { return E * v.x + dn * v.y + fr * v.z; };
+         const auto featOf = [](const int pc) { return pc >= CoreSurf::kFeatPiece && pc != RubberContact::PatchPieceList::kNoPiece ? pc - CoreSurf::kFeatPiece : -1; };
+         h.np = 0;
+         h.one.s = 0.0;
+         h.ne = 0;
+         const bool pressed = pr.overlap;
+         const int deep = featOf(pr.seg);
+         const V3 nb = pressed || deep >= 0 ? pr.normal : V3(0.0, 1.0, 0.0);
+         h.delta = pr.delta;
+         h.n = toW(nb);
+         h.reff = pr.reff > 0.0 ? pr.reff : R;
+         h.curvDist = 0.0;
+         h.grad = pressed ? pr.grad : 1.0;
+         const V3 pb = cb - nb * (R - 0.5 * std::max(h.delta, 0.0));
+         h.nc = 1;
+         h.c[0].Set(0, nb.z * pb.y - nb.y * pb.z, fr * pb.y - dn * pb.z, E);
+         Bend(nb, pb, deep >= 0 ? fw[(size_t)deep] : -1, h.kb, h.ktb);
+         h.nh = 0;
+         double Hw[3][3] = {};
+         bool hOn = false;
+         if (pressed)
+         {
+            const std::vector<RubberContact::PeakTerm> &pt = RubberContact::PeakTerms();
+            const RubberContact::PeakTerm &one = RubberContact::OnePeak();
+            thread_local GroupStep::HitPeaks pkW;   // (scratch kept per thread: capacity reused)
+            int npk = (int)pt.size();
+            pkW.Fit(std::max(npk, 1));
+            pkW.nOwn = 0;
+            for (int j = 0; j < npk; j++)
+               pkW[j] = pt[(size_t)j];
+            if (npk == 0 && one.s != 0.0)
+               pkW[npk++] = one;
+            for (int j = 0; j < npk; j++)
+            {
+               pkW[j].n = toW(pkW[j].n);
+               pkW[j].t = toW(pkW[j].t);
+               pkW[j].own = -1;
+            }
+            const double gm[3] = { -h.n.x * h.grad, -h.n.y * h.grad, -h.n.z * h.grad };
+            hOn = npk > 0 && h.grad > 0.0 && GroupStep::PeakHessian(pkW, npk, gm, Hw);
+         }
+         else
+         {
+            V3 t;   // (body frame)
+            double r = 0.0;
+            if (deep >= NR && deep < NR + NE)   // an edge (a wire, a plate's edge): its axis where the foot is inside it, else its end (a point)
+            {
+               const CoreSurf::EdgeFeat &ef = ft.edges[(size_t)(deep - NR)];
+               const V3 &a = o.vtx[(size_t)ef.v0], ab = o.vtx[(size_t)ef.v1] - a;
+               const double L2 = ab.Dot(ab), sf = L2 > 0.0 ? (cb - a).Dot(ab) / L2 : 0.0;
+               r = (cb - RubberContact::SegNearest(a, o.vtx[(size_t)ef.v1], cb)).Length();
+               if (sf > 0.0 && sf < 1.0)
+                  t = ab * (1.0 / std::sqrt(L2));
+            }
+            else if (deep >= NR + NE && deep < ft.GrooveBase())   // a corner (a joint, a free end, a plate's corner): a point
+               r = (cb - o.vtx[(size_t)ft.corners[(size_t)(deep - NR - NE)]]).Length();
+            if (r > 1e-12)
+            {
+               const V3 tw = toW(t);
+               const double n[3] = { h.n.x, h.n.y, h.n.z }, a[3] = { tw.x, tw.y, tw.z };
+               for (int p = 0; p < 3; p++)
+                  for (int qq = 0; qq < 3; qq++)
+                     Hw[p][qq] = -((p == qq ? 1.0 : 0.0) - n[p] * n[qq] - a[p] * a[qq]) / r;
+            }
+            hOn = true;
+         }
+         if (hOn)
+         {
+            GroupStep::TurnHess(Hw, h.n, h.grad, E, V3(), toW(cb), h.hs);   // (c - A = the body-frame centre turned to world)
+            GroupStep::NormalSlope(h, 4);
+            const double lev = R - 0.5 * std::max(h.delta, 0.0), gq = h.c[0].slope * h.grad;
+            for (int p = 0; p < 4; p++)
+            {
+               V3 dp = V3(h.tn[0][p], h.tn[1][p], h.tn[2][p]) * -lev;
+               if (p < 3)
+                  dp = dp + V3(p == 0 ? 1.0 : 0.0, p == 1 ? 1.0 : 0.0, p == 2 ? 1.0 : 0.0);
+               if (h.delta > 0.0)
+                  dp = dp + h.n * (0.5 * (p == 0 ? -h.n.x * h.grad : p == 1 ? -h.n.y * h.grad : p == 2 ? -h.n.z * h.grad : gq));
+               const V3 dV = E.Cross(dp);
+               h.tv[0][0][p] = dV.x; h.tv[0][1][p] = dV.y; h.tv[0][2][p] = dV.z;
+               h.tw[0][0][p] = h.tw[0][1][p] = h.tw[0][2][p] = 0.0;
+            }
+            h.nh = 4;
+         }
+         bool faces = false;   // (a plate face or a shared line among the read's ids: today's 'faces', no patches)
+         if (ids != nullptr)
+         {
+            for (const int x : *ids)
+            {
+               const int f = heldIds ? x >> 2 : x;
+               faces = faces || f < NR || (f < NR + NE && ft.IsLine(f - NR));
+            }
+         }
+         else
+            faces = ft.plate;
+         const RubberContact::PatchPieceList &pl = RubberContact::PatchPieces();
+         h.npat = 0;
+         h.npc = 0;
+         if (pressed && !faces && !plist.empty() && pl.off.size() == plist.size() + 1)
+         {
+            const int npat = (int)plist.size(), m = (int)pl.id.size();
+            h.npat = npat;
+            h.pat.Fit(npat);
+            h.npc = m;
+            h.pc.Fit(m);
+            h.pd.Fit(m);
+            for (int j = 0; j < m; j++)
+            {
+               h.pc[j] = pl.id[(size_t)j];
+               h.pd[j] = pl.pd.size() == pl.id.size() ? pl.pd[(size_t)j] : RubberContact::PieceData();
+            }
+            for (int p = 0; p < npat; p++)
+            {
+               GroupStep::HitPatch &P = h.pat[p];
+               const TubeProbe &t = plist[(size_t)p];
+               P.p0 = pl.off[(size_t)p];
+               P.pn = pl.off[(size_t)p + 1] - pl.off[(size_t)p];
+               P.d = t.overlap ? t.delta : -1.0;
+               P.n = toW(t.normal);
+               P.grad = t.grad;
+               const int df = featOf(t.seg), bW = df >= 0 ? fw[(size_t)df] : -1;
+               P.gk = bW >= 0 ? 1 : 2;
+               P.ga = bW >= 0 ? wires[(size_t)bW].a : V3();
+               P.gb = bW >= 0 ? wires[(size_t)bW].b : V3();
+               P.gc = nullptr;
+               P.ktW = P.ktS = 0.0;
+               P.ktG = -1;
+            }
+         }
+         // the step-start entries (FeatureStepPieces: each feature not pressed whose nearest point is its own, its gap and normal; the ridges and passes about to let go), each with
+         // its column slope (HitEntryOf: the frame's turn applies to an entry too)
+         thread_local RubberContact::RidgeStart rs;
+         thread_local std::vector<int> eid;
+         thread_local std::vector<RubberContact::StepPiece> ent;
+         rs.pieces.Clear();
+         rs.passes.clear();
+         if (pressed && pl.off.size() == plist.size() + 1)
+         {
+            rs.pieces.off.assign(pl.off.begin(), pl.off.end());
+            rs.pieces.id.assign(pl.id.begin(), pl.id.end());
+            rs.passes.assign(RubberContact::PeakTerms().begin(), RubberContact::PeakTerms().end());
+         }
+         const std::vector<int> *eids = ids;
+         if (heldIds && ids != nullptr)
+         {
+            eid.clear();
+            for (const int x : *ids)
+               if ((x & 3) != CoreSurf::kHeldHump)
+                  eid.push_back(x >> 2);
+            eids = &eid;
+         }
+         CoreSurf::FeatureStepPiecesShared(o, R, cb, pr.seg, rs, eids, ent);
+         for (const RubberContact::StepPiece &e : ent)
+         {
+            if (e.d > 0.0)
+               continue;
+            h.en.Fit(h.ne + 1);
+            HitEntryOf(h.en[h.ne++], e.d, e.n, cb, R, dn, fr);
+         }
+         TableLastDeep() = deep;
+         if (ProbeNoteOn())
+            snprintf(probeNote, sizeof probeNote, "table nodes %s feature %d -> depth %.4g um n (%.3f %.3f %.3f) slope %.4g patches %d entries %d", pressed ? "pressed" : "open", deep,
+                     h.delta * 1e6, nb.x, nb.y, nb.z, h.c[0].slope * h.grad, h.npat, h.ne);
+      }
+      // a feature's surface distance from p (CycleMisses, check mode): a region where it holds p's foot (else its outline's edges answer), an edge's segment, a corner's point, less
+      // its rounding
+      static double TableDist(const CoreSurf::Object &o, const int i, const V3 &p)
+      {
+         const CoreSurf::Features &ft = o.feat;
+         const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
+         if (i < NR)
+            return CoreSurf::RegionHolds(o, i, p) ? std::fabs(ft.regions[(size_t)i].n.Dot(p) - ft.regions[(size_t)i].d) - ft.Round(i) : INFINITY;
+         if (i < NR + NE)
+            return SegDist(o.vtx[(size_t)ft.edges[(size_t)(i - NR)].v0], o.vtx[(size_t)ft.edges[(size_t)(i - NR)].v1], p) - ft.Round(i);
+         return (p - o.vtx[(size_t)ft.corners[(size_t)(i - NR - NE)]]).Length() - ft.Round(i);
+      }
+      // VPX_TUBE_TABLE_CHECK=1 (build 3, diagnostics only): a full read's table answer h beside today's (ProbeBars over every piece of the side, hT) by class: 0 wire one node,
+      // 1 wire several, 2 wire open (neither presses: the nearest's gap), 3 plate (a side with a plate face or a shared line: different by design, counted apart), 4 press differs,
+      // 5 the table's 'not there' (none listed and the room at least R: delta -1, the far test reads the floor; not compared).
+      // Differences: depth, reff over 1e-12 R; normal, grad over 1e-12; column slope over 1e-12 R; kb over 1e-12 relative. Running totals at 1, 2, 4, ... reads, worst per class,
+      // the plate's worst depth difference with one example
+      void TableCheck(const int surface, const V3 &cb, const double R, const Hit &hT, const Hit &h) const
+      {
+         struct Stats
+         {
+            std::mutex m;
+            long long reads = 0, cls[6] = {}, diff[6] = {};
+            double worst[6] = {};
+            char ex[240] = "";
+         };
+         static Stats s;
+         const CoreSurf::Features &ft = tables[(size_t)surface].feat;
+         const bool plate = ft.plate;
+         const bool pT = hT.delta > 0.0, pN = h.delta > 0.0;
+         const int cls = h.delta == -1.0 && TableLastDeep() < 0 ? 5 : pT != pN ? 4 : plate ? 3 : !pN ? 2 : RubberContact::PeakTerms().empty() && RubberContact::OnePeak().s != 0.0 ? 0 : 1;
+         double w = std::fabs(h.delta - hT.delta) / R;
+         w = std::max(w, (h.n - hT.n).Length());
+         if (pN && pT)
+         {
+            w = std::max(w, std::fabs(h.reff - hT.reff) / R);
+            w = std::max(w, std::fabs(h.grad - hT.grad));
+            w = std::max(w, std::fabs(h.c[0].slope - hT.c[0].slope) / R);
+            w = std::max(w, std::fabs(h.kb - hT.kb) / std::max(std::fabs(hT.kb), 1e-300));
+         }
+         if (cls == 5 || (!pN && !pT && !(hT.delta > -1e9)))
+            w = 0.0;   // (the table's 'not there', or today's no piece found: no gap to compare)
+         const std::lock_guard<std::mutex> lk(s.m);
+         const long long n = ++s.reads;
+         s.cls[cls]++;
+         if (w > 1e-12)
+         {
+            s.diff[cls]++;
+            if (w > s.worst[cls])
+            {
+               s.worst[cls] = w;
+               if (cls == 3)
+                  snprintf(s.ex, sizeof s.ex, "side %d cb (%.3f %.3f %.3f) mm: today depth %.4g um n (%.3f %.3f %.3f), table %.4g um n (%.3f %.3f %.3f) deepest feature %c%d", surface,
+                           cb.x * 1e3, cb.y * 1e3, cb.z * 1e3, hT.delta * 1e6, hT.n.x, hT.n.y, hT.n.z, h.delta * 1e6, h.n.x, h.n.y, h.n.z,
+                           CoreSurf::FeatKind(tables[(size_t)surface], TableLastDeep()), TableLastDeep());
+            }
+         }
+         if ((n & (n - 1)) == 0)
+         {
+            static const char *const nm[6] = { "wire one node", "wire several", "wire open", "plate", "press differs", "table not there (not compared)" };
+            std::string o = "Tube table check (build 3, hinge sides): reads " + std::to_string(n);
+            for (int k = 0; k < 6; k++)
+            {
+               char b[160];
+               snprintf(b, sizeof b, "; %s %lld (differences > 1e-12 %lld, worst %.3g)", nm[k], s.cls[k], s.diff[k], s.worst[k]);
+               o += b;
+            }
+            o += std::string("; plate worst example: ") + s.ex;
+            PLOGI << o;
+         }
+      }
+
       // The per-patch friction on a wire shape (P3, to-do 1.33; runs/2026-11-23-hinge-patch q0..q4): ProbeBars' patches, their geometry in the body frame (the frame of
       // RestCentre: FrictionGroups' plane and link windows compare there). A shape with plate faces writes none (plates unchanged)
       // the ball's centre in the body frame at angle q + dq (the probe's own cb): the rest frame of the patch geometry (Shape::RestCentre)
@@ -619,8 +965,26 @@ namespace HingeGroup
          BuildJoints();
          if (surface < 0 || surface >= (int)pieces.size() || R <= 0.0)
             return;
-         const std::vector<Piece> &ps = pieces[(size_t)surface];
          const V3 m = c1b - c0b;
+         if (TableOn())   // build 3: the side table's joint corners (their edges bare wires) to their wires, ids as the read's (kFeatPiece + feature id)
+         {
+            const CoreSurf::Object &o = tables[(size_t)surface];
+            const CoreSurf::Features &ft = o.feat;
+            const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
+            for (int k = 0; k < (int)ft.corners.size(); k++)
+            {
+               const int x0 = ft.links.cOff[(size_t)k], x1 = ft.links.cOff[(size_t)k + 1];
+               if (x0 >= x1 || ft.edges[(size_t)(ft.links.cEdge[(size_t)x0] - NR)].ra >= 0)
+                  continue;   // (a plate's corner: none, as today)
+               double t0, t1;
+               if (!RubberContact::LinkWinPt(c0b, m, o.vtx[(size_t)ft.corners[(size_t)k]], R + rho, t0, t1))
+                  continue;
+               for (int x = x0; x < x1; x++)
+                  out.push_back({ CoreSurf::kFeatPiece + NR + NE + k, CoreSurf::kFeatPiece + ft.links.cEdge[(size_t)x], t0, t1 });
+            }
+            return;
+         }
+         const std::vector<Piece> &ps = pieces[(size_t)surface];
          for (int id = 0; id < (int)ps.size(); id++)
          {
             if (ps[(size_t)id].kind != 1)
@@ -1024,6 +1388,7 @@ namespace HingeGroup
                }
             }
          }
+         BuildTables();
          // part finder: the bounding radius about A (body coordinates are about A), from each piece's core as built
          boundR = 0.0;
          for (size_t sf = 0; sf < pieces.size(); sf++)
@@ -1042,6 +1407,226 @@ namespace HingeGroup
                boundR = std::max(boundR, fp + pc.rr);
             }
       }
+      // build 3 (runs/2026-12-13-lead29/brief_b3.md, trace.md 5): each side's shape table in the body frame, from its pieces (BuildJoints), once at load. Ids: regions (the side's
+      // plate quads, piece order), edges (its wires, piece order: bare edges rounded rho, as a rubber's segments; then each quad's outline a -> b -> c -> d -> a rounded halfT; then
+      // its shared lines, rounded l.r, read in their hump role, owners the quads' regions or the wire's edge), corners (its joints and free ends, joint order, rounded rho, linked to
+      // their wires in list order; then each quad's four corners rounded halfT, linked to their two outline edges). Each quad is a two-sided region rounded halfT (S = R + halfT - |h|)
+      // with its own outline: no triangles, no diagonal (user Q5). Per edge the tube's along-size data of its two points (BuildTubePre, as a rubber's), per region its plain
+      // geometry (RegionShape), per feature its merge-tree neighbours (today's pieceNb) and its wire (featWire); the box tree over every feature. Cost in tableMs
+      void BuildTables() const
+      {
+         const auto t0 = std::chrono::steady_clock::now();
+         tables.clear();
+         tables.resize(pieces.size());
+         featWire.assign(pieces.size(), std::vector<int>());
+         for (size_t sf = 0; sf < pieces.size(); sf++)
+         {
+            const std::vector<Piece> &ps = pieces[sf];
+            CoreSurf::Object &o = tables[sf];
+            CoreSurf::Features &ft = o.feat;
+            o.name = "hinge side " + std::to_string(sf);
+            o.kind = "hinge part";
+            o.mesh = false;
+            std::vector<int> wP, jP, qP, lP;   // (piece ids by kind, in list order)
+            for (int id = 0; id < (int)ps.size(); id++)
+               (ps[(size_t)id].kind == 0 ? wP : ps[(size_t)id].kind == 1 ? jP : ps[(size_t)id].kind == 2 ? qP : lP).push_back(id);
+            const int NW = (int)wP.size(), NJ = (int)jP.size(), NQ = (int)qP.size(), NL = (int)lP.size();
+            const int NR = NQ, NE = NW + 4 * NQ + NL, NC = NJ + 4 * NQ;
+            o.vtx.clear();
+            for (const int j : jP)
+               o.vtx.push_back(joints[(size_t)ps[(size_t)j].i].v);
+            for (const int qd : qP)
+               for (const V3 &p : quads[(size_t)ps[(size_t)qd].i].p)
+                  o.vtx.push_back(p);
+            for (const int l : lP)
+            {
+               o.vtx.push_back(lines[(size_t)ps[(size_t)l].i].a);
+               o.vtx.push_back(lines[(size_t)ps[(size_t)l].i].b);
+            }
+            const auto jointVtx = [&](const V3 &v) {   // (a wire end's joint: BuildJoints' 1e-9 weld)
+               for (int k = 0; k < NJ; k++)
+                  if ((o.vtx[(size_t)k] - v).Length() < 1e-9)
+                     return k;
+               return -1;
+            };
+            ft.regions.resize((size_t)NR);
+            for (int k = 0; k < NQ; k++)
+            {
+               const Quad &qd = quads[(size_t)ps[(size_t)qP[(size_t)k]].i];
+               CoreSurf::Region &rg = ft.regions[(size_t)k];
+               V3 nrm = (qd.p[2] - qd.p[0]).Cross(qd.p[3] - qd.p[1]);
+               nrm = nrm / nrm.Length();
+               rg.n = nrm;
+               rg.d = nrm.Dot(qd.p[0]);
+               CoreSurf::Basis(rg.n, rg.e1, rg.e2);
+               const int b = NJ + 4 * k;
+               rg.loops.assign(1, std::vector<int> { b, b + 1, b + 2, b + 3 });
+               rg.lo = rg.hi = qd.p[0];
+               for (const V3 &p : qd.p)
+               {
+                  rg.lo = V3(std::min(rg.lo.x, p.x), std::min(rg.lo.y, p.y), std::min(rg.lo.z, p.z));
+                  rg.hi = V3(std::max(rg.hi.x, p.x), std::max(rg.hi.y, p.y), std::max(rg.hi.z, p.z));
+               }
+            }
+            ft.edges.assign((size_t)NE, CoreSurf::EdgeFeat());
+            ft.line.assign((size_t)NE, 0);
+            ft.lineOwn.assign((size_t)NE, { -1, -1 });
+            for (int k = 0; k < NW; k++)
+            {
+               const Seg &w = wires[(size_t)ps[(size_t)wP[(size_t)k]].i];
+               ft.edges[(size_t)k].v0 = jointVtx(w.a);
+               ft.edges[(size_t)k].v1 = jointVtx(w.b);
+            }
+            for (int k = 0; k < NQ; k++)
+               for (int e = 0; e < 4; e++)
+               {
+                  CoreSurf::EdgeFeat &ef = ft.edges[(size_t)(NW + 4 * k + e)];
+                  ef.v0 = NJ + 4 * k + e;
+                  ef.v1 = NJ + 4 * k + (e + 1) % 4;
+                  ef.ra = k;
+                  ef.na = ft.regions[(size_t)k].n;
+               }
+            for (int k = 0; k < NL; k++)
+            {
+               const int e = NW + 4 * NQ + k;
+               const Line &l = lines[(size_t)ps[(size_t)lP[(size_t)k]].i];
+               ft.edges[(size_t)e].v0 = NJ + 4 * NQ + 2 * k;
+               ft.edges[(size_t)e].v1 = NJ + 4 * NQ + 2 * k + 1;
+               ft.line[(size_t)e] = 1;
+               const auto regionOf = [&](const int quad) {
+                  for (int x = 0; x < NQ; x++)
+                     if (ps[(size_t)qP[(size_t)x]].i == quad)
+                        return x;
+                  return -1;
+               };
+               int wEdge = -1;
+               for (int x = 0; x < NW && l.w >= 0; x++)
+                  if (ps[(size_t)wP[(size_t)x]].i == l.w)
+                     wEdge = NR + x;
+               ft.lineOwn[(size_t)e] = { l.qa >= 0 ? regionOf(l.qa) : -1, l.qb >= 0 ? regionOf(l.qb) : wEdge };
+            }
+            ft.freeEdges = NW;
+            ft.corners.resize((size_t)NC);
+            for (int k = 0; k < NC; k++)
+               ft.corners[(size_t)k] = k;   // (joints' points first, then the quads' corners: corner k is vertex k)
+            CoreSurf::FeatLinks &L = ft.links;
+            L.cOff.assign(1, 0);
+            L.cEdge.clear();
+            for (int k = 0; k < NJ; k++)
+            {
+               for (const int w : joints[(size_t)ps[(size_t)jP[(size_t)k]].i].over)   // (its wires in list order; a wire piece id is its edge index: wires first)
+                  L.cEdge.push_back(NR + w);
+               L.cOff.push_back((int)L.cEdge.size());
+            }
+            for (int k = 0; k < NQ; k++)
+               for (int e = 0; e < 4; e++)
+               {
+                  L.cEdge.push_back(NR + NW + 4 * k + (e + 3) % 4);
+                  L.cEdge.push_back(NR + NW + 4 * k + e);
+                  L.cOff.push_back((int)L.cEdge.size());
+               }
+            L.vCorner.assign(o.vtx.size(), -1);
+            for (int k = 0; k < NC; k++)
+               L.vCorner[(size_t)ft.corners[(size_t)k]] = NR + NE + k;
+            L.vEdge.assign(o.vtx.size(), -1);
+            L.tA.assign((size_t)NE, V3());
+            L.tB.assign((size_t)NE, V3());
+            L.tG.assign((size_t)NE, V3());
+            L.gEdge.assign((size_t)NE, -1);
+            L.gCorner.assign((size_t)NC, -1);
+            for (int k = 0; k < NQ; k++)   // (a plate edge's t: in its region's plane, normal to it, into the quad)
+            {
+               const V3 mid = (o.vtx[(size_t)(NJ + 4 * k)] + o.vtx[(size_t)(NJ + 4 * k + 1)] + o.vtx[(size_t)(NJ + 4 * k + 2)] + o.vtx[(size_t)(NJ + 4 * k + 3)]) * 0.25;
+               for (int e = 0; e < 4; e++)
+               {
+                  const CoreSurf::EdgeFeat &ef = ft.edges[(size_t)(NW + 4 * k + e)];
+                  V3 t = ft.regions[(size_t)k].n.Cross(o.vtx[(size_t)ef.v1] - o.vtx[(size_t)ef.v0]);
+                  t = t / t.Length();
+                  if ((mid - o.vtx[(size_t)ef.v0]).Dot(t) < 0.0)
+                     t = t * -1.0;
+                  L.tA[(size_t)(NW + 4 * k + e)] = t;
+               }
+            }
+            L.built = true;
+            const int N = ft.Count();
+            ft.round.assign((size_t)N, 0.0);
+            for (int i = 0; i < N; i++)
+            {
+               const int e = i - NR, k = i - NR - NE;
+               ft.round[(size_t)i] = i < NR ? halfT : e < NW ? rho : e < NW + 4 * NQ ? halfT : e < NE ? lines[(size_t)ps[(size_t)lP[(size_t)(e - NW - 4 * NQ)]].i].r : k < NJ ? rho : halfT;
+               ft.roundMax = std::max(ft.roundMax, ft.round[(size_t)i]);
+            }
+            ft.bend.assign((size_t)NE, CoreSurf::Features::EdgeBend());
+            for (int e = 0; e < NE; e++)   // (each edge a two-point tube: ProbeTube's law over its own points, as a rubber's segment)
+            {
+               const V3 pts[2] = { o.vtx[(size_t)ft.edges[(size_t)e].v0], o.vtx[(size_t)ft.edges[(size_t)e].v1] };
+               RubberContact::TubePre pre;
+               RubberContact::BuildTubePre(pre, pts, 2);
+               CoreSurf::Features::EdgeBend &bd = ft.bend[(size_t)e];
+               bd.k = 0.5 * (pre.kap[0] + pre.kap[1]);
+               bd.dnx = pre.dnx[0];
+               bd.dny = pre.dny[0];
+               bd.ok = pre.dnOk[0] != 0;
+            }
+            ft.shapes.resize((size_t)NR);
+            for (int k = 0; k < NR; k++)
+            {
+               CoreSurf::Region &rg = ft.regions[(size_t)k];
+               CoreSurf::BuildOutline2D(rg, o.vtx);
+               RubberContact::RegionShape &sh = ft.shapes[(size_t)k];
+               sh.n = rg.n;
+               sh.e1 = rg.e1;
+               sh.e2 = rg.e2;
+               sh.d = rg.d;
+               sh.out = &rg.out2;
+               sh.over = &rg.over;
+            }
+            ft.partTable = true;
+            ft.plate = NQ > 0 || NL > 0;
+            ft.ownerOf.assign((size_t)N, -1);   // (a quad's region, its 4 outline edges and 4 corners: owner the region)
+            for (int k = 0; k < NQ; k++)
+            {
+               ft.ownerOf[(size_t)k] = k;
+               for (int e = 0; e < 4; e++)
+               {
+                  ft.ownerOf[(size_t)(NR + NW + 4 * k + e)] = k;
+                  ft.ownerOf[(size_t)(NR + NE + NJ + 4 * k + e)] = k;
+               }
+            }
+            ft.nbOf.assign((size_t)N, { -1, -1 });
+            std::vector<int> &fw = featWire[sf];
+            fw.assign((size_t)N, -1);
+            for (int k = 0; k < NW; k++)
+               fw[(size_t)(NR + k)] = ps[(size_t)wP[(size_t)k]].i;
+            for (int k = 0; k < NJ; k++)   // (today's pieceNb: a wire its joints in joint order, a joint its first two wires)
+            {
+               const std::vector<int> &ov = joints[(size_t)ps[(size_t)jP[(size_t)k]].i].over;
+               const int c = NR + NE + k;
+               if (!ov.empty())
+                  fw[(size_t)c] = ps[(size_t)ov[0]].i;
+               for (const int w : ov)
+               {
+                  std::array<int, 2> &a = ft.nbOf[(size_t)(NR + w)], &b = ft.nbOf[(size_t)c];
+                  (a[0] < 0 ? a[0] : a[1]) = c;
+                  if (b[0] < 0)
+                     b[0] = NR + w;
+                  else if (b[1] < 0)
+                     b[1] = NR + w;
+               }
+            }
+            ft.order.resize((size_t)N);
+            for (int i = 0; i < N; i++)
+               ft.order[(size_t)i] = i;
+            if (N > 0)
+               RubberContact::BuildTree(ft.nodes, ft.order, [&o](const int i, V3 &lo, V3 &hi) { CoreSurf::FeatureBox(o, i, lo, hi); }, 0, N, 4);
+         }
+         CoreSurf::FeatEpoch()++;   // (a region test kept from before this build is not reused)
+         tableMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+         int nf = 0;
+         for (const CoreSurf::Object &o : tables)
+            nf += o.feat.Count();
+         PLOGI << "hinge part shape tables (build 3): " << tables.size() << " sides, " << nf << " features, built in " << tableMs << " ms";
+      }
       struct Piece { int kind, i; V3 m; double half, rr; };   // kind 0 wire, 1 joint, 2 quad, 3 shared line
       mutable std::vector<std::vector<Piece>> pieces;
       mutable std::vector<std::vector<std::array<int, 2>>> pieceNb;   // per side, per piece: its merge-tree neighbours (BuildJoints; ProbeBars' PieceData)
@@ -1049,6 +1634,9 @@ namespace HingeGroup
       mutable std::vector<std::vector<std::pair<int, int>>> barPairs;   // per side, the static node links by piece id (BuildJoints)
       mutable std::vector<std::vector<std::array<int, 2>>> wireEnds;    // per side, per wire piece, the piece ids of the points at its ends a, b (-1 none)
       mutable std::vector<RubberContact::TubePre> wirePre;             // each wire's tube data (TubeSegNode)
+      mutable std::vector<CoreSurf::Object> tables;                     // build 3: per side its shape table in the body frame (BuildTables; read at [Contact] tube_shared_read 1)
+      mutable std::vector<std::vector<int>> featWire;                   // build 3: per side, per feature id: its wire (an edge: its own; a joint: its first in list order, today's tie), -1 none
+      mutable double tableMs = 0.0;                                     // build 3: the load's cost of the side tables, ms
       double cycQ0 = 0.0, cycLo = 0.0, cycHi = 0.0;   // part finder: the angle at the cycle's start and the ends of its turn range over the cycle (CycleTurn; set every cycle, not kept state)
       static double SegDist(const V3 &a, const V3 &b, const V3 &p)   // point to segment
       {

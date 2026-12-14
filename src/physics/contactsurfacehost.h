@@ -401,6 +401,9 @@ private:
    bool SegsOn() const;   // the finder is built and not a cord band
    void SegQuery(void *t, const RubberContact::V3 &c0, double cov) const;   // t: a TubeSegQ; every segment whose centreline lies within cov of c0, in index order
    const std::vector<int> &SegsFor(const SurfaceContact &it, const RubberContact::V3 &c, double need, double *covAt = nullptr) const;   // the ball's segments, every one within need of c among them (re-queried if not)
+   void *SegQFor(const SurfaceContact &it, const RubberContact::V3 &c, double need) const;   // SegsFor's query (a TubeSegQ)
+   const std::vector<int> &RubberFeatsFor(const CoreSurf::Object &o, const SurfaceContact &it, const RubberContact::V3 &c, double need, RubberContact::V3 &c0, double &room) const;   // build 2: SegsFor's list as shape-table features (c0, room: where it is complete)
+   const CoreSurf::Object *RubberTable() const;   // build 2 ([Contact] tube_shared_read 1): a static rubber's shape table read in play; null: today's tube read (key 0, a cord band, a mesh, no table)
    RubberContact::TubeProbe ProbeSegs(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, double need, const std::vector<int> *&segs) const;   // ProbeTube's exact answer from the list
    void TubeStepPieces(const RubberContact::BallSI &bs, const RubberContact::V3 &c, int seg, const std::vector<int> &segs, std::vector<RubberContact::StepPiece> &out) const;   // StepPieces' tube entries over segs
    bool TubeHeldQuery(const SurfaceContact &it, RubberContact::V3 &c0, double &reach) const;   // compact_contact (brief_heldB): a static tube's ball query this cycle

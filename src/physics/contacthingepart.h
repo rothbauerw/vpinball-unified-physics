@@ -162,10 +162,24 @@ namespace HingeModel
 
       // ---- the group's calls ----
       GroupStep::Part *GroupPart() override { return &gp; }
-      int GroupSurfaces() const override { return gp.Surfaces(); }
-      void GroupProbe(const int surface, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, bool /*startPressed*/) const override
+      // build 3 ([Contact] tube_shared_read 1; runs/2026-12-13-lead29/brief_b3.md): the one held path takes the side's shape table in the body frame (GroupRestCentre: cb at the
+      // trial angle; the read's rho 0: the rounding is the table's own); a round's read off (not collidable): none, the full read says so. After the round its extras
+      // (HingeGroup::Part::TableColumns). 0: none (today's GroupHeldSet / GroupHeldRead)
+      const CoreSurf::Object *GroupHeldMesh(const int surface, const bool round, double &rho) const override
       {
-         gp.ProbeSurface(surface, c, R, trial != nullptr ? trial[0] : 0.0, h);
+         rho = 0.0;
+         return !HingeGroup::Part::TableOn() || (round && !collidable) ? nullptr : &gp.Table(surface);
+      }
+      void GroupHeldColumns(const int surface, const V3 &cr, const double *const trial, const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &plist, const double R,
+                            GroupStep::Hit &h, const std::vector<int> &held) const override
+      {
+         gp.TableColumns(surface, cr, trial != nullptr ? trial[0] : 0.0, pr, plist, R, h, held);
+         h.off = false;   // (as GroupProbe)
+      }
+      int GroupSurfaces() const override { return gp.Surfaces(); }
+      void GroupProbe(const int surface, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, const bool startPressed) const override
+      {
+         gp.ProbeSurface(surface, c, R, trial != nullptr ? trial[0] : 0.0, h, nullptr, nullptr, startPressed);   // (startPressed: build 3's table read, FeatureProbe's rule c)
          h.off = false;   // (every read says whether it is off)
          if (!collidable)
          {

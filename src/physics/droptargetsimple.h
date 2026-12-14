@@ -383,7 +383,8 @@ namespace DropSimple
          rho = gp.mesh.edgeRho;
          return round && (!collidable || !gp.Solid()) ? nullptr : gp.mesh.feat.get();
       }
-      void GroupHeldColumns(int, const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &plist, const double R, GroupStep::Hit &h) const override
+      void GroupHeldColumns(int, const V3 &, const double *, const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &plist, const double R, GroupStep::Hit &h,
+                            const std::vector<int> &) const override
       {
          gp.mesh.HeldColumns(pr, plist, R, h);
          h.off = false;   // (as GroupProbe)

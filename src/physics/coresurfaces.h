@@ -440,6 +440,16 @@ namespace CoreSurf
          bool ok = false;
       };
       std::vector<EdgeBend> bend;
+      // build 3 (runs/2026-12-13-lead29/brief_b3.md): a hinge part's side table (HingeGroup::Part::BuildTables, in its body frame): partTable set (its pressed nodes and held links
+      // only under [Contact] pressed_all, as a rubber's); line, per edge: 1 a shared line (two touchable elements' common stretch: read in its hump role only, made wherever it presses,
+      // order 1, linked to its owners lineOwn (feature ids, -1 none)); nbOf, per feature: its two merge-tree neighbours (feature ids, -1 none; a wire its end joints, a joint its
+      // first two wires: today's pieceNb). All empty / false on every other table (their reads unchanged bit for bit)
+      bool partTable = false;
+      bool plate = false;          // (fix a: a hinge side with a plate face or a shared line: its patches not written, today's rule)
+      std::vector<int> ownerOf;    // (fix c: per feature its owner as a line names it: a plate quad's region, outline edges and corners -> that region; else -1, itself)
+      std::vector<char> line;
+      std::vector<std::array<int, 2>> lineOwn, nbOf;
+      bool IsLine(const int e) const { return !line.empty() && line[(size_t)e] != 0; }
       double Round(const int id) const { return round.empty() ? 0.0 : round[(size_t)id]; }
       int Count() const { return (int)(regions.size() + edges.size() + corners.size() + grooves.size() + curves.size()); }
       int GrooveBase() const { return (int)(regions.size() + edges.size() + corners.size()); }   // piece 5a: the first groove's id
@@ -1001,6 +1011,12 @@ namespace CoreSurf
       {
          lo = ft.regions[id].lo;
          hi = ft.regions[id].hi;
+         if (!ft.round.empty())   // (build 3: a rounded region's box holds its surface, a hinge plate's)
+         {
+            const double r = ft.round[(size_t)id];
+            lo = lo - V3(r, r, r);
+            hi = hi + V3(r, r, r);
+         }
          return;
       }
       if (id < R + E)
@@ -3688,6 +3704,15 @@ namespace CoreSurf
          return reffFar = R;
       if (const double rr = ft.Round(id); rr > 0.0 && id < ft.GrooveBase())   // build 1: a rounded edge, the tube's law (TubeReffLaw: across rr, along its bend); a rounded corner the
       {                                                                          // nearer of its edges' (ProbeTube's clamped nearest point, ties the lower index: the tube's at a joint)
+         int reg = id < NR + NE ? ft.edges[(size_t)(id - NR)].ra : -1;   // FIX2 (user 12-13): a rounded edge or corner with a region beside it (a hinge plate's outline) takes the
+         if (id >= NR + NE)                                               // face-edge blend with its rounding (BlendReff, rho = rr: today's ProbeTriangles edgeW law, the same
+            for (int x = ft.links.cOff[(size_t)(id - NR - NE)]; x < ft.links.cOff[(size_t)(id - NR - NE) + 1] && reg < 0; x++)   // arithmetic): its region's normal toward c;
+               reg = ft.edges[(size_t)(ft.links.cEdge[(size_t)x] - NR)].ra;                                                        // a bare edge or corner (rubbers, wires) the tube law
+         if (reg >= 0)
+         {
+            const V3 &nr = ft.regions[(size_t)reg].n;
+            return reffFar = BlendReff(R, rr, n, (c - q).Dot(nr) < 0.0 ? nr * -1.0 : nr);
+         }
          int e = id - NR;
          if (id >= NR + NE)
          {
@@ -3912,16 +3937,16 @@ namespace CoreSurf
    inline bool FeatNodeAt(const Object &o, const int i, const int role, const V3 &c, const double R, RubberContact::BarNode &nd, V3 &dv)
    {
       const Features &ft = o.feat;
+      const double S = R + ft.Round(i);   // (build 1: the reach of a rounded edge or corner; build 3: of a rounded region, two-sided (a hinge plate, R + halfT - |h|); S == R bit for bit at rounding 0)
       if (role == kHeldRegion)
       {
          const Region &rg = ft.regions[(size_t)i];
          const double h = rg.n.Dot(c) - rg.d, dist = std::abs(h);
-         if (dist >= R || dist <= 1e-12)
+         if (dist >= S || dist <= 1e-12)
             return false;
-         nd = { R - dist, h < 0.0 ? rg.n * -1.0 : rg.n, 0, 0.0, V3(), 0.0 };
+         nd = { S - dist, h < 0.0 ? rg.n * -1.0 : rg.n, 0, 0.0, V3(), 0.0 };
          return true;
       }
-      const double S = R + ft.Round(i);   // (build 1: the reach of a rounded edge or corner; S == R bit for bit at rounding 0)
       const int NRE = (int)ft.regions.size() + (int)ft.edges.size();
       if (role == kHeldCorner || (role == kHeldHump && i >= NRE))   // (build 1: a corner's hump role, the pass inside a free line's bend: order 1, made where both its edges press)
       {
@@ -3998,7 +4023,23 @@ namespace CoreSurf
          return false;
       e0 = L.cEdge[(size_t)L.cOff[(size_t)k]] - NR;
       e1 = L.cEdge[(size_t)L.cOff[(size_t)k] + 1] - NR;
-      return ft.edges[(size_t)e0].ra < 0 && ft.edges[(size_t)e1].ra < 0;
+      return ft.edges[(size_t)e0].ra < 0 && ft.edges[(size_t)e1].ra < 0 && !ft.IsLine(e0) && !ft.IsLine(e1);
+   }
+   // build 3: a hinge's shared line i pressing (its hump node nd) appended, linked to each owner's node already made (the hump first, as a crease's: today's barPairs)
+   inline void LineNode(const Features &ft, const int i, const RubberContact::BarNode &nd, std::vector<RubberContact::BarNode> &nodes, std::vector<int> &nodeFeat,
+                        std::vector<std::pair<int, int>> &adj)
+   {
+      const int k = (int)nodes.size();
+      nodes.push_back(nd);
+      nodeFeat.push_back(i);
+      for (const int f : ft.lineOwn[(size_t)(i - (int)ft.regions.size())])   // (fix c: a plate quad is ONE owner: whichever of its features presses, one at a time)
+         if (f >= 0)
+            for (int x = 0; x < k; x++)
+               if (const int g = nodeFeat[(size_t)x]; g == f || (!ft.ownerOf.empty() && ft.ownerOf[(size_t)g] == f))
+               {
+                  adj.emplace_back(k, x);
+                  break;
+               }
    }
    // the held read's diagnostic (VPX_COMPACT_CHECK counters only): the nodes the last FeatureReadHeld on this thread made (its held features pressing)
    inline int &HeldPressing()
@@ -4077,8 +4118,8 @@ namespace CoreSurf
             regNode[i] = (int)nodes.size();
             addNode(i, nd);
          }
-      for (const int i : found)   // edges
-         if (i >= NR && i < NR + NE && !ft.Dead(i) && FeatTakeAt(o, i, kHeldEdge, c, R, nd, dv))
+      for (const int i : found)   // edges (build 3: a shared line in its hump role below)
+         if (i >= NR && i < NR + NE && !ft.Dead(i) && !ft.IsLine(i - NR) && FeatTakeAt(o, i, kHeldEdge, c, R, nd, dv))
             addNode(i, nd);
       for (const int i : found)   // corners
          if (i >= NR + NE && i < GB && !ft.Dead(i) && FeatTakeAt(o, i, kHeldCorner, c, R, nd, dv))
@@ -4307,6 +4348,10 @@ namespace CoreSurf
             adj.emplace_back(k, regNode[ef.ra]);
             adj.emplace_back(k, regNode[ef.rb]);
          }
+      if (!ft.line.empty())   // build 3: a hinge's shared lines, each where it presses, linked to its owners' nodes where they press
+         for (const int i : found)
+            if (i >= NR && i < NR + NE && ft.IsLine(i - NR) && FeatNodeAt(o, i, kHeldHump, c, R, nd, dv))
+               LineNode(ft, i, nd, nodes, nodeFeat, adj);
       if (ft.freeEdges > 0)   // build 1: a free line's joint between two pressing edges (the inside of its bend) is their pass: a corner hump, linked to both (P6Design 0)
       {
          thread_local std::vector<int> edgeNode;   // (by edge: its node, -1 none; the pressed ones reset after)
@@ -4373,6 +4418,12 @@ namespace CoreSurf
             nodeFeat.push_back(i);
             adj.emplace_back(k, edgeNode[(size_t)e0]);
             adj.emplace_back(k, edgeNode[(size_t)e1]);
+            continue;
+         }
+         if (role == kHeldHump && ft.IsLine(i - NR))   // build 3: a hinge's shared line, where it presses (its owners held before it: HeldSetReach)
+         {
+            if (FeatNodeAt(o, i, role, c, R, nd, dv))
+               LineNode(ft, i, nd, nodes, nodeFeat, adj);
             continue;
          }
          if (role == kHeldHump)
@@ -4512,6 +4563,16 @@ namespace CoreSurf
          {
             const Region &rg = ft.regions[i];
             const double h = rg.n.Dot(c) - rg.d, a = std::abs(h);
+            if (const double rr = ft.Round(i); rr > 0.0)   // build 3: a rounded region (a hinge plate, two-sided): its surface rr out, its distance a - rr (negative inside)
+            {
+               if (a - rr >= best || !RegionHolds(o, i, c))
+                  return;
+               best = a - rr;
+               n = h < 0.0 ? rg.n * -1.0 : rg.n;
+               q = c - rg.n * h + n * rr;
+               id = i;
+               return;
+            }
             if (a >= best || !RegionHolds(o, i, c))
                return;
             best = a;
@@ -4521,6 +4582,8 @@ namespace CoreSurf
          }
          else if (i < NR + NE)
          {
+            if (ft.IsLine(i - NR))
+               return;   // (build 3: a hinge's shared line lies on its owners' surfaces: theirs answer)
             const EdgeFeat &ef = ft.edges[i - NR];
             const V3 &a = o.vtx[ef.v0], &b = o.vtx[ef.v1];
             const V3 p = RubberContact::SegNearest(a, b, c), dv = c - p;
@@ -4630,6 +4693,8 @@ namespace CoreSurf
          mark.resize((size_t)(NR + NE), 0);
       const double lim = R + reach, lim2 = lim * lim;
       bool none = false;
+      thread_local std::vector<int> lineHeld;   // (build 3: a hinge's held shared lines, appended after the crease humps)
+      lineHeld.clear();
       for (const int i : *list)
       {
          V3 lo, hi;
@@ -4678,6 +4743,11 @@ namespace CoreSurf
          const double li = lim + ft.Round(i);   // (build 1: a rounded feature reaches R + rounding + reach; li == lim bit for bit at rounding 0)
          if (!(d2 < li * li))
             continue;
+         if (role == kHeldEdge && ft.IsLine(i - NR))   // (build 3: a hinge's shared line: its hump role, after the humps as the full read's)
+         {
+            lineHeld.push_back(i * 4 + kHeldHump);
+            continue;
+         }
          held.push_back(i * 4 + role);
          if (role != kHeldCorner)
             mark[(size_t)i] = 1;
@@ -4690,6 +4760,8 @@ namespace CoreSurf
             if (ef.rb >= 0 && mark[(size_t)ef.ra] != 0 && mark[(size_t)ef.rb] != 0)
                held.push_back((held[(size_t)x] & ~3) | kHeldHump);
          }
+      if (!none)
+         held.insert(held.end(), lineHeld.begin(), lineHeld.end());
       if (ft.freeEdges > 0)   // build 1: a free line's held corner whose two edges are held, as a hump too (FeatureRead's corner hump)
          for (int x = 0; x < nOwn; x++)
             if ((held[(size_t)x] & 3) == kHeldCorner)
@@ -4786,6 +4858,8 @@ namespace CoreSurf
    // (brief_radius: exact within bs.R; c0, r: the ball's query the list came from, unread with list nullptr)
    RubberContact::TubeProbe FeatureNearestProbe(const Object &o, const RubberContact::BallSI &bs, const V3 &c, double rho, const std::vector<int> *list, const V3 &c0, double r);
    void FeatureLinkWindowsShared(const Object &o, const V3 &c0, const V3 &c1, double r, std::vector<RubberContact::LinkWindow> &out);
+   // build 3: the step-start entries' one code (contactsurfacehost.cpp FeatureStepPieces) for a part's table (a hinge side's, in its body frame) over ids (no region reach test)
+   void FeatureStepPiecesShared(const Object &o, double R, const V3 &c, int seg, const RubberContact::RidgeStart &rs, const std::vector<int> *ids, std::vector<RubberContact::StepPiece> &out);
    inline char FeatKind(const Object &o, const int id) { return id < 0 ? '-' : id < (int)o.feat.regions.size() ? 'R' : id < (int)(o.feat.regions.size() + o.feat.edges.size()) ? 'E' : id < o.feat.GrooveBase() ? 'C' : id < o.feat.CurveBase() ? 'G' : 'K'; }
 
    // ---- the load's build: one call with every static object (the adapter), the report lines for the log ----

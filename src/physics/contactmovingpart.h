@@ -416,9 +416,11 @@ public:
    virtual bool GroupCycleNear(int, const V3 &, double, double, double, GroupStep::NearList &, int &) const { return false; }   // the part finder: the cycle's list (GroupStep::Shape::CycleNear); the 5th: the part's surface move bound this cycle (SurfaceContact::lbMove)
    // the one held path (HeldReadDesign 2, P1a): a slide mesh read by its features hands the path (GroupStep::Shape, contactsystem.cpp SurfaceShape) its feature object and edge
    // radius rho (GroupHeldMesh; null: none; round: a round's read, where a part that is off answers null: the full read says so), its frame (GroupRestCentre: c - s a) and its
-   // columns after the read (GroupHeldColumns: SlideMesh::HeldColumns)
+   // columns after the read (GroupHeldColumns: SlideMesh::HeldColumns; build 3: a hinge side's table, its turn's extras: HingeGroup::Part::TableHit). Its centre cr in the frame
+   // (GroupRestCentre's at trial), the trial's coordinates and the held set (a hinge's entries over it)
    virtual const CoreSurf::Object *GroupHeldMesh(int, bool /*round*/, double & /*rho*/) const { return nullptr; }
-   virtual void GroupHeldColumns(int, const RubberContact::TubeProbe &, const std::vector<RubberContact::TubeProbe> &, double, GroupStep::Hit &) const {}
+   virtual void GroupHeldColumns(int, const V3 & /*cr*/, const double * /*trial*/, const RubberContact::TubeProbe &, const std::vector<RubberContact::TubeProbe> &, double, GroupStep::Hit &,
+                                 const std::vector<int> & /*held*/) const {}
    // brief_wireB: a hinge's wire shape read as bars and joints (GroupHeldWire) takes its own held set and read in its body frame (contacthingepart.h; P1a2). GroupHeldSet: the
    // held set from its cycle list's ids; the list's length, -1 none. GroupHeldRead: GroupProbe's pressed answer over the held set at trial; false: none presses, or off
    virtual bool GroupHeldWire(int) const { return false; }

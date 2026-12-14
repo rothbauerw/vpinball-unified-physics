@@ -129,6 +129,8 @@ namespace
       RubberContact::V3 c0;
       double cov = -1.0;
       std::vector<int> segs;
+      uint64_t segGen = 0, featGen = ~0ull;   // build 2 (tube_shared_read): segs' generation (each SegQuery) and the one feats was mapped from
+      std::vector<int> feats;                 // build 2: segs as the rubber's shape-table features (segment i -> edge i, its two joints -> corners), sorted (RubberFeatsFor)
    };
 
    // P5 counters (VPX_CHECK_PROFILE=1 or VPX_FINDER_CHECK=1; diagnostics only), per reader (0 probe, 1 bars, 2 patch): calls, segments in the tube, segments read, ticks; check calls,
@@ -727,6 +729,7 @@ namespace
          RubberContact::OnePeak() = RubberContact::PeakTerm { 1.0, tn.d, tn.r, tn.n, tn.t, tn.k2 };
          RubberContact::OnePeak().own = tn.own;   // (ring contact R4: its own M, OwnTerms(); GroupStep::OwnTake / OwnHessHit)
       }
+      if ((o.feat.freeEdges == 0 && !o.feat.partTable) || ContactSettings::Get().pressedAll)   // build 2: an object with bare edges (a rubber's table; build 3: a hinge side's) writes none unless [Contact] pressed_all (P1d)
       {   // contact identity 2b-1 (ContactList, brief_cidp2b1): the read's pressed nodes and pressed links before MergeBars (each node's piece id, kind, own depth, normal, gradient
           // length and point), for the contacts formed at events (the static surface's probe copies them into its hit: GroupStep::Hit::nd, lk)
          const CoreSurf::Features &ft = o.feat;
@@ -838,10 +841,24 @@ namespace
                d.n = fa.nodes[x].n;
                d.g = FeatPieceGeo(o, f, false);
                d.nbA = d.nbB = PatchPieceList::kNoPiece;
-               if (f >= NR && f < NR + NE)   // an edge: its two regions
+               if (!ft.nbOf.empty())   // build 3: a hinge side's table: its load-time neighbours (a wire its end joints, a joint its first two wires; today's pieceNb)
+               {
+                  d.nbA = FeatPc(ft.nbOf[(size_t)f][0]);
+                  d.nbB = FeatPc(ft.nbOf[(size_t)f][1]);
+               }
+               else if (f >= NR && f < NR + NE)   // an edge: its two regions
                {
                   d.nbA = FeatPc(ft.edges[f - NR].ra);
                   d.nbB = FeatPc(ft.links.gEdge[f - NR] >= 0 ? ft.GrooveBase() + ft.links.gEdge[f - NR] : ft.edges[f - NR].rb);   // (piece 5a: an open edge on a groove: the groove)
+               }
+               else if (ft.freeEdges > 0 && f >= NR + NE && f < ft.GrooveBase())   // build 2: a free line's corner (a rubber's joint k), the tube's rule (RubberContact BarsTube):
+               {                                                                    // nbA, nbB its edges before and after, nbC, nbD the corners before and after (a ring wraps)
+                  const int k = f - NR - NE, nv = (int)ft.corners.size();
+                  const bool ring = NE == nv;
+                  d.nbA = k > 0 ? FeatPc(NR + k - 1) : ring ? FeatPc(NR + NE - 1) : PatchPieceList::kNoPiece;
+                  d.nbB = k < NE ? FeatPc(NR + k) : PatchPieceList::kNoPiece;
+                  d.nbC = k > 0 ? FeatPc(NR + NE + k - 1) : ring ? FeatPc(NR + NE + nv - 1) : PatchPieceList::kNoPiece;
+                  d.nbD = k < NE ? FeatPc(NR + NE + (k + 1 >= nv ? 0 : k + 1)) : PatchPieceList::kNoPiece;
                }
                pl.id.push_back(FeatPc(f));
                pl.pd.push_back(d);
@@ -910,12 +927,15 @@ namespace
          {
             const CoreSurf::Region &rg = ft.regions[i];
             const double h = rg.n.Dot(c) - rg.d, d = std::abs(h);
-            if (R - d > 0.0 || d <= 1e-12 || (q != nullptr && std::abs(rg.n.Dot(q->c0) - rg.d) - R > q->ext) || !CoreSurf::RegionHolds(o, i, c))
+            const double S = R + ft.Round(i);   // (build 3: a rounded region's reach, a hinge plate's; S == R bit for bit at rounding 0)
+            if (S - d > 0.0 || d <= 1e-12 || (q != nullptr && std::abs(rg.n.Dot(q->c0) - rg.d) - R > q->ext) || !CoreSurf::RegionHolds(o, i, c))
                return;   // (pressed: in the answer; the centre on its plane: no normal; out of the query's reach; its foot outside it: an edge or a corner holds the nearest point)
-            out.push_back({ R - d, h < 0.0 ? rg.n * -1.0 : rg.n });
+            out.push_back({ S - d, h < 0.0 ? rg.n * -1.0 : rg.n });
          }
          else if (i < NR + NE)
          {
+            if (ft.IsLine(i - NR))
+               return;   // (build 3: a hinge's shared line: no entry of its own, as today's)
             const CoreSurf::EdgeFeat &ef = ft.edges[i - NR];
             const V3 &a = o.vtx[ef.v0], &b = o.vtx[ef.v1];
             const V3 q = RubberContact::SegNearest(a, b, c), dv = c - q;
@@ -1225,6 +1245,13 @@ void CoreSurf::FeatureLinkWindowsShared(const CoreSurf::Object &o, const RubberC
 {
    out.clear();
    FeatureLinkWindows(o, nullptr, c0, c1, r, out);
+}
+// build 3 (runs/2026-12-13-lead29/brief_b3.md): the step-start entries' one code for a hinge side's table at its body-frame centre c over ids (its held pieces or its list)
+void CoreSurf::FeatureStepPiecesShared(const CoreSurf::Object &o, const double R, const RubberContact::V3 &c, const int seg, const RubberContact::RidgeStart &rs, const std::vector<int> *const ids,
+                                       std::vector<RubberContact::StepPiece> &out)
+{
+   out.clear();
+   FeatureStepPieces(o, R, c, seg, rs, ids, nullptr, out);
 }
 
 // shared_finder P5: segment i's box, its end points grown by the tube radius r (the tube's surface lies inside it)
@@ -2252,6 +2279,16 @@ bool ContactSurfaceHost::SegsOn() const
 {
    return g_finder.on && !CordModel();   // a cord band's centreline is not its surface (the cord moves): the whole tube, until P7
 }
+// build 2 (runs/2026-12-13-lead29/brief_b2.md): [Contact] tube_shared_read 1: a static rubber (not a cord band; its segment lists on) reads its shape table (BuildRubberFeatures,
+// build 1) in play by the meshes' code: the full read FeatureProbe over its segment list as features (RubberFeatsFor), the held path's chooser and round (HeldSetReach, HeldMeshRead),
+// FeatureStepPieces, FeatureNearestProbe; the read's rho (the meshes' edge blend) 0: the rounding is the table's own (Round). Null: today's tube read
+const CoreSurf::Object *ContactSurfaceHost::RubberTable() const
+{
+   if (m_surface != nullptr || m_tubeObj < 0 || !SegsOn() || !ContactSettings::Get().tubeSharedRead)
+      return nullptr;
+   const CoreSurf::Object &o = CoreSurf::TheWorld().objs[(size_t)m_tubeObj];
+   return o.feat.links.built && !o.feat.edges.empty() ? &o : nullptr;
+}
 
 void ContactSurfaceHost::SegQuery(void *const tv, const RubberContact::V3 &c0, const double cov) const
 {
@@ -2259,6 +2296,7 @@ void ContactSurfaceHost::SegQuery(void *const tv, const RubberContact::V3 &c0, c
    t.c0 = c0;
    t.cov = cov;
    t.segs.clear();
+   t.segGen++;
    // a segment whose centreline lies within cov of c0 has its box (the end points grown by the radius) within max(cov - radius, 0) of c0; 1 nm covers the rounding
    const double r = std::max(cov - m_radiusSI, 0.0) + 1e-9;
    QueryTree(m_segNodes, m_segOrder, [this](const int i, RubberContact::V3 &lo, RubberContact::V3 &hi) { TubeSegBox(m_ptsSI, m_radiusSI, i, lo, hi); }, c0, r * r, t.segs);
@@ -2271,6 +2309,41 @@ void ContactSurfaceHost::SegQuery(void *const tv, const RubberContact::V3 &c0, c
 // more than the list holds around c re-queries around c0 with need + 2 |c - c0| (design.md section 4's inside check; the factor 2 bounds repeats). No query: queried around c within need.
 // covAt: how far from c the list holds every segment (centreline distance).
 const std::vector<int> &ContactSurfaceHost::SegsFor(const SurfaceContact &it, const RubberContact::V3 &c, const double need, double *const covAt) const
+{
+   const TubeSegQ *const t = static_cast<const TubeSegQ *>(SegQFor(it, c, need));
+   if (covAt != nullptr)
+      *covAt = t->cov - (c - t->c0).Length();
+   return t->segs;
+}
+// build 2 (tube_shared_read): the ball's segment list (SegsFor's, the one search) as the rubber's shape-table features: segment i -> edge i, its joints -> corners ns + j (a ring's
+// point n - 1 is joint 0), sorted, mapped once per list; c0 and room: the list holds every feature whose surface (centreline less the tube radius) lies within room of c0
+const std::vector<int> &ContactSurfaceHost::RubberFeatsFor(const CoreSurf::Object &o, const SurfaceContact &it, const RubberContact::V3 &c, const double need, RubberContact::V3 &c0,
+                                                           double &room) const
+{
+   TubeSegQ *const t = static_cast<TubeSegQ *>(SegQFor(it, c, need));
+   if (t->featGen != t->segGen)
+   {
+      const int ns = (int)o.feat.edges.size(), nv = (int)o.feat.corners.size();
+      std::vector<int> &f = t->feats;
+      f.clear();
+      for (const int i : t->segs)
+         f.push_back(i);
+      const size_t e = f.size();
+      for (const int i : t->segs)
+      {
+         f.push_back(ns + i);
+         f.push_back(ns + (i + 1 >= nv ? 0 : i + 1));
+      }
+      std::sort(f.begin() + (std::ptrdiff_t)e, f.end());
+      f.erase(std::unique(f.begin() + (std::ptrdiff_t)e, f.end()), f.end());
+      t->featGen = t->segGen;
+   }
+   c0 = t->c0;
+   room = t->cov - m_radiusSI;
+   return t->feats;
+}
+// the ball's segment query of this tube (a TubeSegQ: SegsFor's body), every segment within need of c among it (re-queried if not)
+void *ContactSurfaceHost::SegQFor(const SurfaceContact &it, const RubberContact::V3 &c, const double need) const
 {
    FinderBallQ *const q = static_cast<FinderBallQ *>(it.finderQ);
    TubeSegQ *t = nullptr;
@@ -2311,9 +2384,7 @@ const std::vector<int> &ContactSurfaceHost::SegsFor(const SurfaceContact &it, co
       if (SegProfOn())
          g_segStats.requery++;
    }
-   if (covAt != nullptr)
-      *covAt = t->cov - (c - t->c0).Length();
-   return t->segs;
+   return t;
 }
 
 // ProbeTube over the ball's list, exact: the nearest found lies within the list's reach of c, or the list is made again out to its distance (or, none found, a segment's), which then holds
@@ -2399,6 +2470,28 @@ RubberContact::TubeProbe ContactSurfaceHost::Probe(const RubberContact::BallSI &
    }
    if (m_surface != nullptr)   // a mesh host with no feature object: a load fault (FinderBuild), not read
       return RubberContact::TubeProbe();
+   if (const CoreSurf::Object *const o = RubberTable())   // build 2: its shape table's read over its list (as a mesh's above: the level form's outputs kept)
+   {
+      thread_local std::vector<RubberContact::PeakTerm> keepPT;
+      thread_local RubberContact::PeakTerm keepOP;
+      thread_local std::vector<RubberContact::OwnTerm> keepOT;
+      keepPT = RubberContact::PeakTerms();
+      keepOP = RubberContact::OnePeak();
+      const bool otKept = !RubberContact::OwnTerms().empty();
+      if (otKept)
+         keepOT = RubberContact::OwnTerms();
+      RubberContact::V3 c0;
+      double room = 0.0;
+      const std::vector<int> &list = RubberFeatsFor(*o, it, c, bs.R + m_radiusSI, c0, room);
+      const RubberContact::TubeProbe r = FeatureProbe(*o, bs, c, 0.0, &list, c0, room, nullptr, false);
+      RubberContact::PeakTerms() = keepPT;
+      RubberContact::OnePeak() = keepOP;
+      if (otKept)
+         RubberContact::OwnTerms() = keepOT;
+      else
+         RubberContact::OwnTerms().clear();
+      return r;
+   }
    const bool prof = SegProfOn() && !CordModel();   // P5 counters (static tubes; diagnostics only)
    const uint64_t t0 = prof ? __rdtsc() : 0;
    const int n = (int)m_ptsSI.size();
@@ -2425,6 +2518,13 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeNearest(const RubberContact::B
    }
    if (m_surface != nullptr)   // a mesh host with no feature object: a load fault (FinderBuild), not read
       return RubberContact::TubeProbe();
+   if (const CoreSurf::Object *const o = RubberTable())   // build 2: the nearest feature of its shape table over its list (a mesh's read: a distance, never a merged depth)
+   {
+      RubberContact::V3 c0;
+      double room = 0.0;
+      const std::vector<int> &list = RubberFeatsFor(*o, it, c, bs.R + m_radiusSI, c0, room);
+      return CoreSurf::FeatureNearestProbe(*o, bs, c, 0.0, &list, c0, room);
+   }
    return Probe(bs, it, c);
 }
 
@@ -2465,6 +2565,27 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::Ball
    RubberContact::EpProbeLap(RubberContact::kEpTube);   // (VPX_EVAL_PROF: a tube's probe)
    if (RubberContact::EpHook().in)
       RubberContact::EpHook().tube++;
+   if (const CoreSurf::Object *const o = RubberTable())   // build 2: its shape table's full read over its list (FeatureProbe, the meshes' read)
+   {
+      if (TubeTableCheckOn())   // build 1 check mode at key 1: today's tube read first (BarsTube, its own outputs), compared by the check; then the thread's read state cleared as ProbeSeg does
+      {
+         thread_local std::vector<RubberContact::TubeProbe> tubeOut;
+         const std::vector<int> *segs = nullptr;
+         const RubberContact::TubeProbe p0 = ProbeSegs(bs, it, c, bs.R + m_radiusSI, segs);
+         const RubberContact::TubeProbe pt = RubberContact::BarsTube(bs, m_ptsSI.data(), (int)m_ptsSI.size(), m_radiusSI, c, m_tubePre, segs, &p0, out != nullptr ? &tubeOut : nullptr);
+         TubeTableCheck(Name().c_str(), *o, m_ptsSI, m_tubePre, m_radiusSI, bs, c, pt, out != nullptr ? (int)tubeOut.size() : -1);
+         RubberContact::PeakTerms().clear();
+         RubberContact::OnePeak().s = 0.0;
+         RubberContact::OwnTerms().clear();
+         RubberContact::PatchPieces().Clear();
+         ContactList::PressedNodes().nodes.clear();
+         ContactList::PressedNodes().links.clear();
+      }
+      RubberContact::V3 c0;
+      double room = 0.0;
+      const std::vector<int> &list = RubberFeatsFor(*o, it, c, bs.R + m_radiusSI, c0, room);
+      return FeatureProbe(*o, bs, c, 0.0, &list, c0, room, out, startPressed);
+   }
    const bool prof = SegProfOn() && !CordModel();   // P5 counters (static tubes; diagnostics only)
    const uint64_t t0 = prof ? __rdtsc() : 0;
    const int n = (int)m_ptsSI.size();
@@ -2524,6 +2645,13 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
    }
    if (m_surface != nullptr)   // a mesh host with no feature object: a load fault (FinderBuild), not read
       return;
+   if (const CoreSurf::Object *const o = RubberTable())   // build 2: the entries from its shape table's features over its list (FeatureStepPieces; no region test)
+   {
+      RubberContact::V3 c0;
+      double room = 0.0;
+      FeatureStepPieces(*o, bs.R, c, seg, rs, &RubberFeatsFor(*o, it, c, bs.R + m_radiusSI, c0, room), nullptr, out);
+      return;
+   }
    const int n = (int)m_ptsSI.size();
    if (n < 2)
       return;
@@ -2643,6 +2771,7 @@ void ContactSurfaceHost::LinkWindows(const RubberContact::BallSI &bs, const Surf
       segs = &allSegs;
    }
    newStamp((size_t)nv);
+   const bool table = RubberTable() != nullptr;   // build 2: its pieces are its shape table's (segment i: kFeatPiece + i; joint j: kFeatPiece + (n - 1) + j), today's ids at key 0
    for (const int i : *segs)
       for (int j : { i, i + 1 })
       {
@@ -2654,10 +2783,11 @@ void ContactSurfaceHost::LinkWindows(const RubberContact::BallSI &bs, const Surf
          if (!RubberContact::LinkWinPt(c0, m, pts[j], r, t0, t1))
             continue;
          const int before = j > 0 ? j - 1 : ring ? n - 2 : -1, after = j < n - 1 ? j : -1;   // the segments that meet at joint j
+         const int jid = table ? FeatPc(n - 1 + j) : -(j + 1);
          if (before >= 0)
-            out.push_back({ -(j + 1), before, t0, t1 });
+            out.push_back({ jid, table ? FeatPc(before) : before, t0, t1 });
          if (after >= 0)
-            out.push_back({ -(j + 1), after, t0, t1 });
+            out.push_back({ jid, table ? FeatPc(after) : after, t0, t1 });
       }
 }
 
@@ -4070,6 +4200,11 @@ bool ContactSurfaceHost::TubeHeldQuery(const SurfaceContact &it, RubberContact::
 // the one held path (HeldReadDesign 2, P1a): a static mesh read by its features (its feature read on): its object and edge radius; null: not one
 const CoreSurf::Object *ContactSurfaceHost::HeldMesh(double &rho) const
 {
+   if (const CoreSurf::Object *const o = RubberTable())   // build 2: a static rubber's shape table (its rounding its own: the read's rho 0)
+   {
+      rho = 0.0;
+      return o;
+   }
    if (m_surface == nullptr || !FeatOn(m_coreObj))
       return nullptr;
    rho = m_set.edgeRadiusMm * 1e-3;
@@ -4078,6 +4213,14 @@ const CoreSurf::Object *ContactSurfaceHost::HeldMesh(double &rho) const
 // and the ball's feature list of it this cycle (HeldListOf: the query's centre c0 and travel bound reach); null: none
 const std::vector<int> *ContactSurfaceHost::HeldMeshList(const SurfaceContact &it, RubberContact::V3 &c0, double &reach) const
 {
+   if (const CoreSurf::Object *const o = RubberTable())   // build 2: its segment list at the query's centre (the one search; every feature within R + radius + reach of c0) as features
+   {
+      if (!TubeHeldQuery(it, c0, reach) || !(reach >= 0.0))
+         return nullptr;
+      RubberContact::V3 cq;
+      double room = 0.0;
+      return &RubberFeatsFor(*o, it, c0, static_cast<const FinderBallQ *>(it.finderQ)->R + m_radiusSI + reach, cq, room);
+   }
    return HeldListOf(it, FinderObjIndex(), FeatOn(m_coreObj), c0, reach);
 }
 bool ContactSurfaceHost::HeldQuery(const SurfaceContact &it, RubberContact::V3 &c0, double &reach) const
@@ -4103,6 +4246,14 @@ void ContactSurfaceHost::HeldStepPieces(const RubberContact::BallSI &bs, const S
    out.clear();
    thread_local std::vector<int> ids;
    ids.clear();
+   if (const CoreSurf::Object *const o = RubberTable())   // build 2: FeatureStepPieces over its held features (a corner hump is its corner's, listed once; no region test)
+   {
+      for (const int h : held)
+         if ((h & 3) != CoreSurf::kHeldHump)
+            ids.push_back(h >> 2);
+      FeatureStepPieces(*o, bs.R, c, seg, rs, &ids, nullptr, out);
+      return;
+   }
    if (m_surface == nullptr)   // brief_heldB: a static tube's entries over its held segments (index order)
    {
       if (CordModel())

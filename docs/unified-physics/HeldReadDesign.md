@@ -102,6 +102,19 @@ play identical, trap 112 digits only; snapshot 0; cost not above today's.
   P1a static meshes and slides (they already share FeatureReadTail: play unchanged); P1a2 rubbers and wires together (one shape: tube segments
   and joint balls; the wire adds only its turning frame and its bend) onto the shared tail, play change judged on physics and the 750-hit bench;
   then P1b ball formula, P1c push-out, P1d pressed pieces for all.
+  STATUS (lead 29, 2026-12-13): P1a BUILT b320f1cc4 (static + slide, play identical). P1a2 in three builds (user 12-13; map runs/2026-12-13-
+  lead29/trace.md): build 1 BUILT 330716671 (a rubber's segments / joints as bare edges / corners with a geometric rounding in the meshes'
+  shape table, readers take S = R + rounding, FeatReff = the tube's law, corner hump at two bare edges, VPX_TUBE_TABLE_CHECK: 0 differences;
+  play never reads it). Build 2: rubbers read their table in play (HeldMeshRead), their own read deleted (TubeHeldSet, BarsTube(held),
+  BarsTubeHeld, TubeStepPieces, ProbeTube's play use), piece ids and neighbours (nbA-nbD, GS:10468's joint link from the table's links),
+  entries; gate: check 0, per-contact check on a rubber, a shot into a rubber's bend (hump untested in build 1), 750-hit bench. Build 3: wires
+  (per-side table in the body frame; plate as region + rounded edges / corners). Open for the user: the tube's 0.05/R along-radius guard
+  (a cutoff); the pre-existing su 'piece neighbours' misses (build 2 should clear them).
+  BUILT (lead 29, 2026-12-13, builds 2-3 in one commit, key [Contact] tube_shared_read default 1, [Contact] pressed_all default 0 = P1d's gate):
+  rubbers and hinge wire shapes read their tables through the one path; wire extras (column, Bend, TurnHess, pin slopes) after the tail;
+  plates as a two-sided region + rounded outline, the plate edge keeping today's face-edge blend (user 12-13; the law: to-do 66); the su
+  misses gone; entries only where a second contact can start (Q3): bench23 no new faults, rubber hits slightly less accurate (to-do 83).
+  Next: delete the old tube and wire reads and the key's 0 path (user's acceptance), then P1b-P1d, P2.
 - P2 rims (with the rounding size), grooves, curves held, the refusal deleted; cost re-measured on hole rims. The Sys7 cup stays parked until
   its landing fault (cupB: 134 halvings) is understood.
 - P3 flipper bat.  P4 jet skirt and ring, button cap, plunger and autoplunger tips (the star-tip check first).  P5 disc and turntable, cord
