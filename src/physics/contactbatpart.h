@@ -86,10 +86,11 @@ namespace BatPart
       V3 Origin() const override { return pivot; }
       double Reach() const override { return TipReach(); }
 
-      RubberContact::TubeProbe Probe(const V3 &c) const override { return ProbeNearest(c, ball.R); }
+      RubberContact::TubeProbe Probe(const V3 &c) const override { return ProbeNearest(c, ball.R, -1); }
       // the push-out's read at any radius: the rubber's outline extruded over [zLo, zHi] (rubbercontact.h ProbeSurface), its nearest point exact at any R (R enters only delta and
-      // reff). Above or below the rubber the nearest point is its top or bottom rim (no top or bottom face); a centre inside the outline reads its unsigned distance to the side
-      RubberContact::TubeProbe ProbeNearest(const V3 &c, const double R) const override
+      // reff). Above or below the rubber the nearest point is its top or bottom rim (no top or bottom face); a centre inside the outline reads its unsigned distance to the side.
+      // One surface (every index its)
+      RubberContact::TubeProbe ProbeNearest(const V3 &c, const double R, int /*surface*/) const override
       {
          const V3 &pv = gp.geo.pivot;
          const V3 cRel = c - pv;

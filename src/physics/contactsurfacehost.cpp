@@ -1235,6 +1235,41 @@ RubberContact::TubeProbe CoreSurf::FeatureNearestProbe(const CoreSurf::Object &o
       NearCheck(o, c, bs.R, false, 0.0, RubberContact::V3(), -1);
    return pr;
 }
+void CoreSurf::FeaturePieces(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const std::vector<int> *const list, const RubberContact::V3 &c0,
+                             const double r, std::vector<RubberContact::TubeProbe> &out)
+{
+   out.clear();
+   const CoreSurf::Features &ft = o.feat;
+   const int CB = ft.CurveBase();
+   bool fellBack;
+   const std::vector<int> &cand = CoreSurf::FeatureCandidates(o, c, bs.R, list, c0, r, fellBack);
+   if (fellBack)
+      g_nearTree.fetch_add(1, std::memory_order_relaxed);
+   for (const int i : cand)
+   {
+      const bool closed = i >= CB && RubberContact::CurveClosedEdge(ft.curves[(size_t)(i - CB)]);
+      for (int k = 0; k < (closed ? RubberContact::kClosedArcs : 1); k++)   // (a closed edge: each arc its own nearest point)
+      {
+         RubberContact::CurveArc arc;
+         if (closed)
+            arc = RubberContact::CurveArcOf(ft.curves[(size_t)(i - CB)], k);
+         double best = bs.R;   // (the feature's own distance where it is below bs.R)
+         RubberContact::V3 q, n;
+         int id = -1;
+         CoreSurf::NearestOne(o, i, c, best, q, n, id, closed ? &arc : nullptr);
+         if (id < 0)
+            continue;
+         RubberContact::TubeProbe pr;
+         pr.point = q;
+         pr.normal = n;
+         pr.dist = best;
+         pr.delta = bs.R - best;
+         pr.overlap = pr.delta > 0.0;
+         pr.seg = FeatPc(id);
+         out.push_back(pr);
+      }
+   }
+}
 void CoreSurf::FeatureLinkWindowsShared(const CoreSurf::Object &o, const RubberContact::V3 &c0, const RubberContact::V3 &c1, const double r, std::vector<RubberContact::LinkWindow> &out)
 {
    out.clear();
@@ -2231,6 +2266,32 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeNearest(const RubberContact::B
       return CoreSurf::FeatureNearestProbe(*o, bs, c, 0.0, &list, c0, room);
    }
    return Probe(bs, it, c);
+}
+
+void ContactSurfaceHost::PushPieces(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> &out) const
+{
+   if (m_surface != nullptr && FeatOn(m_coreObj))   // a static mesh: each feature's distance over the ball's list (ProbeNearest's list and rule)
+   {
+      RubberContact::V3 c0;
+      double r = 0.0;
+      const std::vector<int> *const list = FeatListOf(it, FinderObjIndex(), &c0, &r);
+      CoreSurf::FeaturePieces(CoreSurf::TheWorld().objs[m_coreObj], bs, c, list, c0, r, out);
+      return;
+   }
+   if (m_surface != nullptr)   // a mesh host with no feature object: a load fault (FinderBuild), not read
+   {
+      out.clear();
+      return;
+   }
+   if (const CoreSurf::Object *const o = RubberTable())   // a rubber's or wire's shape table: each feature's distance over its list
+   {
+      RubberContact::V3 c0;
+      double room = 0.0;
+      const std::vector<int> &list = RubberFeatsFor(*o, it, c, bs.R + m_radiusSI, c0, room);
+      CoreSurf::FeaturePieces(*o, bs, c, &list, c0, room, out);
+      return;
+   }
+   out.assign(1, Probe(bs, it, c));   // (ProbeNearest's last case: no table)
 }
 
 RubberContact::TubeProbe ContactSurfaceHost::ProbePatch(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const

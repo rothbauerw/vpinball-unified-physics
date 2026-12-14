@@ -3050,6 +3050,7 @@ struct ContactSystemImpl
             if (ContactSurfaceHost *const band = PushBand(o))
                pushBands.push_back(band);
          int bandRows = 0;
+         const bool piecesOn = ContactSettings::Get().pushPieceRows;   // (P1c step 2: the rows from the read's own pieces; 0 the rows below it)
          // the reads at x: every surface patch of each set ball and every pair with a set ball, within the reach (slack ones too: the paper's REACH_SLACK = 2 R, every contact
          // within reach is a constraint; dropping far ones left a 12 mm post lift 15 mm too high). A surface is read at the ball's radius: every pressed patch a row; none pressed,
          // it is read again for its nearest point at R + reach (ProbeNearest, a distance: not the patch read, whose merged answer is the Hertz energy sum of every pressed peak,
@@ -3070,6 +3071,14 @@ struct ContactSystemImpl
                   if (it.NoFaces(x[(size_t)q]))
                      continue;
                   const double al = allowed[(size_t)q][k];
+                  if (piecesOn)   // P1c step 3 ([Contact] push_piece_rows): geometry only, a free place is every distance >= R: each piece within R + reach (PushPieces: its
+                  {               // nearest point q, distance dist) one row, R - dist (its delta less the reach) <= al along n = (c - q) / dist
+                     it.r->PushPieces(bsReach, it, x[(size_t)q], plist);
+                     for (const TubeProbe &p : plist)
+                        if (p.delta > 0.0)
+                           rows.push_back({ q, -1, p.normal, 1.0, p.delta - reach, al, it.r });
+                     continue;
+                  }
                   it.r->ProbePatches(w.bs, it, x[(size_t)q], plist, false);
                   bool any = false;
                   for (const TubeProbe &p : plist)
@@ -3157,7 +3166,9 @@ struct ContactSystemImpl
          thread_local std::vector<double> lam, beta;
          thread_local std::vector<V3> z;
          // the stop (the paper's local_push): out only when the read at x meets every contact (violation <= 1e-9 m) AND the move that led to x was under 1e-10 m in every
-         // coordinate (x is the quadratic step's own answer: the shortest move, not the first point outside; ReadsDesign 1)
+         // coordinate (x is the quadratic step's own answer: the shortest move, not the first point outside; ReadsDesign 1). push_piece_rows 1 (brief_p1c3_fix, user
+         // 2026-12-14): every row a true distance, so a read meeting every row is a free place (every distance >= R - allowed): out at the first such read, the step's own
+         // convergence not asked
          int reads = 1;
          bool ok = false, outOfReach = false;
          double lastMove = INFINITY;
@@ -3166,7 +3177,7 @@ struct ContactSystemImpl
             double viol = 0.0;
             for (const PushRow &r : rows)
                viol = std::max(viol, r.d - r.al);
-            if (viol <= 1e-9 && lastMove < 1e-10)
+            if (viol <= 1e-9 && (piecesOn || lastMove < 1e-10))
             {
                ok = true;
                break;

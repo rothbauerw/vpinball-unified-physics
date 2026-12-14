@@ -137,7 +137,7 @@ RubberContact::TubeProbe ContactPartHost::ProbeNearest(const RubberContact::Ball
    const bool tables = m_part->GroupHeldMesh(0, false, rho) != nullptr;
    const SlideMesh *const slide = tables ? nullptr : m_part->GroupSlideMesh();
    if (!tables && slide == nullptr)
-      return m_part->ProbeNearest(c, bs.R);
+      return m_part->ProbeNearest(c, bs.R, -1);
    RubberContact::TubeProbe pr;
    if (m_part->ProbeOff())   // (the one rule, as Probe: no surface)
    {
@@ -186,6 +186,40 @@ RubberContact::TubeProbe ContactPartHost::ProbeNearest(const RubberContact::Ball
    pr.delta = bestD;
    pr.overlap = bestD > 0.0;
    return pr;
+}
+
+void ContactPartHost::PushPieces(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> &out) const
+{
+   out.clear();
+   if (it.partOut || m_part->ProbeOff())   // (as Probe: the ball cannot reach it, or no surface)
+      return;
+   double rho = 0.0;
+   const bool tables = m_part->GroupHeldMesh(0, false, rho) != nullptr;
+   if (!tables && m_part->GroupSlideMesh() != nullptr)   // a translating mesh with no feature object: its triangle read, one row (ProbeNearest's)
+   {
+      out.push_back(ProbeNearest(bs, it, c));
+      return;
+   }
+   thread_local std::vector<RubberContact::TubeProbe> side;
+   for (int sf = 0; sf < m_part->GroupSurfaces(); sf++)
+   {
+      if (tables)   // each table's features' distances in its frame (GroupRestCentre: the centre where the part is now), each normal back to world (GroupRestToWorld)
+      {
+         const CoreSurf::Object *const o = m_part->GroupHeldMesh(sf, false, rho);
+         RubberContact::V3 cr;
+         m_part->GroupRestCentre(sf, c, nullptr, cr);
+         CoreSurf::FeaturePieces(*o, bs, cr, nullptr, RubberContact::V3(), 0.0, side);
+         for (RubberContact::TubeProbe pr : side)
+         {
+            pr.normal = m_part->GroupRestToWorld(sf, pr.normal);
+            pr.point = c - pr.normal * pr.dist;
+            pr.seg = sf;
+            out.push_back(pr);
+         }
+         continue;
+      }
+      out.push_back(m_part->ProbeNearest(c, bs.R, sf));   // a part's own geometry: this surface's nearest point (its push-out read, ContactMovingPart::ProbeNearest)
+   }
 }
 
 void ContactPartHost::VelocityAt(const RubberContact::TubeProbe &pr, RubberContact::V3 &v, RubberContact::V3 &w) const

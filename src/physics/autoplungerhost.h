@@ -138,13 +138,14 @@ namespace AutoPlungerHost
          else
             part.ProbeTip(c, R, dq, h);
       }
-      RubberContact::TubeProbe Probe(const V3 &c) const override { return ProbeNearest(c, ball.R); }
-      // the push-out's read at any radius: the head (a fork's nearer tine sphere, or the tip's revolved profile; AutoPlunger ProbeTine / ProbeTip), exact at any R (delta = R - g)
-      RubberContact::TubeProbe ProbeNearest(const V3 &c, const double R) const override
+      RubberContact::TubeProbe Probe(const V3 &c) const override { return ProbeNearest(c, ball.R, -1); }
+      // the push-out's read at any radius: the head (a fork's nearer tine sphere, or the tip's revolved profile; AutoPlunger ProbeTine / ProbeTip), exact at any R (delta = R - g);
+      // surface >= 0: that tine's (a tip: its one surface)
+      RubberContact::TubeProbe ProbeNearest(const V3 &c, const double R, const int surface) const override
       {
          GroupStep::Hit h;
-         HeadProbe(0, c, R, 0.0, h);
-         if (part.head == AutoPlunger::Head::Fork)   // the nearer tine
+         HeadProbe(surface > 0 ? surface : 0, c, R, 0.0, h);
+         if (part.head == AutoPlunger::Head::Fork && surface < 0)   // the nearer tine
          {
             GroupStep::Hit h1;
             HeadProbe(1, c, R, 0.0, h1);

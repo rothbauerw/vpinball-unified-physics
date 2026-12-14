@@ -127,6 +127,12 @@ play identical, trap 112 digits only; snapshot 0; cost not above today's.
   through SphereGap; a slide mesh with no feature object keeps SlideMesh::Nearest's triangle read until that path is deleted. Byte-equal, route
   shown called (TEMP log) on placed-overlap drives. Left: step 2, the pressed rows' merged depths (ContactSystem push-out ~3073-3080, a patch's
   fold sum, not a distance); bat, Revolve parts, tines, disc keep their own nearest until P3-P5.
+  DONE P1c step 2 (lead 30, 2026-12-14, user OK; key [Contact] push_piece_rows default 1, 0 = the old push-out): the push-out is geometry only
+  (user 12-14: 'depth is irrelevant when looking for where to move the ball'): one row per nearby piece, its nearest point's true distance
+  (NearestOne over every candidate within R + reach; closed rings as 4 arcs, so a ball over a ring sees it on every side; parts one row per
+  surface from their nearest read); no contact-law depth, no merge; it stops at the first read where every distance >= R - allowed. Fixes two
+  stuck balls the old push-out froze (a W gate's V: one side per read, cycling; the sw15 cup: 200 reads). Next: delete the key's 0 path after
+  the user accepts; revolved surfaces (cylinder, cone, cut wall) still one foot each (no failing case).
 - P2 rims (with the rounding size), grooves, curves held, the refusal deleted; cost re-measured on hole rims. The Sys7 cup stays parked until
   its landing fault (cupB: 134 halvings) is understood.
 - P3 flipper bat.  P4 jet skirt and ring, button cap, plunger and autoplunger tips (the star-tip check first).  P5 disc and turntable, cord

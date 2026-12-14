@@ -68,9 +68,9 @@ namespace DiscModel
          const double ts = gp.motor.Ts * std::fabs(gp.volts) / gp.motor.ratedVolts;
          return gp.Energy(nullptr, 0) + ts * ts / (4.0 * gp.motor.kTot) * T;
       }
-      RubberContact::TubeProbe Probe(const V3 &c) const override { return ProbeNearest(c, ball.R); }
-      // the push-out's read at any radius: the disc's solid (DiscGroup::Part::ProbeSurface), its signed distance exact at any R (R enters only delta and reff)
-      RubberContact::TubeProbe ProbeNearest(const V3 &c, const double R) const override
+      RubberContact::TubeProbe Probe(const V3 &c) const override { return ProbeNearest(c, ball.R, -1); }
+      // the push-out's read at any radius: the disc's solid (DiscGroup::Part::ProbeSurface), its signed distance exact at any R (R enters only delta and reff); one surface (every index its)
+      RubberContact::TubeProbe ProbeNearest(const V3 &c, const double R, int /*surface*/) const override
       {
          GroupStep::Hit h;
          gp.ProbeSurface(c, R, h);

@@ -482,9 +482,9 @@ namespace PlungerHost
          aHertz = part.HertzSquashA();
          return part.Energy(nullptr, 0) - least;
       }
-      RubberContact::TubeProbe Probe(const V3 &c) const override { return ProbeNearest(c, ball.R); }
-      // the push-out's read at any radius: the rod and tip's revolved profile (PlungerRod ProbeSurface, JetBumper::Revolve::Closest), exact at any R (delta = R - g)
-      RubberContact::TubeProbe ProbeNearest(const V3 &c, const double R) const override
+      RubberContact::TubeProbe Probe(const V3 &c) const override { return ProbeNearest(c, ball.R, -1); }
+      // the push-out's read at any radius: the rod and tip's revolved profile (PlungerRod ProbeSurface, JetBumper::Revolve::Closest), exact at any R (delta = R - g); one surface (every index its)
+      RubberContact::TubeProbe ProbeNearest(const V3 &c, const double R, int /*surface*/) const override
       {
          GroupStep::Hit h;
          part.ProbeSurface(c, R, 0.0, h);

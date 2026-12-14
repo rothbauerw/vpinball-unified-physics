@@ -46,6 +46,9 @@ public:
    RubberContact::TubeProbe Probe(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;
    // the push-out's slack read (contactsystem PushOut, at R + reach): the part's true distance at the BallSI's radius (its shape tables by CoreSurf::FeatureNearestProbe, else ContactMovingPart::ProbeNearest), the part's ball not set
    RubberContact::TubeProbe ProbeNearest(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;
+   // the push-out's rows at the BallSI's radius (push_piece_rows): its shape tables' features' distances (CoreSurf::FeaturePieces) each in its table's frame, else its own
+   // geometry's nearest read (ContactMovingPart::ProbeNearest) one row per surface; a translating mesh with no feature object its triangle read; off or out of reach none. The part's ball not set
+   void PushPieces(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> &out) const override;
    void VelocityAt(const RubberContact::TubeProbe &pr, RubberContact::V3 &v, RubberContact::V3 &w) const override;
    bool HitEventWanted(const RubberContact::V3 &) const override { return false; }   // the part fires its own Hit (its events)
 

@@ -1162,13 +1162,32 @@ namespace RubberContact
    constexpr double kRingAxis = 1e-9;   // (brief_ring2 S1) m: below it the azimuth slope e_phi / rho is replaced by its limit at the axis (brief_axis: CurveFootOf's foot at e1)
    // P1d (arcs): c's azimuth in a shape's frame lies in its arc a0 .. a0 + da (a whole shape: always; within kRingAxis of the axis e1's azimuth). The one arc test (brief_dedup2
    // row 8): CurveFootOf, CurveDecides, RingSpansOf, CurveRingAt
-   inline bool CurveInArc(const CurveShape &s, const V3 &c)
+   // (the arc a0 .. a0 + da given: one part of the shape's circle, CurveFootOf's arc)
+   inline bool CurveInArc(const CurveShape &s, const V3 &c, const double a0, const double da)
    {
-      if (s.da >= 6.283185307179586 - 1e-12)
+      if (da >= 6.283185307179586 - 1e-12)
          return true;
       const V3 dc = c - s.c;
       const double dx = dc.Dot(s.e1), dy = dc.Dot(s.e2);
-      return CurveAngOff(std::sqrt(dx * dx + dy * dy) > kRingAxis ? std::atan2(dy, dx) : 0.0, s.a0) <= s.da;
+      return CurveAngOff(std::sqrt(dx * dx + dy * dy) > kRingAxis ? std::atan2(dy, dx) : 0.0, a0) <= da;
+   }
+   inline bool CurveInArc(const CurveShape &s, const V3 &c) { return CurveInArc(s, c, s.a0, s.da); }
+   // P1c step 3 (brief_p1c3, push_piece_rows): an edge that closes on itself (a whole circle edge, kind 0; a rim loop, kind 4) as kClosedArcs equal arcs, each its own nearest
+   // point clamped to its arc (CurveFootOf with the arc). The circle is the union of its arcs, so every arc's distance >= R is exactly the circle's >= R (the same free places);
+   // the arcs around the axis give a distance on every side, where the whole circle's one foot jumps across the axis as c crosses it
+   constexpr int kClosedArcs = 4;
+   struct CurveArc
+   {
+      double lo = 0.0, span = 0.0;   // kind 0: the azimuths lo .. lo + span (rad, from e1 toward e2); kind 4: the loop's arc length lo .. lo + span (m)
+   };
+   inline bool CurveClosedEdge(const CurveShape &s) { return s.kind == 4 || (s.kind == 0 && s.da >= 6.283185307179586 - 1e-12); }
+   inline double CurveLoopLen(const CurveShape &s);
+   inline CurveArc CurveArcOf(const CurveShape &s, const int k)   // arc k of kClosedArcs (CurveClosedEdge shapes)
+   {
+      CurveArc a;
+      a.span = (s.kind == 4 ? CurveLoopLen(s) : s.da) / kClosedArcs;
+      a.lo = (s.kind == 4 ? 0.0 : s.a0) + k * a.span;
+      return a;
    }
    // (P1d: an author's arc of a cone is a ring only where c's azimuth lies in its arc; off it the read is not this shape's: CurveFootOf's arc test)
    inline bool CurveRingAt(const CurveShape &s, const V3 &c) { return s.kind == 0 || s.kind == 4 || s.kind == 2 || (s.kind == 6 && ConeSide(s, c) > 0.0 && CurveInArc(s, c)); }
@@ -1234,15 +1253,19 @@ namespace RubberContact
       LoopSegAt(g, z, u1, q1, tg);
       return (c - q0).Dot(c - q0) <= (c - q1).Dot(c - q1) ? u0 : u1;
    }
-   // the loop's nearest point to c: segment, u, point, direction
-   inline int LoopNearest(const RimLoop &L, const V3 &c, double &u, V3 &q, V3 &tg)
+   inline double CurveLoopLen(const CurveShape &s) { return s.loop->len; }
+   // the loop's nearest point to c over its arc length s0 .. s1 (default the whole loop): segment, u, point, direction; none in the range: -1
+   inline int LoopNearest(const RimLoop &L, const V3 &c, double &u, V3 &q, V3 &tg, const double s0 = 0.0, const double s1 = INFINITY)
    {
       int best = -1;
       double bd = INFINITY;
       for (int i = 0; i < (int)L.seg.size(); i++)
       {
          const LoopSeg &g = L.seg[(size_t)i];
-         const double ui = LoopSegNearest(g, L.z, c, 0.0, g.len);
+         const double lo = std::max(s0 - g.s0, 0.0), hi = std::min(s1 - g.s0, g.len);   // (the range's part on this segment)
+         if (lo > hi)
+            continue;
+         const double ui = LoopSegNearest(g, L.z, c, lo, hi);
          V3 qi, ti;
          LoopSegAt(g, L.z, ui, qi, ti);
          if (const double d2 = (c - qi).Dot(c - qi); d2 < bd)
@@ -1258,8 +1281,9 @@ namespace RubberContact
    }
    // c's foot on the shape (false: none: a wall not holding c, or with ends false an edge's foot off its arc). ends: an edge's foot off its arc taken at the arc's
    // nearer end (the nearest point: PieceGeo and FeatureNearest). brief_axis: c within kRingAxis of the axis: the foot at the frame's e1 (azimuth 0), as the ring read's axis
-   // limit (every azimuth at one distance there, so the choice does not change f)
-   inline bool CurveFootOf(const CurveShape &s, const V3 &c, CurveFoot &o, const bool ends = false)
+   // limit (every azimuth at one distance there, so the choice does not change f). arc (a closed edge's part, CurveArcOf; with ends): the foot over that arc only, off it
+   // at its nearer end (a circle edge) or the loop's nearest point over that length (a rim loop)
+   inline bool CurveFootOf(const CurveShape &s, const V3 &c, CurveFoot &o, const bool ends = false, const CurveArc *const arc = nullptr)
    {
       constexpr double k2Pi = 6.283185307179586;
       o = CurveFoot();
@@ -1268,7 +1292,7 @@ namespace RubberContact
          const RimLoop &L = *s.loop;
          double u = 0.0;
          V3 tg;
-         const int i = LoopNearest(L, c, u, o.q, tg);
+         const int i = arc != nullptr ? LoopNearest(L, c, u, o.q, tg, arc->lo, arc->lo + arc->span) : LoopNearest(L, c, u, o.q, tg);
          if (i < 0)
             return false;
          const LoopSeg &g = L.seg[(size_t)i];
@@ -1300,12 +1324,13 @@ namespace RubberContact
       const V3 dc = c - s.c;
       const double dx = dc.Dot(s.e1), dy = dc.Dot(s.e2), rho = std::sqrt(dx * dx + dy * dy);   // (part G2: in its frame; the world's for a cut)
       double phi = rho > kRingAxis ? std::atan2(dy, dx) : 0.0;   // (brief_axis: on the axis every azimuth at one distance: e1's)
-      if (!CurveInArc(s, c))
+      const double a0 = arc != nullptr ? arc->lo : s.a0, da = arc != nullptr ? arc->span : s.da;
+      if (!CurveInArc(s, c, a0, da))
       {
          if (!ends || s.kind != 0)
             return false;
-         const double off = CurveAngOff(phi, s.a0);
-         phi = off - s.da < k2Pi - off ? s.a0 + s.da : s.a0;   // (the nearer end)
+         const double off = CurveAngOff(phi, a0);
+         phi = off - da < k2Pi - off ? a0 + da : a0;   // (the nearer end)
       }
       const V3 er = s.e1 * std::cos(phi) + s.e2 * std::sin(phi), ep = s.e2 * std::cos(phi) - s.e1 * std::sin(phi), ez = s.u;
       if (s.kind == 0)

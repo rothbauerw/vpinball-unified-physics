@@ -4551,8 +4551,8 @@ namespace CoreSurf
    // Candidates: the list where it is complete for rho at c (the ball's query listed every feature whose box lies within r of its centre c0, so every feature within rho of c where
    // |c - c0| + rho <= r), else the object's tree queried at (c, rho) (FeatureRead's no-list read); fellBack: a list was given but not complete for rho (the caller counts it)
    // FeatureNearest's one feature i (its own closed form at c): where its nearest point is its own and nearer than best, best, q, n,
-   // id take it; else unchanged
-   inline void NearestOne(const Object &o, const int i, const V3 &c, double &best, V3 &q, V3 &n, int &id)
+   // id take it; else unchanged. arc (P1c step 3, a closed edge's part, RubberContact::CurveArcOf): a curved feature's nearest point over that arc only
+   inline void NearestOne(const Object &o, const int i, const V3 &c, double &best, V3 &q, V3 &n, int &id, const RubberContact::CurveArc *const arc = nullptr)
    {
       const Features &ft = o.feat;
       const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size(), GB = ft.GrooveBase(), CB = ft.CurveBase();
@@ -4613,7 +4613,7 @@ namespace CoreSurf
          else if (i >= CB)   // surface bundle B: a curved feature: an edge's nearest point (off its arc: the arc's end), a surface where it holds c
          {
             RubberContact::CurveFoot cf;
-            if (!RubberContact::CurveFootOf(ft.curves[i - CB], c, cf, true))
+            if (!RubberContact::CurveFootOf(ft.curves[i - CB], c, cf, true, arc))
                return;
             const double d = std::abs(cf.f);
             if (d >= best)
@@ -4640,31 +4640,34 @@ namespace CoreSurf
          }
       }
    }
+   // FeatureNearest's candidates within rho of c (the one rule: FeatureNearest, FeaturePieces): the list where it is complete for rho at c (ListReach's rule; FeatureProbe's rho =
+   // its Room(c): complete by construction), else the object's tree queried at (c, rho) in id order; fellBack: a list was given but not complete for rho
+   inline const std::vector<int> &FeatureCandidates(const Object &o, const V3 &c, const double rho, const std::vector<int> *const list, const V3 &c0, const double r, bool &fellBack)
+   {
+      fellBack = false;
+      if (list != nullptr && RubberContact::ListReach { c0, r }.Complete(c, rho))
+         return *list;
+      fellBack = list != nullptr;
+      thread_local std::vector<int> found;
+      found.clear();
+      RubberContact::QueryTree(o.feat.nodes, o.feat.order, [&o](const int i, V3 &lo, V3 &hi) { FeatureBox(o, i, lo, hi); }, c, rho * rho, found);
+      std::sort(found.begin(), found.end());   // (id order, as the list's: the regions first, R9)
+      return found;
+   }
    // listOnly (room2's (a)): the list's features alone, however far (rho may be INFINITY; no list: none)
    inline bool FeatureNearest(const Object &o, const V3 &c, const double rho, const std::vector<int> *const list, const V3 &c0, const double r, double &dist, V3 &q, V3 &n, int &id,
                               bool &fellBack, const bool listOnly = false)
    {
-      const Features &ft = o.feat;
       double best = rho;
       id = -1;
       fellBack = false;
-      const std::vector<int> *cand = list;
-      thread_local std::vector<int> found;
       if (listOnly && list == nullptr)
       {
          dist = best;
          return false;
       }
-      if (!listOnly && (list == nullptr || !RubberContact::ListReach { c0, r }.Complete(c, rho)))   // (ListReach's rule; FeatureProbe's rho = its Room(c): complete by construction)
-
-      {
-         fellBack = list != nullptr;
-         found.clear();
-         RubberContact::QueryTree(ft.nodes, ft.order, [&o](const int i, V3 &lo, V3 &hi) { FeatureBox(o, i, lo, hi); }, c, rho * rho, found);
-         std::sort(found.begin(), found.end());   // (id order, as the list's: the regions first, R9)
-         cand = &found;
-      }
-      for (const int i : *cand)   // (a corner is an edge's end: no branch reads it)
+      const std::vector<int> &cand = listOnly ? *list : FeatureCandidates(o, c, rho, list, c0, r, fellBack);
+      for (const int i : cand)   // (a corner is an edge's end: no branch reads it)
          NearestOne(o, i, c, best, q, n, id);
       dist = best;
       return id >= 0;
@@ -4856,6 +4859,10 @@ namespace CoreSurf
    // read (ContactSurfaceHost::ProbeNearest, the ball's list) and a moving part's shape tables' (ContactPartHost::ProbeNearest, list nullptr: every feature of its own object); contactsurfacehost.cpp
    // (brief_radius: exact within bs.R; c0, r: the ball's query the list came from, unread with list nullptr)
    RubberContact::TubeProbe FeatureNearestProbe(const Object &o, const RubberContact::BallSI &bs, const V3 &c, double rho, const std::vector<int> *list, const V3 &c0, double r);
+   // P1c step 3 (brief_p1c3, [Contact] push_piece_rows): the push-out's rows of a table object, geometry only (a free place: every distance >= R): every feature within bs.R of c
+   // (the push-out's R + reach; FeatureCandidates) its own nearest point q and distance by NearestOne (point = q, dist, normal (c - q) / dist as NearestOne gives it, delta = bs.R -
+   // dist, grad 1); an edge that closes on itself (RubberContact::CurveClosedEdge) one per arc of kClosedArcs (CurveArcOf). No contact-law value; contactsurfacehost.cpp
+   void FeaturePieces(const Object &o, const RubberContact::BallSI &bs, const V3 &c, const std::vector<int> *list, const V3 &c0, double r, std::vector<RubberContact::TubeProbe> &out);
    void FeatureLinkWindowsShared(const Object &o, const V3 &c0, const V3 &c1, double r, std::vector<RubberContact::LinkWindow> &out);
    // build 3: the step-start entries' one code (contactsurfacehost.cpp FeatureStepPieces) for a part's table (a hinge side's, in its body frame) over ids (no region reach test)
    void FeatureStepPiecesShared(const Object &o, double R, const V3 &c, int seg, const RubberContact::RidgeStart &rs, const std::vector<int> *ids, std::vector<RubberContact::StepPiece> &out);

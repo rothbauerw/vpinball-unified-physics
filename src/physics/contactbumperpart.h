@@ -272,10 +272,10 @@ namespace JetBumper
 
       // the nearest surface as the engine's probe: dist = the ball centre's distance from the surface, rho 0 (the surface is a sheet, its thickness is in the profile)
       bool ProbeOff() const override { return !collidable; }   // (reads piece 4: Probe's 'no surface' rule, read by Probe and ReachLinks)
-      RubberContact::TubeProbe Probe(const V3 &c) const override { return ProbeNearest(c, ball.R); }
+      RubberContact::TubeProbe Probe(const V3 &c) const override { return ProbeNearest(c, ball.R, -1); }
       // the push-out's read at any radius: the nearer of the two surfaces (skirt, ring), each the exact distance to its swept profile (JetBumper::Revolve::Closest,
-      // delta = R - g), so exact at any R
-      RubberContact::TubeProbe ProbeNearest(const V3 &c, const double R) const override
+      // delta = R - g), so exact at any R; surface >= 0: that surface's alone
+      RubberContact::TubeProbe ProbeNearest(const V3 &c, const double R, const int surface) const override
       {
          RubberContact::TubeProbe pr;
          if (ProbeOff())   // (the one rule, ReachLinks reads it too)
@@ -286,7 +286,7 @@ namespace JetBumper
          }
          GroupStep::Hit best;
          int surf = -1;
-         for (int sf = 0; sf < kSurfaces; sf++)
+         for (int sf = surface < 0 ? 0 : surface; sf < (surface < 0 ? kSurfaces : surface + 1); sf++)
          {
             GroupStep::Hit h;
             GroupProbe(sf, c, R, nullptr, h, false);
