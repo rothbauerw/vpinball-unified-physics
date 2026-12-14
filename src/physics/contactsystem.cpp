@@ -4561,6 +4561,20 @@ struct ContactSystemImpl
                   fprintf(f, "cid fg_calls %ld fg_calls_cid %ld group_steps %ld groups_mean %.3f groups_max %ld two %ld none %ld none_deep_um %.4f match_events %ld match_rises %ld match_rise_max_uJ %.6g match_loss_uJ %.6g\n",
                           ps.fgCalls, ps.fgCid, ps.cidSteps, ps.cidSteps > 0 ? (double)ps.cidGroups / (double)ps.cidSteps : 0.0, ps.cidGroupsMax, ps.cidTwo, ps.cidNone, ps.cidNoneD * 1e6,
                           ps.cidEvents, ps.cidRises, ps.cidRiseMax > -1e299 ? ps.cidRiseMax * 1e6 : 0.0, ps.cidLossJ * 1e6);
+                  fprintf(f, "soft_cut reads_cut %lld cut_dents %lld beyond %lld\n", CoreSurf::g_softCutReads.load(), CoreSurf::g_softCutDents.load(), CoreSurf::g_softCutBeyond.load());   // (soft_cut, P3a: reads with a cut dent, cut dents, regions beyond their crease)
+                  if (CoreSurf::SoftCutProfOn())   // (VPX_EVAL_PROF: soft_cut's own time, cycle counter cycles / calls: SoftCutBeyond in the full and the held read, SoftCutNodes, its Cut3)
+                     fprintf(f, "soft_cut_prof beyond_full %lld/%lld beyond_held %lld/%lld nodes %lld/%lld cut3 %lld/%lld\n", CoreSurf::g_softCutCyc[0].load(), CoreSurf::g_softCutCalls[0].load(),
+                             CoreSurf::g_softCutCyc[1].load(), CoreSurf::g_softCutCalls[1].load(), CoreSurf::g_softCutCyc[2].load(), CoreSurf::g_softCutCalls[2].load(),
+                             CoreSurf::g_softCutCyc[3].load(), CoreSurf::g_softCutCalls[3].load());
+                  // (soft_sink, brief_sink1, brief_sink2: object solves, their surfaces and the most in one, Newton steps and the most, failed solves (each failed its evaluation),
+                  // the smallest margin, storage growths between cycles (grow) and inside the step (grow_step: the sink's store; cut_grow_step: soft cut's own scratch, this thread's);
+                  // VPX_EVAL_PROF: the solve's own cycles / calls, the whole object read's sink path (its cut dents included; not in the nodes / cut3 counts))
+                  fprintf(f, "soft_sink solves %lld dents %lld dents_max %lld newton %lld newton_max %lld failed %lld margin_min %.6f grow %lld grow_step %lld cut_grow_step %lld\n",
+                          CoreSurf::g_softSinkSolves.load(), CoreSurf::g_softSinkDents.load(), CoreSurf::g_softSinkDentsMax.load(), CoreSurf::g_softSinkNewton.load(),
+                          CoreSurf::g_softSinkNewtonMax.load(), CoreSurf::g_softSinkFailed.load(), -1e-9 * (double)CoreSurf::g_softSinkMarginMin.load(), CoreSurf::g_softSinkGrow.load(),
+                          CoreSurf::g_softSinkGrowStep.load(), SoftCut::Store().grows);
+                  if (CoreSurf::SoftCutProfOn())
+                     fprintf(f, "soft_sink_prof solve %lld/%lld\n", CoreSurf::g_softSinkCyc.load(), CoreSurf::g_softSinkCalls.load());
                   // (2b-3b: born groups per accepted step with contact groups, mean and most, and the steps with any; first-touch steps on the contact path; pressed start / end
                   // patches in no group (target 0) and middle ones; born pieces with no node; steps whose Eval ran FrictionGroups on an item with contacts before or after (target 0))
                   fprintf(f, "cid3b born_mean %.3f born_max %ld born_steps %ld first_touch_steps %ld nogroup %ld nogroup_mid %ld born_miss %ld born_contact_shares %ld fg_on_contact_items %ld\n",

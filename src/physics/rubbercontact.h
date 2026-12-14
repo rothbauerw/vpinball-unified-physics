@@ -366,7 +366,8 @@ namespace RubberContact
    {
       bool overlap = false;
       int ktG = -1;          // brief_ring2 S3: a ring node's patch: its index into KtGrads() (the slopes of ktW and ktS on the ball's centre); -1 every other patch (in the padding)
-      V3 point;              // nearest point on the centreline
+      int dnG = -1;          // soft_cut (brief_cutturn): a patch of cut dents: its index into KtGrads() of its normal's slope on the ball's centre (FeaturePressed); -1 every other patch
+      V3 point;             // nearest point on the centreline
       V3 normal;             // surface -> ball centre (unit)
       double dist = 0.0;     // ball centre to centreline, m
       double delta = 0.0;    // R + rho - dist, m
@@ -1040,6 +1041,8 @@ namespace RubberContact
       double k2 = 0.0;  // static_curves (surface bundle A): the distance's curvature along t, k2' = k2 / (1 + f k2) (k2 the touched surface's principal curvature along t, + convex
                         // toward the ball; f the distance): the distance's Hessian (I - n n^T - t t^T) / r [r != 0] + k2' t t^T. 0: none (every producer before static_curves)
       int own = -1;     // ring contact (StaticSurfaceDesign 8 R4): >= 0 a node that is a summed contact with its own depth gradient length and Hessian (OwnTerms()[own]); r, t, k2 unused
+      bool link = false;   // soft_cut (ContactIdentityDesign 5.2 LAW, P3a): a crease between two cut dents: it joins their patches (one connected pressed area) and adds nothing to the
+                           // energy, no pass (each dent counts only its own side of the crease: nothing subtracted). MergeBars takes it after every other node; never a peak
    };
    // ring contact (StaticSurfaceDesign 8 R4): a node whose depth D is a sum's (0.4 kH D^2.5 = V, the line law summed over its span's Gauss nodes): g = |grad D| (below 1: the
    // span's normals spread), m the sum's M = Hess(D^2.5) / 2.5 on the ball's centre: brief_ringgrad, the exact second derivative of the stored energy (symmetric): m[3 i + j] =
@@ -1055,8 +1058,16 @@ namespace RubberContact
       thread_local std::vector<OwnTerm> v;
       return v;
    }
+   // soft_sink (brief_sink2 item 1; ModelStandards 2b): the reads' failed set solves on this thread (coresurfaces.h SoftCutSink raises it). The group step reads it around each
+   // evaluation (GroupStep Eval) and each attempt's start (Solve after BeginAttempt): a rise there fails the evaluation, so the step halves (failWhy 'D'); never an answer taken
+   inline long long &SetFailures()
+   {
+      thread_local long long n = 0;
+      return n;
+   }
    // brief_ring2 S3: the ring nodes' grip slopes of the last patch list (TubeProbe::ktG): d ktW / dc (0 .. 2), d ktS / dc (3 .. 5) and (brief_ringpatch) the patch depth's
-   // d dk / dc (6 .. 8); thread-local, capacity reused; copied into the hit's own store by GroupStep::OwnTake
+   // d dk / dc (6 .. 8); soft_cut (brief_cutturn): a cut-dent patch's normal slope (TubeProbe::dnG, 3 x 3 row-major); thread-local, capacity reused; copied into the hit's own store
+   // by GroupStep::OwnTake
    inline std::vector<std::array<double, 9>> &KtGrads()
    {
       thread_local std::vector<std::array<double, 9>> v;
@@ -2209,7 +2220,7 @@ namespace RubberContact
    {
       int best = -1;
       for (int x = 0; x < (int)nodes.size(); x++)
-         if (best < 0 || nodes[x].d > nodes[best].d)
+         if (!nodes[x].link && (best < 0 || nodes[x].d > nodes[best].d))   // (soft_cut: a link is never the deepest)
             best = x;
       return best;
    }
@@ -2235,9 +2246,10 @@ namespace RubberContact
       nbr.resize(adj.size() * 2);
       for (int i = 0; i < m; i++)
          ord[i] = parent[i] = peak[i] = i;
+      const auto key = [&](const int a) { return nodes[a].link ? -1.0 : nodes[a].d; };   // (soft_cut: a link after every pressed node, and never the deeper peak)
       std::sort(ord.begin(), ord.end(), [&](const int a, const int b) {
-         if (nodes[a].d != nodes[b].d)
-            return nodes[a].d > nodes[b].d;
+         if (key(a) != key(b))
+            return key(a) > key(b);
          return nodes[a].order != nodes[b].order ? nodes[a].order < nodes[b].order : a < b;
       });
       for (const auto &e : adj)
@@ -2271,7 +2283,7 @@ namespace RubberContact
       passK2.assign(m, 0.0);
       std::vector<PeakTerm> &terms = PeakTerms();
       terms.clear();
-      const auto deeper = [&](const int pa, const int pb) { return nodes[pa].d != nodes[pb].d ? nodes[pa].d > nodes[pb].d : pa < pb; };
+      const auto deeper = [&](const int pa, const int pb) { return key(pa) != key(pb) ? key(pa) > key(pb) : pa < pb; };
       for (const int x : ord)
       {
          on[x] = 1;
@@ -2287,7 +2299,7 @@ namespace RubberContact
             if (deeper(peak[ry], peak[rx]))
                std::swap(keep, lose);
             const int pl = peak[lose];
-            pass[pl] = nodes[x].d;
+            pass[pl] = nodes[x].link && pl != x ? 0.0 : nodes[x].d;   // (soft_cut: a link joins with no pass; the link itself is not a peak: it passes at its own depth)
             passN[pl] = nodes[x].n;
             passR[pl] = nodes[x].r;
             passT[pl] = nodes[x].t;

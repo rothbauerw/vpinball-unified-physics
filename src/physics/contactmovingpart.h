@@ -67,6 +67,7 @@ inline void HitPatches(const std::vector<RubberContact::TubeProbe> &plist, Group
       q.ktW = t.ktW;   // (ring contact R5: a ring node's line grip and its span's total; 0 every other patch)
       q.ktS = t.ktS;
       q.ktG = t.ktG;   // (brief_ring2 S3: the thread-local KtGrads index; GroupStep::OwnTake moves it into the hit's own store)
+      q.dnG = t.dnG;   // (soft_cut, brief_cutturn: a cut-dent patch's normal slope, the same store)
    }
 }
 

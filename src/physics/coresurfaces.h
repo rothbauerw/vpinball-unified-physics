@@ -24,6 +24,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdint>
+#include "softcut.h"
+#include "dentset.h"
+#include <intrin.h>
 #include <mutex>
 #include <limits>
 #include <atomic>
@@ -498,6 +501,8 @@ namespace CoreSurf
    {
       std::string name, kind;
       bool mesh = true;
+      bool softCut = false;   // [Contact] soft_cut on a mesh with no layer term (FinderBuild): its pressed regions are cut at their pressed creases (SoftCutNodes)
+      bool softSink = false;  // [Contact] soft_sink where softCut: its pressed regions sink each other through its body (SoftCutSink, dentset.h)
       int facesIn = 0, degenerate = 0, openEdges = 0, multiEdges = 0, tjFaces = 0, creases = 0, creasesUnder10 = 0, replaced = 0, holeEdges = 0;
       std::vector<V3> vtx;
       std::vector<std::array<int, 3>> tri;   // welded ids per face
@@ -4071,7 +4076,357 @@ namespace CoreSurf
       out.ringDkg.clear();
       RubberContact::OwnTerms().clear();
    }
-   inline void FeatureReadTail(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, const std::vector<RubberContact::BarNode> &nodes,
+   // soft_cut (ContactIdentityDesign 5.2 LAW, P3a; lead ruling L3, 2026-12-13): a region whose foot lies beyond a crease it shares with a region holding its foot counts too while
+   // the crease presses (its dent is the part on its own side: softcut.h, the foot beyond the line). hump(i): the crease edge feature i presses at c; holds(r): region r's node
+   // (the regions holding their feet, before any is added); add(r): region r's node from its plane (FeatNodeAt, no hold test). Candidates are taken against the holding regions
+   // only, so the result does not depend on the order of the creases
+   // soft_cut counters (the group stats' 'soft_cut' line, diagnostics): reads with a cut dent, cut dents, regions taken beyond their crease
+   inline std::atomic<long long> g_softCutReads { 0 }, g_softCutDents { 0 }, g_softCutBeyond { 0 };
+   // VPX_EVAL_PROF (diagnostic, brief_cutfast; nothing reads it for the physics): soft_cut's own time in the reads by the cycle counter, cycles and calls per part (0 SoftCutBeyond
+   // in the full read, 1 in the held read, 2 SoftCutNodes, 3 its Cut3 calls, inside 2), on the group stats' soft_cut line. Off: one test of a flag read once
+   inline bool SoftCutProfOn()
+   {
+      static const bool on = []() { const char *const e = getenv("VPX_EVAL_PROF"); return e != nullptr && *e; }();
+      return on;
+   }
+   inline std::atomic<long long> g_softCutCyc[4] {}, g_softCutCalls[4] {};
+   struct SoftCutTime
+   {
+      const int s;
+      const unsigned long long t0;
+      explicit SoftCutTime(const int part) : s(SoftCutProfOn() ? part : -1), t0(s >= 0 ? __rdtsc() : 0) {}
+      ~SoftCutTime()
+      {
+         if (s < 0)
+            return;
+         g_softCutCyc[s].fetch_add((long long)(__rdtsc() - t0), std::memory_order_relaxed);
+         g_softCutCalls[s].fetch_add(1, std::memory_order_relaxed);
+      }
+   };
+   template <class Hump, class Holds, class Add> inline void SoftCutBeyond(const Object &o, const V3 &c, const double R, const std::vector<int> &creases, Hump hump, Holds holds, Add add)
+   {
+      const Features &ft = o.feat;
+      const int NR = (int)ft.regions.size();
+      thread_local std::vector<int> cand;
+      cand.clear();
+      RubberContact::BarNode nd;
+      V3 dv;
+      for (const int i : creases)
+      {
+         const EdgeFeat &ef = ft.edges[(size_t)(i - NR)];
+         if (ef.rb < 0 || ft.Dead(i) || holds(ef.ra) == holds(ef.rb) || !hump(i))
+            continue;
+         cand.push_back(holds(ef.ra) ? ef.rb : ef.ra);
+      }
+      for (const int r : cand)
+         if (!holds(r) && FeatNodeAt(o, r, kHeldRegion, c, R, nd, dv))
+         {
+            add(r, nd);
+            g_softCutBeyond.fetch_add(1, std::memory_order_relaxed);
+         }
+   }
+   // soft_sink counters (the group stats' 'soft_sink' line, diagnostics): object solves (reads with 2 or more pressed surfaces), their surfaces, the most in one, Newton steps and the
+   // most in one solve, failed solves (each fails its evaluation: the step halves), the smallest margin (x 1e9), storage growths between cycles (grow: SoftSinkReserve) and inside
+   // the step (growStep: a read meeting a set larger than its cycle's reserve; 0 expected); VPX_EVAL_PROF: the solve's own cycles and calls
+   inline std::atomic<long long> g_softSinkSolves { 0 }, g_softSinkDents { 0 }, g_softSinkDentsMax { 0 }, g_softSinkNewton { 0 }, g_softSinkNewtonMax { 0 }, g_softSinkFailed { 0 },
+      g_softSinkMarginMin { -1000000000 }, g_softSinkGrow { 0 }, g_softSinkGrowStep { 0 }, g_softSinkCyc { 0 }, g_softSinkCalls { 0 };
+   inline std::atomic<int> g_softSinkFailNew { -1 };   // a failed solve's status, to show once per object and table start (ContactSurfaceHost takes it: rule 8); -1 none
+   inline void AtomicMax(std::atomic<long long> &a, const long long v)
+   {
+      long long cur = a.load(std::memory_order_relaxed);
+      while (v > cur && !a.compare_exchange_weak(cur, v, std::memory_order_relaxed))
+         ;
+   }
+   // soft_sink's storage (the read's lists and the solve's Work), one per thread, grown BETWEEN cycles (ModelStandards 4d): SoftSinkReserve at the held set's build (the cycle's
+   // start, HeldSetReach) to the largest set the cycle can meet there, so the read only fills it
+   struct SinkStore
+   {
+      std::vector<int> setOf, dentNode, l0, nb;   // node -> its set index (-1 none); set index -> node; each dent's first line; per line the dent across (-1 none)
+      std::vector<double> la, lt;                 // per line: a point on the crease and the in-plane normal into the surface (FeatLinks tA / tB)
+      std::vector<DentSet::Dent> D;
+      DentSet::Work w;
+      int nodeCap = 0;
+      // nodes in the read, dents, lines in all, the most lines on one dent; true: it grew
+      bool Reserve(const int nodes, const int n, const int nLines, const int maxLines)
+      {
+         bool grew = w.Reserve(n, nLines, maxLines);
+         if (nodes > nodeCap)
+         {
+            grew = true;
+            nodeCap = nodes;
+            setOf.reserve((size_t)nodes);
+         }
+         if ((size_t)n + 1 > l0.capacity() || (size_t)nLines > nb.capacity())
+         {
+            grew = true;
+            dentNode.reserve((size_t)n);
+            l0.reserve((size_t)n + 1);
+            D.reserve((size_t)n);
+            nb.reserve((size_t)nLines);
+            la.reserve(3 * (size_t)nLines);
+            lt.reserve(3 * (size_t)nLines);
+         }
+         return grew;
+      }
+   };
+   inline SinkStore &SinkStoreOf()
+   {
+      thread_local SinkStore s;
+      return s;
+   }
+   // the cycle's reserve (HeldSetReach, once per ball and object per cycle): the held set's regions nR, its edges and humps nE (each crease an edge) and all its entries nH bound
+   // every read of the cycle there (DERIVED: a pressed region node is a held region or a beyond region across a held crease: N <= nR + nE; each crease gives a line to each of
+   // its two regions: lines <= 2 nE, a dent's lines <= nE; the read's nodes: one per held entry plus a beyond region and its hump per crease, <= nH + 2 nE). Soft cut's own
+   // scratch (SoftCut::Store: a dent's lines <= nE) too
+   inline void SoftSinkReserve(const Object &o, const int nR, const int nE, const int nH)
+   {
+      if (o.softCut)
+      {
+         SoftCut::Scratch &sc = SoftCut::Store();
+         sc.Reserve(nE);
+         sc.a.reserve(3 * (size_t)nE);
+         sc.t.reserve(3 * (size_t)nE);
+      }
+      if (o.softSink && SinkStoreOf().Reserve(nH + 2 * nE, nR + nE, 2 * nE, nE))
+         g_softSinkGrow.fetch_add(1, std::memory_order_relaxed);
+   }
+   // soft_sink (ContactIdentityDesign 5.2 LAW EXTENDED (2), (3); 8 P3b B1-B5, B6 (a) as REPLACED 2026-12-14; runs/2026-12-13-lead2/brief_sink1.md, brief_sink2.md): the object's
+   // pressed flat surfaces (its region nodes: a cut dent where it has pressed creases, as SoftCutNodes, else a whole face) sink each other through its body, every pair (dentset.h:
+   // f C P_i P_j, the far sink f = 1 where two dents share no area), solved here in the object's own read. kH-free (dentset.h): the solve runs at kH 1, the unit of SoftCutNodes'
+   // own terms, with 1 / E* = 4 sqrt(R) / 3 (Hertz's kH = (4/3) E* sqrt R), so the item's law scales it exactly as soft cut's own U. Each surface's node becomes an own term
+   // carrying its SHARE of the object's energy (DentSet::Share: U_i(e_i) + half of each of its pairs' terms; the shares sum to V exactly), so today's merge (MergeBars' FoldSum)
+   // gives the item's merged depth 0.4 kH D^2.5 = V and its one Gonzalez correction per item (P0 (b)), and each patch's normal and its turn (FeaturePressed: -(I - n n^T) sum
+   // Hess / |sum grad|) are its shares' exact slopes. Convex rounds (edge and corner nodes) are not in the set (B6 (d)); the crease's node becomes a link as in SoftCutNodes.
+   // False: fewer than 2 pressed surfaces (soft cut alone, SoftCutNodes' own path). A FAILED solve (brief_sink2 item 1; ModelStandards 2b): counted, its status kept for the
+   // notice, and RubberContact::SetFailures() raised: the evaluation that made this read fails and its step halves (GroupStep Eval / Solve read it); its answer is never taken
+   inline bool SoftCutSink(const Object &o, const V3 &c, const double R, std::vector<RubberContact::BarNode> &nodes, const std::vector<int> &nodeFeat,
+                           const std::vector<std::pair<int, int>> &adj)
+   {
+      const Features &ft = o.feat;
+      const int NR = (int)ft.regions.size(), M = (int)nodes.size();
+      int N = 0;
+      for (int x = 0; x < M; x++)
+      {
+         const int r = nodeFeat[(size_t)x];
+         if (r >= 0 && r < NR && !nodes[(size_t)x].link && nodes[(size_t)x].d > 0.0)
+            N++;
+      }
+      if (N < 2)
+         return false;
+      const unsigned long long t0 = SoftCutProfOn() ? __rdtsc() : 0;
+      SinkStore &ss = SinkStoreOf();
+      std::vector<int> &setOf = ss.setOf, &dentNode = ss.dentNode, &l0 = ss.l0, &nb = ss.nb;
+      std::vector<double> &la = ss.la, &lt = ss.lt;
+      std::vector<DentSet::Dent> &D = ss.D;
+      DentSet::Work &w = ss.w;
+      static const ContactLaw::Law law1 = []() {
+         ContactLaw::Law l;
+         l.kH = 1.0;   // (the kH-free unit: Hertz with no layer and no bend)
+         return l;
+      }();
+      int nLines = 0, maxLines = 0;   // (the set's lines: each adj pair is one line of its region node)
+      for (int x = 0; x < M; x++)
+      {
+         const int r = nodeFeat[(size_t)x];
+         if (r >= 0 && r < NR && !nodes[(size_t)x].link && nodes[(size_t)x].d > 0.0)
+         {
+            int nl = 0;
+            for (const auto &e : adj)
+               nl += e.second == x ? 1 : 0;
+            nLines += nl;
+            maxLines = std::max(maxLines, nl);
+         }
+      }
+      if (ss.Reserve(M, N, nLines, maxLines))   // (a set larger than the cycle's reserve: grown here, counted; 0 expected)
+         g_softSinkGrowStep.fetch_add(1, std::memory_order_relaxed);
+      setOf.assign((size_t)M, -1);
+      dentNode.clear();
+      for (int x = 0; x < M; x++)
+      {
+         const int r = nodeFeat[(size_t)x];
+         if (r >= 0 && r < NR && !nodes[(size_t)x].link && nodes[(size_t)x].d > 0.0)
+         {
+            setOf[(size_t)x] = (int)dentNode.size();
+            dentNode.push_back(x);
+         }
+      }
+      la.clear();
+      lt.clear();
+      nb.clear();
+      l0.assign((size_t)N + 1, 0);
+      int cutDents = 0;
+      for (int i = 0; i < N; i++)
+      {
+         const int x = dentNode[(size_t)i], r = nodeFeat[(size_t)x];
+         l0[(size_t)i] = (int)nb.size();
+         for (const auto &e : adj)
+            if (e.second == x)
+            {
+               const int ei = nodeFeat[(size_t)e.first] - NR;
+               const EdgeFeat &ef = ft.edges[(size_t)ei];
+               const V3 &a = o.vtx[(size_t)ef.v0], t = ef.ra == r ? ft.links.tA[(size_t)ei] : ft.links.tB[(size_t)ei];
+               la.insert(la.end(), { a.x, a.y, a.z });
+               lt.insert(lt.end(), { t.x, t.y, t.z });
+               int across = -1;   // the crease's other region (its other adj pair)
+               for (const auto &f : adj)
+                  if (f.first == e.first && f.second != x)
+                  {
+                     across = setOf[(size_t)f.second];
+                     break;
+                  }
+               nb.push_back(across);
+            }
+         cutDents += (int)nb.size() > l0[(size_t)i] ? 1 : 0;
+      }
+      l0[(size_t)N] = (int)nb.size();
+      D.resize((size_t)N);
+      const double cHalf = 2.0 * std::sqrt(R) / 3.0;   // each body's half of 1 / E* at kH 1 (dentset.h: C = 1 / (pi E* s), 1 / E* = ball's half + object's half)
+      for (int i = 0; i < N; i++)
+      {
+         const int x = dentNode[(size_t)i];
+         const Region &rg = ft.regions[(size_t)nodeFeat[(size_t)x]];
+         const V3 &n = nodes[(size_t)x].n, x0 = rg.n * rg.d;
+         DentSet::Dent &d = D[(size_t)i];
+         d = DentSet::Dent();
+         const double v[4][3] = { { x0.x, x0.y, x0.z }, { n.x, n.y, n.z }, { rg.e1.x, rg.e1.y, rg.e1.z }, { rg.e2.x, rg.e2.y, rg.e2.z } };
+         for (int k = 0; k < 3; k++)
+         {
+            d.x0[k] = v[0][k];
+            d.n[k] = v[1][k];
+            d.e1[k] = v[2][k];
+            d.e2[k] = v[3][k];
+         }
+         d.nl = l0[(size_t)i + 1] - l0[(size_t)i];
+         d.a = d.nl > 0 ? la.data() + 3 * (size_t)l0[(size_t)i] : nullptr;
+         d.t = d.nl > 0 ? lt.data() + 3 * (size_t)l0[(size_t)i] : nullptr;
+         d.nb = d.nl > 0 ? nb.data() + (size_t)l0[(size_t)i] : nullptr;
+         d.law = &law1;
+      }
+      const double cc[3] = { c.x, c.y, c.z };
+      DentSet::Result res;
+      const int st = DentSet::Solve(D.data(), N, cc, R, cHalf + cHalf, w, res);
+      if (st != DentSet::kSolved)
+      {
+         g_softSinkFailed.fetch_add(1, std::memory_order_relaxed);
+         g_softSinkFailNew.store(st, std::memory_order_relaxed);
+         RubberContact::SetFailures()++;
+         if (t0 != 0)
+         {
+            g_softSinkCyc.fetch_add((long long)(__rdtsc() - t0), std::memory_order_relaxed);
+            g_softSinkCalls.fetch_add(1, std::memory_order_relaxed);
+         }
+         return false;
+      }
+      g_softSinkSolves.fetch_add(1, std::memory_order_relaxed);
+      g_softSinkDents.fetch_add(N, std::memory_order_relaxed);
+      AtomicMax(g_softSinkDentsMax, N);
+      g_softSinkNewton.fetch_add(res.newton, std::memory_order_relaxed);
+      AtomicMax(g_softSinkNewtonMax, res.newton);
+      AtomicMax(g_softSinkMarginMin, -(long long)std::llround(res.margin * 1e9));   // (the smallest margin, stored negated)
+      for (int i = 0; i < N; i++)
+      {
+         const int x = dentNode[(size_t)i];
+         double S, g[3], H[9];
+         DentSet::Share(i, w, S, g, H);
+         S /= 0.4;   // (D^2.5 = U / 0.4 at kH 1, as SoftCutNodes)
+         const double gl = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+         RubberContact::BarNode &b = nodes[(size_t)x];
+         if (!(S > 0.0) || !(gl > 0.0))
+         {
+            b.d = 0.0;   // (its kept side out of the dent: no energy, no force)
+            continue;
+         }
+         const double Dq = std::pow(S, 0.4), gD = gl * std::pow(S, -0.6);
+         RubberContact::OwnTerm ot;
+         ot.g = gD;
+         for (int e = 0; e < 9; e++)
+            ot.m[e] = H[e];
+         ot.reff = 0.0;   // (a flat surface: the read's reff R)
+         RubberContact::OwnTerms().push_back(ot);
+         b = RubberContact::BarNode { Dq, V3(-g[0] / gl, -g[1] / gl, -g[2] / gl), 0, 0.0, V3(), 0.0 };
+         b.own = (int)RubberContact::OwnTerms().size() - 1;
+      }
+      for (const auto &e : adj)
+         nodes[(size_t)e.first].link = true;
+      if (cutDents > 0)
+      {
+         g_softCutDents.fetch_add(cutDents, std::memory_order_relaxed);
+         g_softCutReads.fetch_add(1, std::memory_order_relaxed);
+      }
+      if (t0 != 0)
+      {
+         g_softSinkCyc.fetch_add((long long)(__rdtsc() - t0), std::memory_order_relaxed);
+         g_softSinkCalls.fetch_add(1, std::memory_order_relaxed);
+      }
+      return true;
+   }
+   // soft_cut: each region node joined to another by a pressed crease (the read's adj: hump node, region node) is that surface's dent cut at its creases (SoftCut::Cut3, the
+   // line placed at the crease's own depth): its node becomes a summed contact (own term) of energy U = 0.4 kH D^2.5 (D its equivalent depth, kH-free: U at kH 1 / 0.4), normal
+   // -grad D / |grad D|, gradient length g and M = Hess(D^2.5) / 2.5 = Hess U(kH 1); the crease's node becomes a link (no pass: MergeBars). A surface with no pressed crease:
+   // unchanged (today's Hertz node)
+   inline void SoftCutNodes(const Object &o, const V3 &c, const double R, std::vector<RubberContact::BarNode> &nodes, const std::vector<int> &nodeFeat,
+                            const std::vector<std::pair<int, int>> &adj)
+   {
+      if (o.softSink && SoftCutSink(o, c, R, nodes, nodeFeat, adj))   // (soft_sink: 2 or more pressed surfaces, solved together; else soft cut alone below)
+         return;
+      if (adj.empty())
+         return;
+      const SoftCutTime tm(2);   // (VPX_EVAL_PROF)
+      const Features &ft = o.feat;
+      const int NR = (int)ft.regions.size();
+      std::vector<double> &la = SoftCut::Store().a, &lt = SoftCut::Store().t;   // (soft cut's scratch: grown between cycles, SoftSinkReserve)
+      const double cc[3] = { c.x, c.y, c.z };
+      for (int x = 0; x < (int)nodes.size(); x++)
+      {
+         const int r = nodeFeat[(size_t)x];
+         if (r < 0 || r >= NR || nodes[(size_t)x].link)
+            continue;
+         la.clear();
+         lt.clear();
+         const size_t capA = la.capacity();
+         for (const auto &e : adj)
+            if (e.second == x)
+            {
+               const int ei = nodeFeat[(size_t)e.first] - NR;
+               const EdgeFeat &ef = ft.edges[(size_t)ei];
+               const V3 &a = o.vtx[(size_t)ef.v0], t = ef.ra == r ? ft.links.tA[(size_t)ei] : ft.links.tB[(size_t)ei];
+               la.insert(la.end(), { a.x, a.y, a.z });
+               lt.insert(lt.end(), { t.x, t.y, t.z });
+            }
+         SoftCut::Store().grows += la.capacity() != capA ? 1 : 0;   // (more lines than the cycle's reserve: grown here, counted)
+         if (lt.empty())
+            continue;
+         g_softCutDents.fetch_add(1, std::memory_order_relaxed);
+         const Region &rg = ft.regions[(size_t)r];
+         const V3 &n = nodes[(size_t)x].n, x0 = rg.n * rg.d;
+         const double nn[3] = { n.x, n.y, n.z }, xx[3] = { x0.x, x0.y, x0.z }, e1[3] = { rg.e1.x, rg.e1.y, rg.e1.z }, e2[3] = { rg.e2.x, rg.e2.y, rg.e2.z };
+         SoftCut::Dent3 u;
+         {
+            const SoftCutTime tc(3);   // (VPX_EVAL_PROF)
+            SoftCut::Cut3(cc, xx, nn, e1, e2, R, 1.0, la.data(), lt.data(), (int)lt.size() / 3, u);
+         }
+         const double S = u.U / 0.4, gl = std::sqrt(u.g[0] * u.g[0] + u.g[1] * u.g[1] + u.g[2] * u.g[2]);
+         RubberContact::BarNode &b = nodes[(size_t)x];
+         if (!(S > 0.0) || !(gl > 0.0))
+         {
+            b.d = 0.0;   // (its kept side out of the dent: no energy, no force)
+            continue;
+         }
+         const double D = std::pow(S, 0.4), gD = gl * std::pow(S, -0.6);   // grad D = 0.4 S^-0.6 grad S, grad S = grad U / 0.4
+         RubberContact::OwnTerm ot;
+         ot.g = gD;
+         for (int e = 0; e < 9; e++)
+            ot.m[e] = u.H[e];
+         ot.reff = 0.0;   // (a flat surface: the read's reff R)
+         RubberContact::OwnTerms().push_back(ot);
+         b = RubberContact::BarNode { D, V3(-u.g[0] / gl, -u.g[1] / gl, -u.g[2] / gl), 0, 0.0, V3(), 0.0 };
+         b.own = (int)RubberContact::OwnTerms().size() - 1;
+      }
+      for (const auto &e : adj)
+         nodes[(size_t)e.first].link = true;
+      g_softCutReads.fetch_add(1, std::memory_order_relaxed);
+   }
+   inline void FeatureReadTail(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, std::vector<RubberContact::BarNode> &nodes,
                                const std::vector<int> &nodeFeat, const std::vector<std::pair<int, int>> &adj);
    // groove or curved feature i's nodes at c (FeatureRead's per-kind code for these kinds, the one copy, beside FeatTakeAt; P2a): a groove where it holds c (piece 5a); a curve's
    // ring spans where CurveRingAt (each touching span one node with its own term, its out.rings entry and its per-node ringDk / ringKtW / ringKtWg / ringDkg), else its node where
@@ -4294,6 +4649,31 @@ namespace CoreSurf
          return;
       add(i, cf.f, cf.n, 0, cf.r, cf.t, cf.k2);
    }
+   // soft_cut: SoftCutBeyond's own first test, the one copy both reads use: crease edge feature e (an edge id, its regions ra, rb) has one region holding its foot and the other
+   // not (regNode: by region its node, -1 none)
+   inline bool SoftCutCrease(const Features &ft, const int e, const std::vector<int> &regNode)
+   {
+      const EdgeFeat &ef = ft.edges[(size_t)(e - (int)ft.regions.size())];
+      return ef.rb >= 0 && (regNode[(size_t)ef.ra] >= 0) != (regNode[(size_t)ef.rb] >= 0);
+   }
+   // soft_cut: SoftCutBeyond's wiring, the one copy both reads call (lead 29's placement): the regions beyond the pressed creases (creases: those passing SoftCutCrease, in the
+   // read's order) added as nodes (nodes, nodeFeat), each one's node set in regNode, and listed in beyond (region, node pairs) for the read's reset (SoftCutBeyondEnd). nd, dv:
+   // the read's scratch, as FeatNodeAt writes it; part: the VPX_EVAL_PROF timer (0 the full read, 1 the held read)
+   inline void SoftCutBeyondAt(const Object &o, const V3 &c, const double R, const std::vector<int> &creases, const int part, std::vector<int> &regNode,
+                               std::vector<RubberContact::BarNode> &nodes, std::vector<int> &nodeFeat, std::vector<int> &beyond, RubberContact::BarNode &nd, V3 &dv)
+   {
+      const SoftCutTime tm(part);   // (VPX_EVAL_PROF)
+      SoftCutBeyond(o, c, R, creases, [&](const int e) { return FeatNodeAt(o, e, kHeldHump, c, R, nd, dv); }, [&](const int r) { return regNode[(size_t)r] >= 0; },
+                    [&](const int r, const RubberContact::BarNode &b) { beyond.push_back(r); beyond.push_back((int)nodes.size()); nodes.push_back(b); nodeFeat.push_back(r); });
+      for (size_t k = 0; k < beyond.size(); k += 2)
+         regNode[(size_t)beyond[k]] = beyond[k + 1];
+   }
+   // soft_cut: a read's reset of its beyond regions in regNode (SoftCutBeyondAt's list; empty where none was added)
+   inline void SoftCutBeyondEnd(const std::vector<int> &beyond, std::vector<int> &regNode)
+   {
+      for (size_t k = 0; k < beyond.size(); k += 2)
+         regNode[(size_t)beyond[k]] = -1;
+   }
    inline void FeatureRead(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, const std::vector<int> *const list = nullptr)
    {
       using RubberContact::BarNode;
@@ -4328,6 +4708,7 @@ namespace CoreSurf
       };
       BarNode nd;
       V3 dv;
+      int holding = 0;   // (soft_cut: the regions holding their feet)
       for (const int i : found)   // regions (each node with its own test: FeatTakeAt, the held read's too)
          if (i < NR)
          {
@@ -4335,10 +4716,22 @@ namespace CoreSurf
                continue;
             regNode[i] = (int)nodes.size();
             addNode(i, nd);
+            holding++;
          }
+      // soft_cut (brief_cutfast): SoftCutBeyond's creases, the found crease edges with one region holding its foot and the other not (its own first test, in the found order,
+      // SoftCutCrease), collected in this walk instead of a walk of their own; no region holding: none can qualify (SoftCutBeyond would take none), so none are collected and it
+      // is not called
+      const bool cutOn = o.softCut && holding > 0;
+      thread_local std::vector<int> creases;
+      creases.clear();
       for (const int i : found)   // edges (build 3: a shared line in its hump role below)
-         if (i >= NR && i < NR + NE && !ft.Dead(i) && !ft.IsLine(i - NR) && FeatTakeAt(o, i, kHeldEdge, c, R, nd, dv))
-            addNode(i, nd);
+         if (i >= NR && i < NR + NE)
+         {
+            if (cutOn && SoftCutCrease(ft, i, regNode))
+               creases.push_back(i);
+            if (!ft.Dead(i) && !ft.IsLine(i - NR) && FeatTakeAt(o, i, kHeldEdge, c, R, nd, dv))
+               addNode(i, nd);
+         }
       for (const int i : found)   // corners
          if (i >= NR + NE && i < GB && !ft.Dead(i) && FeatTakeAt(o, i, kHeldCorner, c, R, nd, dv))
             addNode(i, nd);
@@ -4348,6 +4741,10 @@ namespace CoreSurf
       for (const int i : found)   // curved features (FeatCurvedAt: ring spans or a curve's node)
          if (i >= CB)
             FeatCurvedAt(o, i, c, R, rho, out, nodes, nodeFeat);
+      thread_local std::vector<int> beyond;
+      beyond.clear();
+      if (cutOn && !creases.empty())   // soft_cut: a region beyond a pressed crease it shares with a region holding its foot (SoftCutBeyondAt; its creases from the edges' walk)
+         SoftCutBeyondAt(o, c, R, creases, 0, regNode, nodes, nodeFeat, beyond, nd, dv);
       for (const int i : found)   // humps: a crease edge between two pressing regions, at its segment's depth when pressed
          if (i >= NR && i < NR + NE)
          {
@@ -4391,6 +4788,7 @@ namespace CoreSurf
       for (const int i : found)
          if (i < NR)
             regNode[i] = -1;
+      SoftCutBeyondEnd(beyond, regNode);   // (soft_cut: a beyond region, if not among the found)
       FeatureReadTail(o, c, R, rho, out, nodes, nodeFeat, adj);
    }
    // the held read (heldplan 3c; brief_heldA2: the set taken once per cycle): FeatureRead over the held features only (held: id * 4 + role in the read's node order,
@@ -4419,9 +4817,28 @@ namespace CoreSurf
       thread_local std::vector<int> edgeNode;   // (build 1, a free line's corner hump: by edge its node, -1 none; the held edges reset after)
       if (ft.freeEdges > 0 && edgeNode.size() < (size_t)NE)
          edgeNode.resize((size_t)NE, -1);
-      for (const int h : held)
+      thread_local std::vector<int> creases, beyond;
+      beyond.clear();
+      bool cutDone = !o.softCut;
+      int holding = 0;   // (soft_cut: the regions holding their feet)
+      for (size_t x = 0; x < held.size(); x++)
       {
-         const int i = h >> 2, role = h & 3;
+         const int h = held[x], i = h >> 2, role = h & 3;
+         // soft_cut: before the first hump (the held order: regions, edges, corners, then the humps), the regions beyond pressed creases. Its creases are the held humps, all
+         // at or after this first one (brief_cutfast: the walk starts here); no region holding: none can qualify (SoftCutBeyond would take none), not called. brief_cutfast2:
+         // only the humps passing SoftCutBeyond's own first test (two regions, one holding its foot and the other not: regNode does not change before its test), in the same
+         // order; none: not called
+         if (role == kHeldHump && !cutDone)
+         {
+            cutDone = true;
+            creases.clear();
+            if (holding > 0)
+               for (size_t x2 = x; x2 < held.size(); x2++)
+                  if ((held[x2] & 3) == kHeldHump && SoftCutCrease(ft, held[x2] >> 2, regNode))
+                     creases.push_back(held[x2] >> 2);
+            if (!creases.empty())
+               SoftCutBeyondAt(o, c, R, creases, 1, regNode, nodes, nodeFeat, beyond, nd, dv);
+         }
          if (i >= GB)   // P2b: a groove or curved feature, by id (FeatCurvedAt: a groove's node, a curve's ring spans or node)
          {
             FeatCurvedAt(o, i, c, R, rho, out, nodes, nodeFeat);
@@ -4460,7 +4877,10 @@ namespace CoreSurf
          if (!FeatTakeAt(o, i, role, c, R, nd, dv))
             continue;
          if (role == kHeldRegion)
+         {
             regNode[i] = (int)nodes.size();
+            holding++;
+         }
          else if (role == kHeldEdge && ft.freeEdges > 0)
             edgeNode[(size_t)(i - NR)] = (int)nodes.size();
          nodes.push_back(nd);
@@ -4471,13 +4891,16 @@ namespace CoreSurf
             regNode[h >> 2] = -1;
          else if ((h & 3) == kHeldEdge && ft.freeEdges > 0)
             edgeNode[(size_t)((h >> 2) - NR)] = -1;
+      SoftCutBeyondEnd(beyond, regNode);   // (soft_cut: a beyond region not in the held list's regions)
       HeldPressing() = (int)nodes.size();
       FeatureReadTail(o, c, R, rho, out, nodes, nodeFeat, adj);
    }
    // FeatureRead's tail from its nodes (the full read's and the held read's): the deepest, the merge into peaks and patches (MergeBars, Finish), each patch's deepest
-   inline void FeatureReadTail(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, const std::vector<RubberContact::BarNode> &nodes,
+   inline void FeatureReadTail(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, std::vector<RubberContact::BarNode> &nodes,
                                const std::vector<int> &nodeFeat, const std::vector<std::pair<int, int>> &adj)
    {
+      if (o.softCut)   // (soft_cut: the pressed regions cut at their pressed creases, or sunk together: SoftCutNodes, once here for both reads; lead 29's placement)
+         SoftCutNodes(o, c, R, nodes, nodeFeat, adj);
       thread_local std::vector<RubberContact::PatchSum> patches;
       if (nodes.empty())
          return;
@@ -4825,6 +5248,16 @@ namespace CoreSurf
       for (const int h : held)
          if (((h & 3) != kHeldCorner && (h >> 2) < NR + NE) || ((h >> 2) >= GB && (h >> 2) < CB))   // (build 1: a corner hump is no region or edge; P2b: a held groove)
             mark[(size_t)(h >> 2)] = 0;
+      if (o.softCut)   // (soft cut, soft_sink: the cycle's reserve from the held set: SoftSinkReserve; P2b: the head holds every set, no read in full here)
+      {
+         int nR = 0, nE = 0;
+         for (const int h : held)
+         {
+            nR += (h & 3) == kHeldRegion ? 1 : 0;
+            nE += (h & 3) == kHeldEdge || (h & 3) == kHeldHump ? 1 : 0;
+         }
+         SoftSinkReserve(o, nR, nE, (int)held.size());
+      }
       return true;
    }
    inline int FeatOfMeshEdge(const Object &o, const int f, const int e)   // a mesh edge (face f, edge e): its edge feature if on an outline, else f's region

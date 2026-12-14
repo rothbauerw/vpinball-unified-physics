@@ -605,6 +605,16 @@ namespace
    // reference geometry; the level form's peaks and passes as MergeBars writes them (a single node: its one peak, as MergeBars gives it). Nothing pressed: the nearest feature's
    // distance and normal (approach, arrival, the touch prediction read it). brief_radius: that nearest read is exact within rho_n: with a list, rho_n = r - |c - c0| (the ball's query
    // c0, r: the list is complete there), none found: clear by at least rho_n (dist rho_n, delta R - rho_n, seg -1); no list (or c outside the query's volume): the tree within bs.R
+   // soft_sink (brief_sink2 item 1; DevelopmentRules 8): a read's failed set solve shown once per object, status and table start (one WARN and one on-screen notice)
+   inline void SinkFailNotice(const CoreSurf::Object &o)
+   {
+      if (CoreSurf::g_softSinkFailNew.load(std::memory_order_relaxed) < 0)
+         return;
+      const int st = CoreSurf::g_softSinkFailNew.exchange(-1);
+      if (st >= 0)
+         ContactSystem::NoticeRetired("soft_sink: object " + o.name + ": a set solve failed (" + (st == DentSet::kNoRoot ? "Newton found no root" : "the inner matrix not positive definite")
+                                      + "): its evaluation failed and the step halved (counted: the group stats' soft_sink failed)");
+   }
    RubberContact::TubeProbe FeaturePressed(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const CoreSurf::FeatAnswer &fa,
                                            std::vector<RubberContact::TubeProbe> *const out);
    RubberContact::TubeProbe FeatureProbe(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const double rho, const std::vector<int> *const list,
@@ -618,6 +628,7 @@ namespace
       CoreSurf::FeatureRead(o, c, bs.R, rho, fa, list);
       if (CoreSurf::g_coneFailNew.load(std::memory_order_relaxed) && CoreSurf::g_coneFailNew.exchange(false))   // (brief_ring2 K: shown once, rule 8)
          ContactSystem::NoticeRetired("static_curves: object " + o.name + ": a cone's span end did not converge (counted, logged; the bracket's middle taken)");
+      SinkFailNotice(o);
       TubeProbe pr;
       if (!fa.overlap)
       {
@@ -873,6 +884,42 @@ namespace
             q.point = c - dn.n * q.dist;
             q.seg = FeatPc(fp.deep);
             out->push_back(q);
+         }
+         // soft_cut (brief_cutturn): a patch of cut dents (SoftCutNodes' own-term nodes; a ring's patch took the branch above) has the normal n = G / |G|, G = sum_k D_k^1.5 g_k n_k
+         // = -sum_k grad U_k (MergeBars' sum over its dents, U_k at kH 1; a link adds nothing), which turns with the ball's centre: dn/dc = (I - n n^T) (dG/dc) / |G|
+         // = -(I - n n^T) sum_k Hess U_k / |G| (Hess U_k = OwnTerm::m; any kH scale cancels in the ratio; one dent: -(I - n n^T) Hess U / |grad U|). Its depth slope stays -n grad
+         // (FoldSum::Finish: D^2.5 = sum_k D_k^2.5). Into KtGrads at the patch's dnG (OwnTake moves it into the hit's own store; GroupStep::PatchDnH reads it). G = 0 (every dent
+         // of the patch at zero depth): no normal to turn, no slope stored
+         {
+            V3 G;
+            double H[9] = {};
+            bool cut = false;
+            for (int x = 0; x < (int)fa.nodes.size(); x++)
+               if (fa.nodePatch[x] == p && fa.nodes[x].own >= 0 && !fa.nodes[x].link)
+               {
+                  const RubberContact::BarNode &b = fa.nodes[x];
+                  const RubberContact::OwnTerm &ot = RubberContact::OwnTerms()[(size_t)b.own];
+                  G = G + b.n * (b.d * std::sqrt(b.d) * ot.g);
+                  for (int e = 0; e < 9; e++)
+                     H[e] += ot.m[e];
+                  cut = true;
+               }
+            const double gl = G.Length();
+            if (cut && gl > 0.0)
+            {
+               const double nv[3] = { G.x / gl, G.y / gl, G.z / gl };
+               std::array<double, 9> dn;
+               for (int i = 0; i < 3; i++)
+                  for (int j = 0; j < 3; j++)
+                  {
+                     double a = 0.0;
+                     for (int k = 0; k < 3; k++)
+                        a += ((i == k ? 1.0 : 0.0) - nv[i] * nv[k]) * H[3 * k + j];
+                     dn[(size_t)(3 * i + j)] = -a / gl;
+                  }
+               out->back().dnG = (int)RubberContact::KtGrads().size();
+               RubberContact::KtGrads().push_back(dn);
+            }
          }
       }
       return pr;
@@ -1198,6 +1245,7 @@ RubberContact::TubeProbe CoreSurf::HeldMeshRead(const CoreSurf::Object &o, const
       return RubberContact::TubeProbe();
    thread_local CoreSurf::FeatAnswer fa;
    CoreSurf::FeatureReadHeld(o, c, bs.R, rho, fa, held);
+   SinkFailNotice(o);
    if (!fa.overlap)
       return RubberContact::TubeProbe();
    return FeaturePressed(o, bs, c, fa, &out);
@@ -3113,6 +3161,9 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
             if (in[i].tris != nullptr && k < (int)CoreSurf::TheWorld().objs.size() && CoreSurf::TheWorld().objs[k].name == in[i].name)
             {
                inHost[i]->m_coreObj = k;
+               CoreSurf::TheWorld().objs[k].softCut = ContactSettings::Get().softCut && (inHost[i]->m_set.betaLayer == 0.0 || inHost[i]->LayerM() == 0.0);
+               CoreSurf::TheWorld().objs[k].softSink = CoreSurf::TheWorld().objs[k].softCut && ContactSettings::Get().softSink;   // (soft_sink: where soft cut acts)
+               // (soft_cut: meshes with no layer term, cL = kH beta_layer reff^1.5 = 0 when hL > 0 (a hard surface's beta_layer is 0); a layered rubber mesh keeps the level form)
                CoreSurf::BuildFeatLinks(CoreSurf::TheWorld().objs[k]);
                unoriented += CoreSurf::TheWorld().objs[k].feat.links.unoriented;
                for (const CoreSurf::RimIn &m : CoreSurf::TheWorld().objs[k].feat.rims)   // surface bundle B

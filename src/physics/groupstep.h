@@ -227,6 +227,7 @@ namespace GroupStep
       int p0, pn;
       int gk;      // its deepest piece's signed geometry (RubberContact::PieceGeo): 0 the plane through n, 1 the segment ga-gb, 2 the point ga
       int ktG = -1;   // brief_ring2 S3: a ring node's patch: its grip slopes in the hit's own store (HitPeaks::own[ktG]: d ktW / dc, d ktS / dc, brief_ringpatch: d dk / dc); -1 every other (in the padding)
+      int dnG = -1;   // soft_cut (brief_cutturn): a patch of cut dents: its normal's slope on the ball's centre in the hit's own store (HitPeaks::own[dnG], 3 x 3 row-major, PatchDnH); -1 every other
       V3 ga, gb;
       const RubberContact::CurveShape *gc = nullptr;   // surface bundle B: gk 6, a curved feature (PieceGeo::cur)
       double ktW = 0.0;   // ring contact (StaticSurfaceDesign 8 R5, option B): > 0 a ring node's patch: its shear stiffness is Gs ktW (the line law's kt W, contactlaw.h LineKt), read by
@@ -652,6 +653,21 @@ namespace GroupStep
          q.ktG = h.pk.nOwn;
          h.pk.nOwn += 2;
       }
+      for (int j = 0; j < h.npat; j++)   // soft_cut (brief_cutturn): each cut-dent patch's normal slope (KtGrads at dnG, FeaturePressed) into the same store
+      {
+         HitPatch &q = h.pat[j];
+         if (q.dnG < 0)
+            continue;
+         if (q.dnG >= (int)kg.size())
+         {
+            q.dnG = -1;
+            continue;
+         }
+         if ((int)h.pk.own.size() <= h.pk.nOwn)
+            h.pk.own.resize((size_t)h.pk.nOwn + 1);
+         h.pk.own[(size_t)h.pk.nOwn] = kg[(size_t)q.dnG];
+         q.dnG = h.pk.nOwn++;
+      }
    }
    // ring contact (StaticSurfaceDesign 8 R4, the nh 3 path): a fixed surface's hit whose one peak is a summed contact (Hit::one.own, its node sum's M) gives its depth's own Hessian
    // on the ball's centre, H = (M - 1.5 D^0.5 g g^T) / D^1.5 (PeakHessian's form for one term; g = -n grad, the depth's gradient), and the normal's slope from it (NormalSlope).
@@ -886,6 +902,9 @@ namespace GroupStep
       // checks them; a piece that lets go ends no step (the law's push and friction limit fall continuously to 0 at depth 0, so it stays in its contact for the rest of the
       // step harmlessly; user 2026-12-11); false = today (no prediction for a touching item's entries)
       bool contactIdentity = true;   // default on while tested
+      // softCut ([Contact] soft_cut, ContactSettings::softCut; here brief_planegrad): true = FillGroup's flat reference patch steps its depth by its own gradient length R.grad
+      // (the depth's first order, the slope G.nD the group's Jacobian takes); false = today (length 1)
+      bool softCut = true;   // default on while tested
       // lastingRule ([Contact] lasting_rule): a ball contact that cannot open in its next vibration (E_vib < E_unload) sets no step limit by its clock (ChooseStep). false = today's steady test
       bool lastingRule = false;   // default off (user 2026-12-05, until decided)
       // compactContact ([Contact] compact_contact; step 3a piece 1, StaticSurfaceDesign 11, runs/2026-12-08-surface-split/brief_held1.md): with static_features, a ball pressed on
@@ -2935,6 +2954,7 @@ namespace GroupStep
       bool carried = false;      // a shape of this group is carried by a part
       int nUnk = 0;              // unknowns of the step being solved
       bool partEvalFailed = false;
+      bool setEvalFailed = false;   // soft_sink (brief_sink2 item 1): an evaluation (or an attempt's start) read a failed set solve (RubberContact::SetFailures rose): it fails, the step halves
       bool nearOn = false;
       bool nearAll = false;      // true = every piece (an explicit move's step); false = the cycle's lists
       bool farOff = false;
@@ -6226,7 +6246,7 @@ namespace GroupStep
                return "patch grad";
             if (x.p0 != y.p0 || x.pn != y.pn)
                return "patch pieces";
-            if (x.gk != y.gk || P(x.ga, y.ga) || P(x.gb, y.gb) || x.gc != y.gc || x.ktG != y.ktG || L(x.ktW, y.ktW) || L(x.ktS, y.ktS))
+            if (x.gk != y.gk || P(x.ga, y.ga) || P(x.gb, y.gb) || x.gc != y.gc || x.ktG != y.ktG || x.dnG != y.dnG || L(x.ktW, y.ktW) || L(x.ktS, y.ktS))
                return "patch geometry";
             if (x.ktG >= 0 && (Own(x.ktG, y.ktG) || Own(x.ktG + 1, y.ktG + 1)))   // (P2b: a ring patch's grip slopes and its normal's slope, values)
                return "ktGrads";
@@ -7874,7 +7894,7 @@ namespace GroupStep
       // (moveW = R |dw|, m/s), the share of the Newton move taken (scale), the contacts in play, those sliding, and how many changed between sticking and sliding
       // or between touching and not since the round before
       // why the last Step's attempts failed and were halved: P a part could not begin the step, B a part's forces could not be formed (the band's path would not
-      // settle), G a first guess the layer check refused 60 times, N a residual not finite, L the linear solve
+      // settle), G a first guess the layer check refused 60 times, N a residual not finite, L the linear solve, D a read's set solve failed (soft_sink)
       // singular, R a Newton move the layer check refused 60 times, C not solved within maxRounds, E the end evaluation not finite
       // roundMv, roundRn: per round (the first kRounds) the round's move max(ch, grip) and the residual norm rn it started from (m/s); rn -1 marks a line-search retake
       static constexpr int kRounds = 64;
@@ -8438,6 +8458,10 @@ namespace GroupStep
          RubberContact::RollAngle ra;
          double d0 = 0.0, d1 = 0.0, dm = 0.0, fe = 0.0, fd = 0.0, N = 0.0, aE = 0.0, dadfE = 0.0, kc = 0.0, kn = 0.0, gm[3 + 7] = {};
          Law::Path P;   // the group's depth path d0 -> d1 (contactlaw.h; GroupLoad, or the merged contact's for one group)   // (gm: on the ball's centre, then a carried surface's columns: P3b piece 2)
+         // soft_cut (brief_d0slope 2): the middle depth dm's own gradient, -d dm/dcm (its middle patch's -n grad, several: their level form's; no middle patch: nD), and gmM its
+         // slope as gm's (the rows take half: the middle moves half the end's move); soft_cut 0: mD = nD, gmM = gm
+         V3 mD;
+         double gmM[3 + 7] = {};
          bool touching = false;
          RubberContact::SlipMem sm, smEnd;   // friction_edge: the group's record read (the item's, or GroupMemory's first piece found; none: default) and written (this Eval's end)
          int trCmn = -1, trFound = -1;   // (VPX_PATCH_TRACE: hm patches sharing a piece with the group (0: its reference plane); GroupMemory's start patches found in it.pm (-1 not called, -2 not touching))
@@ -9886,9 +9910,22 @@ namespace GroupStep
       }
       static void MergeDnAdd(const double s, const double d, const double grad, const V3 &nk, const double Dk[3][3], double S[3][3]) { MergeDnAdd(s, d, nk * -grad, nk, Dk, S); }
       // brief_turnfix 2: a patch of hit h: a ring node's (ktG >= 0) normal slope is its own, dn_k/dc = (I - n_k n_k^T) / f_k + nTh_k dTh_k^T (FeatureRead's ring branch, the node
-      // moving through its span's ends; the hit's own store at ktG + 1) and its depth slope own[ktG][6 .. 8]; every other patch PatchDn and -n grad. False: no slope formed
+      // moving through its span's ends; the hit's own store at ktG + 1) and its depth slope own[ktG][6 .. 8]; a patch of cut dents (soft_cut, brief_cutturn: dnG >= 0) its own,
+      // dn/dc = -(I - n n^T) sum_k Hess U_k / |sum_k grad U_k| (FeaturePressed; the hit's own store at dnG), depth slope -n grad; every other patch PatchDn and -n grad. False: no
+      // slope formed
       static bool PatchDnH(const Hit &h, const HitPatch &P, const V3 &c, double D[3][3], V3 &dd)
       {
+         if (P.dnG >= 0)
+         {
+            if (P.dnG >= h.pk.nOwn)
+               return false;
+            const std::array<double, 9> &a = h.pk.own[(size_t)P.dnG];
+            for (int i = 0; i < 3; i++)
+               for (int j = 0; j < 3; j++)
+                  D[i][j] = a[3 * i + j];
+            dd = P.n * -P.grad;
+            return true;
+         }
          if (P.ktG >= 0)
          {
             if (P.ktG + 1 >= h.pk.nOwn)
@@ -10038,10 +10075,23 @@ namespace GroupStep
             const auto dist = [&R](const V3 &c) {
                return R.gk == 1 ? (c - RubberContact::SegNearest(R.ga, R.gb, c)).Length() : R.gk == 5 ? (c - RubberContact::GrooveNearest(R.ga, R.gb, c)).Length() : R.gk == 6 && R.gc != nullptr ? (c - RubberContact::CurveNearest(*R.gc, c)).Length() : (c - R.ga).Length();
             };   // (piece 5a: kind 5 a groove's cylinder)
-            const auto plane = [&](const V3 &c) {   // plan 2.5 C1: the reference's deepest piece's signed depth at c (its depth falls as c moves along n)
-               return R.gk == 0 ? R.d - R.n.Dot(c - cR) : R.d + dist(cR) - dist(c);
+            // plan 2.5 C1: the reference's deepest piece's signed depth at c (its depth falls as c moves along n). A flat reference patch (gk 0): soft_cut (brief_planegrad) the
+            // first order of its own depth, d(c) = R.d - R.grad R.n . (c - cR): its gradient -R.grad R.n is the one the group's coded slope G.nD = R.n R.grad takes (below 1 a
+            // patch spanning a fold, FoldSum::Finish, or a cut dent, |grad D|), so value and slope are one function; soft_cut 0: today (gradient length 1). Curved kinds: their distance
+            const auto plane = [&](const V3 &c) {
+               return R.gk == 0 ? (set.softCut ? R.d - R.grad * R.n.Dot(c - cR) : R.d - R.n.Dot(c - cR)) : R.d + dist(cR) - dist(c);
             };
-            G.d0 = c0n == 1 ? pat(last0).d : c0n > 1 ? std::pow(s0, 0.4) : plane(c0);
+            // soft_cut (brief_d0zero; P6Design 3.2, a contact born inside the step begins at depth 0): no pressed start patch is the start read's own answer that this surface did
+            // not press at the step's start. plane(c0) stays where the reference's depth is its true gap at c0 with no dependence on the step's end (a plain face: the plane
+            // distance; segments, grooves, curves: their distance function). A cut-dent reference (dnG >= 0) carries the equivalent depth of its own Hertz terms (level form),
+            // whose gradient turns along the path, so its plane carried from the end to c0 moves with c1 by -(grad R.grad) . (c0 - c1) R.n (result_edgetrace): d0 = 0, fixed
+            const bool bornCut = set.softCut && c0n == 0 && R.gk == 0 && R.dnG >= 0;
+            if (bornCut)
+            {
+               static std::atomic<long long> nBornCut { 0 };
+               PfCount(nBornCut, 1, "soft_cut friction groups born inside the step on a cut-dent reference, d0 = 0 (per Eval)", pfMs);
+            }
+            G.d0 = c0n == 1 ? pat(last0).d : c0n > 1 ? std::pow(s0, 0.4) : bornCut ? 0.0 : plane(c0);
             G.d1 = c1n == 1 ? pat(last1).d : c1n > 1 ? std::pow(s1, 0.4) : plane(c1);
             G.ktW0 = c0n == 1 ? pat(last0).ktW : 0.0;   // ring contact (R5): a ring node's line grip (its own piece id: one start and one end patch); the end missing: the start's
             G.ktW1 = c1n == 1 ? pat(last1).ktW : c1n == 0 ? G.ktW0 : 0.0;
@@ -10055,7 +10105,7 @@ namespace GroupStep
             if (c0n > 0 && c1n > 0 && c0n != c1n)   // (counters: more start than end patches a join, more end than start a split)
                (c0n > c1n ? fgJoins : fgSplits)++;
             double sm = 0.0;
-            V3 gn;
+            V3 gn, gdm;   // (gdm: sum d^1.5 of the middle patches' own depth gradients, dm's level form: grad dm = sm^-0.6 gdm)
             int cmn = 0, lastM = -1;
             double tS[3][3] = {}, tD[3][3] = {};   // the turning term: the merged normal's sum (MergeDnAdd), the last middle patch's own slope
             bool tOk = true;
@@ -10071,11 +10121,12 @@ namespace GroupStep
                gn = gn + P.n * d15;
                cmn++;
                lastM = p;
-               V3 ddp;
+               V3 ddp = P.n * -P.grad;   // (its own depth gradient on cm: PatchDnH's when it forms one, else -n grad)
                if (PatchDnH(hm, P, cm, tD, ddp))
                   MergeDnAdd(1.0, P.d, ddp, P.n, tD, tS);
                else
                   tOk = false;
+               gdm = gdm + ddp * d15;
             }
             G.trCmn = cmn;
             if (cmn == 1)
@@ -10120,6 +10171,15 @@ namespace GroupStep
             G.gm[2] = -G.nD.z;
             for (int j = 0; j < hm.nc && j < 7; j++)   // P3b piece 2: a translating column's depth slope, the group's own (nD . V: peak3.py; slope x grad is the merged contact's)
                G.gm[3 + j] = G.nD.Dot(hm.c[j].V());
+            // soft_cut (brief_d0slope 2): dm is the middle patches' own depth (one: its d; several: (sum d^2.5)^0.4), so its gradient on cm is theirs, not the end
+            // reference's: one patch its own (PatchDnH's dd: -n grad, a ring node's exact own[6 .. 8]); several d dm/dcm = sm^-0.6 sum d^1.5 dd_p (the chain rule of the level
+            // form); none, dm = plane(cm) from the reference: nD (its value moves with the reference as d1's). soft_cut 0: nD (today)
+            G.mD = set.softCut && cmn > 0 ? gdm * -std::pow(sm, -0.6) : G.nD;
+            G.gmM[0] = -G.mD.x;
+            G.gmM[1] = -G.mD.y;
+            G.gmM[2] = -G.mD.z;
+            for (int j = 0; j < hm.nc && j < 7; j++)
+               G.gmM[3 + j] = G.mD.Dot(hm.c[j].V());
          }
       }
       // contact identity 2b-3 (brief_cidp2b3; ContactIdentityDesign 5.4; P6Design 4.4): the step's friction groups are the item's contacts (Item::cl, fixed through the step's
@@ -10771,6 +10831,7 @@ namespace GroupStep
          touchStats.solveEvals++;
          books.evals++;
          evalSerial++;   // (reads piece 1: the reads of this Eval, and its move, for Accept)
+         const long long setFail0 = RubberContact::SetFailures();   // (soft_sink: a failed set solve in this Eval's reads fails it, below)
          evN = nUnk;
          evH = h;
          std::memcpy((double *)evX, xv, sizeof(double) * (size_t)nUnk);
@@ -11413,6 +11474,7 @@ namespace GroupStep
                {
                   GF.Vg = GF.Vg + W.Cross(rA - hm.n * (-(A.R - 0.5 * std::max(hm.delta, 0.0))));
                   GF.gm[3] = GF.nD.Dot(GF.Vg);
+                  GF.gmM[3] = GF.mD.Dot(GF.Vg);   // (soft_cut: dm's own; soft_cut 0 mD = nD)
                }
             }
             V3 u = dc[it.a] * (1.0 / h) + wm[it.a].Cross(rA);
@@ -12628,7 +12690,7 @@ namespace GroupStep
                const M3 &RmS = GF.RmS;
                const double dm = GF.dm, d1 = GF.d1, N = GF.N, kn = multiF ? GF.kn : knO, kc = multiF ? GF.kc : kcO;
                const bool pp = set.patchPath;
-               const double *const gm = multiF ? GF.gm : gmO;
+               const double *const gm = multiF ? GF.gmM : gmO;   // (the middle depth dm's slope, read below with its half: soft_cut the group's middle patches' own, FG::gmM; soft_cut 0 = GF.gm)
                const double *const gE = multiF ? GF.gm : g1;   // the end depth d1's gradient: every d1 slope below (several groups: the group's own end gradient)
                const double kS = GF.kS, kSp = GF.kSp, ctSp = GF.ctSp, k0 = GF.k0, k1 = GF.k1, ct = GF.ct, limS = GF.limS, flTr = GF.flTr, kTw = GF.kTw, kkTw = GF.kkTw;
                const double sRo = GF.sRo, rhoR = GF.rhoR, wlR = GF.wlR, twD1 = GF.twD1, twA = GF.twA, twN = GF.twN, twF = GF.twF, limN = GF.limN, limF = GF.limF;
@@ -13238,6 +13300,11 @@ namespace GroupStep
             for (int c = 0; c < nCoord; c++)
                if (Massless(c))
                   mlJii[c] = J[cUnk[c]][cUnk[c]];
+         if (RubberContact::SetFailures() != setFail0)   // (soft_sink: a read's set solve failed: no answer is taken, the step halves; ModelStandards 2b)
+         {
+            setEvalFailed = true;
+            return false;
+         }
          for (int a = 0; a < nU; a++)
             if (!std::isfinite(Res[a]))
                return false;
@@ -14156,8 +14223,16 @@ namespace GroupStep
          jacWinCon.clear();
          jacWinTryEntries = 0;
          jacNow = set.jacMode != 0 && JacWindowRange() != nullptr ? (JacWindow(phaseMs) ? set.jacMode : 0) : set.jacMode;
+         setEvalFailed = false;
+         const long long setFail0 = RubberContact::SetFailures();
          if (!BeginAttempt(h))
             return false;
+         if (RubberContact::SetFailures() != setFail0)   // (soft_sink: the attempt's start read a failed set solve: the attempt fails, the step halves)
+         {
+            setEvalFailed = true;
+            failWhy = 'D';
+            return false;
+         }
          const int nU = nUnk;
          const Jac J(jStore, jStride);
          double *const Res = resS, *const stp = stpS;
@@ -14257,7 +14332,7 @@ namespace GroupStep
             clampDump = false;
             if (!evOk)
             {
-               failWhy = partEvalFailed ? 'B' : 'N';
+               failWhy = setEvalFailed ? 'D' : partEvalFailed ? 'B' : 'N';
                lastRounds = round;
                return false;
             }
