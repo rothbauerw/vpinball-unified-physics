@@ -18,6 +18,7 @@ class HitObject;
 class HitBall;
 class ContactMovingPart;
 struct RubberObjectSettings;
+namespace CoreSurf { struct Object; }
 namespace GroupStep { struct Hit; struct CompactRec; }
 
 // reads piece 4 (ReadsDesign 2): the written result of a contact's last Accept in a cycle (GroupStep::Group::Written), kept for the next cycle's start with what it was read at. The
@@ -185,11 +186,14 @@ public:
       RubberContact::PatchPieces().One(pr.overlap && pr.seg >= 0 ? pr.seg : RubberContact::PatchPieceList::kNoPiece, pr.delta, pr.normal);
       return pr;
    }
-   // compact_contact, the held read for any number of features (heldplan 3b-c of 2026-12-11; brief_heldA2: the set taken once per cycle): a static mesh read by its features.
-   // HeldQuery: the ball's query this cycle, its centre c0 and the list margin's travel bound reach (false: none). HeldSet: the held set (held: id * 4 + role,
-   // CoreSurf::HeldSetReach over the ball's list: every listed feature within R + reach of c0) with c0 and reach; the list's length, -1 none (held cleared). HeldProbePatches:
-   // ProbePatches over the held set at c (CoreSurf::FeatureReadHeld, then the full read's pressed tail); overlap false: no held feature presses there (the caller reads in full).
-   // HeldStepPieces: StepPieces over the held features alone (the step start of a held record, heldplan piece B)
+   // the one held path (HeldReadDesign 2, P1a): a static mesh read by its features hands the path its feature object and edge radius rho (HeldMesh; null: not one, or its
+   // feature read off) and the ball's feature list of it this cycle with the query's centre c0 and travel bound reach (HeldMeshList; null: none). The path itself (the chooser
+   // CoreSurf::HeldSetReach, the round's CoreSurf::HeldMeshRead) is GroupStep::Shape's (contactsystem.cpp SurfaceShape). HeldStepPieces: StepPieces over the held features alone
+   // (the step start of a held record, heldplan piece B)
+   // a static tube (brief_heldB; its own held read until P1a2): HeldQuery: the ball's query this cycle, its centre c0 and travel bound reach (false: none). HeldSet: the held
+   // set (id * 4 + role, TubeHeldSet) with c0 and reach; the list's length, -1 none (held cleared). HeldProbePatches: the held read at c (BarsTubeHeld); overlap false: none presses
+   virtual const CoreSurf::Object *HeldMesh(double & /*rho*/) const { return nullptr; }
+   virtual const std::vector<int> *HeldMeshList(const SurfaceContact & /*it*/, RubberContact::V3 & /*c0*/, double & /*reach*/) const { return nullptr; }
    virtual bool HeldQuery(const SurfaceContact & /*it*/, RubberContact::V3 & /*c0*/, double & /*reach*/) const { return false; }
    virtual bool HeldTube() const { return false; }   // (brief_heldB: a static tube's held record, the check's source)
    virtual int HeldSet(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, std::vector<int> &held, RubberContact::V3 & /*c0*/, double & /*reach*/) const

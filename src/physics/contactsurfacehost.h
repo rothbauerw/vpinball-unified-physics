@@ -234,12 +234,14 @@ public:
    RubberContact::TubeProbe ProbePatches(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> &out, bool startPressed) const override;   // the patch list (BarsTriangles / BarsTube)
    RubberContact::TubeProbe ProbeList(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> *out, bool startPressed) const;   // ProbePatch's answer; out (optional): the patch list; startPressed: FeatureProbe's (StaticSurfaceDesign 11.3 rule c)
    double QueryRoom(const SurfaceContact &it, const RubberContact::V3 &c) const;   // local_hit (OnePlane): a static mesh's room in the ball's face query (-1 none)
-   bool HeldQuery(const SurfaceContact &it, RubberContact::V3 &c0, double &reach) const override;   // compact_contact: the ball's query this cycle (centre, travel bound)
+   const CoreSurf::Object *HeldMesh(double &rho) const override;   // the one held path (HeldReadDesign 2, P1a): a static mesh's feature object and edge radius
+   const std::vector<int> *HeldMeshList(const SurfaceContact &it, RubberContact::V3 &c0, double &reach) const override;   // its feature list this cycle (centre, travel bound)
+   bool HeldQuery(const SurfaceContact &it, RubberContact::V3 &c0, double &reach) const override;   // compact_contact (a static tube): the ball's query this cycle (centre, travel bound)
    bool HeldTube() const override { return m_surface == nullptr && !CordModel(); }   // brief_heldB: a static tube (not a cord band)
-   int HeldSet(const RubberContact::BallSI &bs, const SurfaceContact &it, std::vector<int> &held, RubberContact::V3 &c0, double &reach) const override;   // compact_contact: the held set for the cycle (CoreSurf::HeldSetReach)
+   int HeldSet(const RubberContact::BallSI &bs, const SurfaceContact &it, std::vector<int> &held, RubberContact::V3 &c0, double &reach) const override;   // compact_contact: a static tube's held set for the cycle (TubeHeldSet)
    void HeldStepPieces(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, int seg, const RubberContact::RidgeStart &rs, const std::vector<int> &held,
                        std::vector<RubberContact::StepPiece> &out) const override;   // the step-start entries over the held features (heldplan piece B)
-   RubberContact::TubeProbe HeldProbePatches(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, const std::vector<int> &held, std::vector<RubberContact::TubeProbe> &out) const override;   // the held read (CoreSurf::FeatureReadHeld)
+   RubberContact::TubeProbe HeldProbePatches(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, const std::vector<int> &held, std::vector<RubberContact::TubeProbe> &out) const override;   // a static tube's held read (BarsTubeHeld)
    bool OnePlane(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, double reach, const RubberContact::V3 &n) const override;   // local_hit build 2: the faces in reach one plane
    RubberContact::TubeProbe Probe(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;   // the nearest point of one surface contact (tube or faces)
    RubberContact::TubeProbe ProbeNearest(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;   // the same over the whole query list (push-out)

@@ -377,15 +377,16 @@ namespace DropSimple
          out = c - gp.mesh.a * (gp.z + (move != nullptr ? move[0] : 0.0));
          return true;
       }
-      // compact_contact (brief_heldC): the static held read at the rest-frame centre (SlideMesh::HeldSet, HeldRead); off (down, waiting, not collidable): none, the full read
-      bool GroupHeldSlide(int) const override { return gp.mesh.feat != nullptr; }
-      int GroupHeldSet(int, const V3 &c0, const double R, const double reach, const std::vector<int> &ids, std::vector<int> &held) const override { return gp.mesh.HeldSet(c0, R, reach, ids, held); }
-      bool GroupHeldRead(int, const V3 &c, const double R, const double *const trial, const std::vector<int> &held, GroupStep::Hit &h) const override
+      // the one held path (HeldReadDesign 2, P1a): its feature object; a round's read off (down, waiting, not collidable): none, the full read says so
+      const CoreSurf::Object *GroupHeldMesh(int, const bool round, double &rho) const override
       {
-         if (!collidable || !gp.Solid() || !gp.mesh.HeldRead(c, R, gp.z + (trial != nullptr ? trial[0] : 0.0), held, h))
-            return false;
+         rho = gp.mesh.edgeRho;
+         return round && (!collidable || !gp.Solid()) ? nullptr : gp.mesh.feat.get();
+      }
+      void GroupHeldColumns(int, const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &plist, const double R, GroupStep::Hit &h) const override
+      {
+         gp.mesh.HeldColumns(pr, plist, R, h);
          h.off = false;   // (as GroupProbe)
-         return true;
       }
       void GroupLinkWindows(int, const V3 &c0r, const V3 &c1r, const double R, std::vector<RubberContact::LinkWindow> &out) const override { gp.mesh.LinkWindows(c0r, c1r, R, out); }
       // step 2b (runs/2026-12-08-surface-split/brief_step2b.md): the per-ball per-cycle list (GroupStep::Shape::CycleNear): the rest-frame centre cr0 = c0 - a s (s at the cycle's start),

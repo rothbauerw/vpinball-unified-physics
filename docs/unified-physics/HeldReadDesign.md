@@ -1,0 +1,119 @@
+# Held read: ONE shared path for every object that touches a ball (lead 27, 2026-12-13; corrected by lead 29; every section and open question AGREED with the user 2026-12-13)
+Origin: user 2026-12-13 ("a held read is a held read, one shared path"). StaticSurfaceDesign 11.2-11.5 (AGREED / CHANGED / DECIDED) still hold;
+this replaces the per-object held adapters built 12-11..12-13 (0c4f8295d, ec570e9f6, 587ca975f, 71cf4417f) with one path, and puts every
+refused kind on it. Source: runs/2026-12-11-cup-cost/heldone.md (read at 79785e5dc). [code] read in the source; [inf] inferred; [prop] proposal.
+GS = groupstep.h, CS = coresurfaces.h, CSH = contactsurfacehost.cpp, RC = rubbercontact.h, SYS = contactsystem.cpp.
+
+## 1. Today [code; checked by lead 29 at head 35f13d9b6: runs/2026-12-13-lead29/coverage.md] (AGREED by the user 2026-12-13)
+Held, through four adapters, each with its own chooser, round loop and tail:
+- Static meshes (every static host: playfield incl. the implicit one PhysicsEngine.cpp:369, primitives, walls, ramps, kicker cups, table edge and
+  glass PhysicsEngine.cpp:422, magnet coil bodies 490, target rubber faces hittarget.cpp:595, jet bumper base bumper.cpp:278): chooser CS:4419
+  HeldSetReach (list = the finder's featPer, CSH:3831 HeldListOf; box, then true distance < R + reach; humps; 3b links). Loop CS:4174
+  FeatureReadHeld: per held node FeatTakeAt CS:3823 (= the full read's per-kind code). Tail CS:4220 FeatureReadTail -> CSH:708 FeaturePressed ->
+  SYS:2610 ProbeTail. Entries CSH:896 via CSH:3876. The ONLY reader that writes 3b's pressed nodes (CSH:734) and record links (CSH:3871).
+- Slide mesh (drop target, stand-up): contactmovingpart.h:187 HeldSet / 194 HeldRead = the static chooser and loop at cr = c - s a through a second
+  adapter (CSH:1182 FeatureProbeHeldShared); tail PressedOf 214 (column n.a). No step-start entries, no links (190), no pressed nodes.
+- Static tube (Rubber objects, not cord bands): RC:2583 TubeHeldSet; RC:2830 BarsTubeHeld -> RC:2623 BarsTube(held): TubeSegNode 2564,
+  TubeJointNode 2554, its own links, MergeBars, its own patch tail. Entries CSH:2327 TubeStepPieces. No record links, no pressed nodes.
+- Hinge wire shape (gate, spinner, wire switch): hingegroup.h:195 HeldSet (body frame at cycQ0); 211 ProbeHeld -> 274 ProbeBars(held); links
+  barPairs + wire ends 388-402, walking every pair of the side, held or not (388); its own tail 403-530 (MergeBars, column (cb x n).x, Bend,
+  PeakHessian / TurnHess); entries every read; plate faces write no patches (272); no pressed nodes.
+- Host: GS:536 CompactRec (held = id*4 + role, c0, gap2, R, links, 'hinge' tag); GS:719-729 seven Shape virtuals routed per object type
+  (SYS:2458-2517, contactmovingpart.h:442-449, contacthingepart.h:203-216, droptargetsimple.h:381-383, standupface.h:374-376); HeldKeep GS:5899,
+  HeldList 5918, HeldC 5928 / HeldMove 5936, CompactBegin 5961, CompactRead 6066, HeldStart 6096, HeldEntries 6126, round reads 8938-9010.
+Refused (the full read, or the object's own formula, every round):
+- Grooves and curved features: CS:4440-4444 drops the WHOLE record when any groove or curve box is in reach (every hole rim and wall, rim loop,
+  author cylinder / cone, the kicker cup's lip: cupB 0 held reads, 71068 full reads).
+- Moving parts other than slides and wires (CompactBegin GS:5995-5997). Each is one nearest-point formula: no pieces, no MergeBars, no patches,
+  no pressed nodes, no entries. Flipper bat batgroup.h:183 (outline RC:179: 2 faces + 2 end arcs); Revolve profiles contactbumper.h:104 (jet skirt
+  bumpergroup.h:313, ring 1077, button cap buttoncap.h:244, plunger tip plungerrod.h:282, autoplunger tip autoplunger.h:174); autoplunger tines
+  (sphere, autoplunger.h:161; two surfaces, autoplungerhost.h:173); disc and turntable (discgroup.h:147, turntable.cpp:360); cord plate tube
+  (cordfixed.h:3079).
+- Cord posts: fixed shapes (no part, cordfixed.h:1081-1086), one torus each: they pass the gate, but the default HeldSet (GS:723) answers none.
+- A slide mesh with no feature object (triangle loop, contactmovingpart.h:152-181); a part still on the old loop, read as a fixed shape with the
+  default HeldSet (SYS:3651) [inf].
+- Record rules: no record unless the start read is the step's own (fromNow, GS:5987; called 13730-13747); held only when touching (6013) and pressed
+  at the start (6017), else an open record when the start gap is in (0, 1 m) (5999), else the full read every round; event mode's frozen items
+  (5999, 6015); a round where no held piece presses (8985-8995, counted); CompactOn excludes the hinge (6047).
+Not surface reads: cord spans (wrap law, cordfixed.h:2666), cord band rubbers (CSH:2038), ball pairs and kicker-held balls (pair law, it.b >= 0).
+
+## 2. The one path [prop] (AGREED by the user 2026-12-13, with the piece kinds below)
+- Record (CompactRec, kept across steps and cycles): pieces {kind, id in its object} in the object's node order (MergeBars sees the full read's
+  order: same bits); frame tag (fixed, translate along a, turn about E at A, tilt pose, bat turn + pivot) and the frame's coordinates at build;
+  c0 in that frame; reach; R; touch; links = the object's load-time link table filtered to held pieces.
+- Chooser (once per cycle, and at a touch or release): from the object's own per-cycle list, every piece whose lower-bound distance from c0
+  < R + reach; reach = the cycle's travel bound + the object's own motion in the cycle. No count limit. A part with no cycle list (bat, skirt,
+  ring, cap, plunger, disc, cord) holds all its pieces (2-20 [inf]). Groove and curve by their box distance (a superset: still exact).
+- Round loop (one function): each held piece: c into the frame at the trial's coordinates (one Shape::ToFrame), its piece function (own-foot
+  test, then node d, n, order, r, t, k2, or a ring span's node + own term); links -> adj; MergeBars; one tail (FeatureReadTail + FeaturePressed);
+  then the frame's columns (Shape::Columns: fixed none; slide n.a; hinge (cb x n).x, Bend, TurnHess; bat turn, pivot; skirt tilts; ring, cap,
+  plunger drop / slide).
+- Step start: HeldStart serves it; entries from the same loop: one entry code for every object.
+- Piece kinds (AGREED by the user 2026-12-13: no new shapes; every object is built from the existing ones, one formula each, no copies; shapes
+  checked in the code by lead 29, runs/2026-12-13-lead29/log.md): flat face (region, CS:3828); straight edge (FeatTakeAt edge CS:3830, TubeSegNode
+  RC:2564); ball (ONE shared formula, the gap also when apart: today TubeJointNode RC:2554, the pair read GS:9245, the tines autoplunger.h:160);
+  cylinder (author cylinder, CurveShape kind 5); sloped band (author cone, kind 6); rim (circle edge, kind 0), sharp or rounded: the rounding
+  size is cupB.patch's 'tube' (inside the ring read with R + rounding, outside the distance less it; not committed, and that patch carries the
+  cup's unexplained landing fault); plus the static-only hump (CS:3782 + 4152), groove (CS:3941) and ring span (CS:3955-4145). Each carries its
+  curvature for the radius. Parts in these shapes: skirt = flat ring + sloped band + rounded rim; jet ring = sloped band + 2 rounded rims; button
+  cap = flat top + cylinder + rounded rim; plunger / autoplunger tip = ball + cylinder; tines = balls; bat = 2 cylinders + 2 flat sides + their
+  edges; disc = flat top + cylinder + rim; cup lip = rounded rim. Parked: whether the slot rim loop (kind 4) copies the edge and rim reads.
+
+## 3. Per object: what it hands the path [prop] (AGREED by the user 2026-12-13)
+Rule (user 2026-12-13): one shared path, simplified code, no copies of code; a part has its own code only where it needs something truly unique.
+So every object hands the path its pieces as the shared kinds of section 2, plus its frame; the path's code reads them. No object keeps its own read.
+- Static meshes (every host in section 1): their feature object (every kind incl. groove, curve, ring span); fixed.
+- Slides: own feature object; translate a; column n.a. A slide with no feature object gets one at load (no triangle loop).
+- Rubbers: segments (line edge with the tube radius) and joints (point with the tube radius); fixed.
+- Hinges: wires, joints / ends, plate (open question 5), shared lines; turn (E, A).
+- Flipper bat: 2 flat faces (regions), 2 end arcs (cylinder walls), their rim edges; bat frame; columns turn, pivot.
+- Jet skirt and ring, button cap, plunger tip, autoplunger tip: their profiles as cone bands and torus rounds (the same kinds as author cones and
+  hole rims); tilt / drop / slide frame. Autoplunger tines: points (spheres).
+- Disc and turntable: top face (region), side (cylinder wall), rim edge; column spin.  Cord posts: torus round, fixed.  Plate tube: line edge and
+  torus corners, plate frame.
+- Every profile turn on these parts bends outward (P6Design C6, user 12-05), so each gives one contact as today: open question 2 has no case.
+  Check before P4: on 12-05 a piece read gave a false second contact at the jet star's tip (up to 2 % energy in deep hits); the shared read with
+  its own-foot tests is checked there first. If it recurs, the Revolve read is the one truly unique case, with that data.
+- Ball pairs incl. kicker-held balls: no held record and no tail (one piece, nothing to choose or merge; 3b already lists pairs on the ball,
+  CID 5.5). DECIDED (user 2026-12-13): ONE shared ball formula, centre distance less both radii, giving the gap when apart too, used by ball pairs
+  (GS:9245-9252), tube and wire joints (TubeJointNode RC:2554, today no answer when apart) and the autoplunger tines (autoplunger.h:160); today
+  three copies. Static corners: same formula [inf, to check].
+- Cord spans: kept out of this build (user 2026-12-13): no fixed surface (a wrap law through the balls); they need their own plan (to-do 3.11).
+- 3b's pressed nodes and links: today only static meshes write them (section 1); the one tail writes them for every object, so slides, tubes and
+  hinges are new work here as well as the refused parts.
+
+## 4. Deleted, and what 3b reads [prop] (AGREED by the user 2026-12-13)
+- Deleted: HeldSetReach's refusal and every per-object held function (FeatureReadHeld, FeatureProbeHeld, FeatureProbeHeldShared, the tube branches
+  and TubeHeldSet / BarsTubeHeld, hinge HeldSet / ProbeHeld, GroupHeldSlide / Wire / Set / Read, SlideMesh HeldSet / HeldRead, SurfaceShape's held
+  routes, Shape's 7 held virtuals -> Shape::Pieces, ToFrame, Columns), the 'hinge' tag, CompactBegin's gate, CompactOn's !hinge.
+- The full read becomes the same loop over the list's pieces.
+- DECIDED (user 2026-12-13): ONE push-out read: the nearest of the same shared pieces, no merge (a merged depth is not a distance: ModelStandards
+  trap of 12-07). Deleted: every object's own ProbeNearest (contactmovingpart.h:371 and its 11 overrides: autoplunger, button cap, bat, bumper,
+  disc, hinge, drop target, stand-up, plunger, part host, surface host). Also deleted: each part's own contact read (bat, disc, Revolve unless
+  the star-tip check keeps it, tines, the pair formula copy).
+- 3b reads one interface: at events the record's pieces and links; each round the pressed nodes and links, written by the one tail for every object.
+
+## 5. Pieces in order (AGREED by the user 2026-12-13)
+Each gated: held = full read (VPX_COMPACT_CHECK 0 misses per piece kind); the per-contact check passes on every part moved (its frame's terms);
+play identical, trap 112 digits only; snapshot 0; cost not above today's.
+- P1 the one path on today's held kinds (static, slide, tube, wire), the four adapters deleted; the one ball formula; the one push-out read; the
+  one tail writes 3b's pressed pieces and links for every object. Split (user 2026-12-13, after the P1a coder found that a rubber's and a wire's
+  tail differ from the feature tail: contact size and gap from the nearest segment, the wire's bend; runs/2026-12-13-lead29/p1a.md):
+  P1a static meshes and slides (they already share FeatureReadTail: play unchanged); P1a2 rubbers and wires together (one shape: tube segments
+  and joint balls; the wire adds only its turning frame and its bend) onto the shared tail, play change judged on physics and the 750-hit bench;
+  then P1b ball formula, P1c push-out, P1d pressed pieces for all.
+- P2 rims (with the rounding size), grooves, curves held, the refusal deleted; cost re-measured on hole rims. The Sys7 cup stays parked until
+  its landing fault (cupB: 134 halvings) is understood.
+- P3 flipper bat.  P4 jet skirt and ring, button cap, plunger and autoplunger tips (the star-tip check first).  P5 disc and turntable, cord
+  posts, plate tube.  P6 the remaining refusals (event mode, the record rules of section 1).
+
+## 6. Open questions for the user
+1. ANSWERED (user 2026-12-13): ball pairs share the ball formula only, no record or tail; cord spans out of this build (to-do 3.11).
+2. ANSWERED (user 2026-12-13): no case: every bend on these parts points outward (P6Design C6); pending only the star-tip check before P4.
+3. ANSWERED (user 2026-12-13): entries only where a second contact can start on an object already touched: an inward (concave) join, known at
+   load from the shape build, for any object, from the one shared code. A convex part never needs them (a ball moves from piece to piece as one
+   contact). Drop targets can have inward corners (today none written: a gap, contactsystem.cpp:2485, 2549); stand-ups should not.
+4. ANSWERED (user 2026-12-13): no full read. A round where no held piece presses answers 'open' with the held pieces' own gaps (the shared
+   formulas give the gap when apart); a piece not held is out of reach for the cycle (EngineDesign 8.2: no search inside a cycle). The full-read
+   fallback (GS:8985-8995) is deleted.
+5. ANSWERED (user 2026-12-13): the plate as the shared shapes (flat face, straight edges, corners); its triangle read (hingegroup.h:349) deleted.

@@ -15,7 +15,7 @@ G4. Contact system runs once per 1 ms cycle, not per stock sub-interval.
 Core (1.55): EngineDesign 8 approved; pieces 1 (law) and 2 (surfaces) committed ceb4bd2a0; hit/step patches there off until decided.
 Core next: ring out of hold. Later: rest friction at 1 ms (F4). Reads (ReadsDesign): all built; open: timing (no gain seen in play).
 Turn table test 4 (1.43, GapTurnDesign): gap_turn + ball_guess_kept committed ea1b1a7a4 (contact 888 -> 459 us/cycle). Faults (user 12-08: none allowed): pair form 9452ba05a, magnet reach 8dc701891; open 1.68 (Newton at the friction kink). runs/2026-12-08-lead/log.md.
-Static surfaces (1.64): held read for any feature count, once per cycle; slide meshes and rubbers on it (runs/2026-12-11-cup-cost). Wires (O10): bars and joints, turning term, pin and opening slopes, on the held record; union terms deleted. Next: sw15 fit; 66, 64.
+Static surfaces (1.64): held read for any feature count, once per cycle; slide meshes and rubbers on it (runs/2026-12-11-cup-cost). Gaps (user 12-13): curved / groove features and most parts off it. HeldReadDesign.md AGREED 12-13 (lead 29); next: build P1-P6; cup on hold (cupB.patch).
 Jet bumpers (section 4): ring overhaul (4.2) waits on the user. runs/2026-12-07-skirt-lead/log.md.
 Step halvings (1.42, 1.50): averaged push (push_average, bca6c9925) cleared stress v2 76690 and 249784 (tested on 2df841ee4, not on 6988fb3e1). Cost not run. Rest: 1.50 below. runs/2026-11-23-lead19/log.md.
 Drop targets: branch drop-axis (wt-drop-axis, not merged). PAUSED (user 11-22): hits 15-30x over 30 us. To be rewritten on the shared path to ModelStandards; drop-axis code not reused (user 11-22). DropTargetDesign 6 STATUS.
@@ -69,6 +69,7 @@ N10. Performance tests: not built; review TestMatrixDesign with the user when bu
 2. One Switch event instead of SwitchClosed/Opened.
 3. SlingTrigger to the jet bumper Solenoid form (check).
 9. Bands closed (user 12-06): delete band_path 0 and the old band law (Touch::top, cordfixed.h:199-212 and what only it uses).
+11. Cord spans on the one shared contact path (user 12-13): a span has no fixed surface (wrap law through the balls); needs a plan. Kept out of the held-read build (HeldReadDesign 3).
 10. Band post and plate-tube contacts: Jacobian errors up to 0.11 (Rubber1/Rubber3 post 0, Rubber1 plate tube; Gorgar d_ring, runs/2026-12-07-skirt-lead/fix2b). Objects inferred: put the shape's name in the dump first.
 
 ## 4. Jet bumpers (JetBumperDesign.txt; lead log runs/2026-12-07-skirt-lead/log.md)

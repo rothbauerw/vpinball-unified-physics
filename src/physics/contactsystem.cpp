@@ -2455,26 +2455,59 @@ struct ContactSystemImpl
       bool CycleNear(const V3 &c, const double R, const double reach, GroupStep::NearList &list, int &n) const override { return mp != nullptr && mp->GroupCycleNear(surface, c, R, reach, it != nullptr ? it->lbMove : 0.0, list, n); }   // (step 2b: the part's surface move bound this cycle)
       int CycleMisses(const V3 &c, const double R, const double dq, const std::vector<int> &list) const override { return mp != nullptr ? mp->GroupCycleMisses(surface, c, R, dq, list) : 0; }
       bool FixedSurface() const override { return mp == nullptr || mp->GroupSurfaceFixed(surface); }   // (the after-step check: a static surface, or a part's that never moves)
-      bool HeldSlide() const override { return mp != nullptr && mp->GroupHeldSlide(surface); }   // (compact_contact: a slide mesh read by its features, brief_heldC)
-      bool HeldTube() const override { return mp == nullptr && r != nullptr && r->HeldTube(); }   // (compact_contact: a static tube, brief_heldB)
-      bool HeldWire() const override { return mp != nullptr && mp->GroupHeldWire(surface); }   // (compact_contact: a hinge's wire shape read as bars, brief_wireB)
-      // compact_contact: the ball's query this cycle: a fixed surface's (its finder query), a slide mesh's its cycle list l (rest-frame centre, margin less R); a static tube's
-      // its finder query too (brief_heldB, its segment list); a hinge's wire shape its cycle list l (brief_wireB: body-frame centre, room less R: travel plus the part's swing)
-      bool HeldQuery(V3 &c0, double &reach, const GroupStep::NearList *const l) const override
+      // the one held path (HeldReadDesign 2, P1a): a mesh read by its features, fixed (a static host's, ContactSurface::HeldMesh) or translating (a slide's, its frame
+      // RestCentre c - s a: ContactMovingPart::GroupHeldMesh); its object and edge radius rho; round: a round's read (a part that is off answers none there). Null: not one
+      const CoreSurf::Object *HeldMesh(double &rho, const bool round) const { return mp != nullptr ? mp->GroupHeldMesh(surface, round, rho) : r->HeldMesh(rho); }
+      // its list this cycle: a fixed mesh's finder list of its object (c0 the query's centre, reach its travel bound), a slide's cycle list l (c0 its rest-frame centre, reach its
+      // margin less R: the part's own slide move in the cycle included); null: none
+      const std::vector<int> *HeldMeshList(const GroupStep::NearList *const l, V3 &c0, double &reach) const
       {
          if (mp == nullptr)
+            return r->HeldMeshList(*it, c0, reach);
+         if (l == nullptr)
+            return nullptr;
+         c0 = l->c0;
+         reach = l->r - bs.R;
+         return &l->ids;
+      }
+      bool HeldSlide() const override   // (the record's translate frame: a slide mesh read by its features)
+      {
+         double rho = 0.0;
+         return mp != nullptr && HeldMesh(rho, false) != nullptr;
+      }
+      bool HeldTube() const override { return mp == nullptr && r != nullptr && r->HeldTube(); }   // (compact_contact: a static tube, brief_heldB)
+      bool HeldWire() const override { return mp != nullptr && mp->GroupHeldWire(surface); }   // (compact_contact: a hinge's wire shape read as bars, brief_wireB)
+      // compact_contact: the ball's query this cycle: a feature-read mesh's its list's (HeldMeshList); a static tube's its finder query (brief_heldB, its segment list); a
+      // hinge's wire shape its cycle list l (brief_wireB: body-frame centre, room less R: travel plus the part's swing)
+      bool HeldQuery(V3 &c0, double &reach, const GroupStep::NearList *const l) const override
+      {
+         double rho = 0.0;
+         if (HeldMesh(rho, false) != nullptr)
+            return HeldMeshList(l, c0, reach) != nullptr;
+         if (mp == nullptr)
             return r->HeldQuery(*it, c0, reach);
-         if (l == nullptr || !(HeldSlide() || HeldWire()))
+         if (l == nullptr || !HeldWire())
             return false;
          c0 = l->c0;
          reach = l->r - bs.R;
          return true;
       }
-      int HeldSet(std::vector<int> &held, V3 &c0, double &reach, const GroupStep::NearList *const l) const override   // (compact_contact: the held set for the cycle)
+      // the held set for the cycle. The one path's chooser for a feature-read mesh (CoreSurf::HeldSetReach: every listed feature within R + reach of c0, a hump, its links;
+      // the list's length, -1 none): a fixed mesh's links (contact identity 2b-1), a slide's none (as before: its contact identity is P1d's). A static tube's and a hinge's
+      // wire shape's their own (P1a2)
+      int HeldSet(std::vector<int> &held, V3 &c0, double &reach, const GroupStep::NearList *const l) const override
       {
+         held.clear();
+         double rho = 0.0;
+         if (const CoreSurf::Object *const o = HeldMesh(rho, false))
+         {
+            const std::vector<int> *const ids = HeldMeshList(l, c0, reach);
+            if (ids == nullptr || !CoreSurf::HeldSetReach(*o, c0, bs.R, reach, ids, held, mp == nullptr ? &ContactList::HeldLinks() : nullptr))
+               return -1;
+            return (int)ids->size();
+         }
          if (mp == nullptr)
             return r->HeldSet(bs, *it, held, c0, reach);
-         held.clear();
          if (!HeldQuery(c0, reach, l))
             return -1;
          return mp->GroupHeldSet(surface, c0, bs.R, reach, l->ids, held);
@@ -2488,12 +2521,44 @@ struct ContactSystemImpl
       }
       // the held read (compact_contact, piece A): ProbeSeg's body with the read over the held set (ContactSurface::HeldProbePatches) in place of ProbePatches, the same tail;
       // false: no held feature presses at c (nothing written but the caller's resets)
+      // the one held path's round (HeldReadDesign 2, P1a) for a feature-read mesh: c into its frame at the trial's coordinates (RestCentre: a slide's c - s a; a fixed mesh's
+      // c), the held pieces' nodes and the one tail (CoreSurf::HeldMeshRead), then the frame's columns (a fixed mesh's ProbeTail; a slide's GroupHeldColumns, column n . a, and
+      // ProbeSeg's part fill). A static tube's and a hinge's wire shape's their own (P1a2). False: no held piece presses at c (the caller reads in full)
       bool HeldRead(const V3 &c, const double R, const std::vector<int> &held, GroupStep::Hit &h) const override
       {
-         if (mp != nullptr)   // a slide mesh (brief_heldC): ProbeSeg's part branch with its held read (GroupHeldRead), its coordinates moved by trial
+         thread_local std::vector<TubeProbe> plist;
+         if (mp != nullptr)   // (ProbeSeg's part branch; a slide that is off, HeldMesh null at a round, reads none below: GroupHeldRead's default)
          {
             h.np = 0;
             h.one.s = 0.0;
+         }
+         double rho = 0.0;
+         if (const CoreSurf::Object *const o = HeldMesh(rho, true))
+         {
+            V3 cr = c;
+            if (mp != nullptr)
+               mp->GroupRestCentre(surface, c, trial, cr);
+            RubberContact::BallSI b = bs;
+            b.R = R;
+            const TubeProbe pr = CoreSurf::HeldMeshRead(*o, b, cr, rho, held, plist);
+            if (!pr.overlap)
+               return false;
+            if (mp == nullptr)
+            {
+               ProbeTail(pr, plist, R, h);
+               h.seg = pr.seg;
+               return true;
+            }
+            mp->GroupHeldColumns(surface, pr, plist, R, h);
+            h.rawReff = h.reff;
+            h.rawKb = h.kb;
+            h.rawKtb = h.ktb;
+            Held(h, R);
+            h.seg = -1;
+            return true;
+         }
+         if (mp != nullptr)   // a hinge's wire shape (brief_wireB; P1a2): its own held read at trial
+         {
             if (!mp->GroupHeldRead(surface, c, R, trial, held, h))
                return false;
             h.rawReff = h.reff;
@@ -2503,11 +2568,10 @@ struct ContactSystemImpl
             h.seg = -1;
             return true;
          }
-         RubberContact::PeakTerms().clear();
+         RubberContact::PeakTerms().clear();   // a static tube (brief_heldB; P1a2): its own held read
          RubberContact::OnePeak().s = 0.0;
          ContactList::PressedNodes().nodes.clear();   // (contact identity 2b-1: a feature read writes its pressed nodes; every other read none)
          ContactList::PressedNodes().links.clear();
-         thread_local std::vector<TubeProbe> plist;
          const TubeProbe pr = r->HeldProbePatches(bs, *it, c, held, plist);
          if (!pr.overlap)
             return false;
