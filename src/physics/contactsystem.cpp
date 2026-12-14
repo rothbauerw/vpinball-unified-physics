@@ -2494,8 +2494,7 @@ struct ContactSystemImpl
          if (o == nullptr)
             return -1;
          const std::vector<int> *const ids = HeldMeshList(l, c0, reach);
-         if (ids == nullptr || !CoreSurf::HeldSetReach(*o, c0, bs.R, reach, ids, held, mp == nullptr && (o->feat.freeEdges == 0 || ContactSettings::Get().pressedAll) ? &ContactList::HeldLinks() : nullptr,
-                                                              ContactSettings::Get().heldCurves))   // (build 2: a bare-edge object's (a rubber's) links only with pressed_all; P2b: grooves and curves held, [Contact] held_curves)
+         if (ids == nullptr || !CoreSurf::HeldSetReach(*o, c0, bs.R, reach, ids, held, mp == nullptr && (o->feat.freeEdges == 0 || ContactSettings::Get().pressedAll) ? &ContactList::HeldLinks() : nullptr))   // (build 2: a bare-edge object's (a rubber's) links only with pressed_all)
             return -1;
          return (int)ids->size();
       }

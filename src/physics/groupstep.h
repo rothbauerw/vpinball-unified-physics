@@ -6026,7 +6026,7 @@ namespace GroupStep
          if (nl < 0 || r.held.empty() || !(a.Dot(a) < reach * reach))
          {
             r.held.clear();
-            CpCount(nNone, 1, "held records not built (no list, a groove or curved feature in reach, none in reach, or the ball outside its cycle's reach)", pfMs);
+            CpCount(nNone, 1, "held records not built (no list, none in reach, or the ball outside its cycle's reach)", pfMs);
             return;
          }
          r.on = true;

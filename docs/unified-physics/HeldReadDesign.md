@@ -145,8 +145,9 @@ play identical, trap 112 digits only; snapshot 0; cost not above today's.
   DONE P2b (lead 30, 2026-12-14, user OK; key [Contact] held_curves default 1, 0 = the refusal): grooves, curves and rings held by their box,
   read by FeatCurvedAt (id-range dispatch), edge-groove links, check classes per kind with a ring's own Hessian and ktGrads compared. Check:
   stress 2.1 M curve pieces + 4096 ring spans, 0 misses; Hole1 groove's records 65,536 reads, 0 misses; full reads -20 % (stress), -53 % (groove
-  lane). UNCHECKED: a groove's floor node (no test ball reaches a floor: the lane wall keeps it 8.13 U off the axis). Next: delete the key's 0
-  path on acceptance; P2c (the cup's declared shapes, the rounded rim, the landing fault).
+  lane). UNCHECKED: a groove's floor node (no test ball reaches a floor: the lane wall keeps it 8.13 U off the axis). User accepted 12-14:
+  held_curves and the refusal deleted, play byte-equal. Next: P2c (the cup's declared shapes from cupB.patch, the rounded rim as a curve's
+  rounding size, the landing fault's mechanism: cupB 134 halvings, 30 re-looks); P1d with the contact identity lead; then P3 (bat).
 - P3 flipper bat.  P4 jet skirt and ring, button cap, plunger and autoplunger tips (the star-tip check first).  P5 disc and turntable, cord
   posts, plate tube.  P6 the remaining refusals (event mode, the record rules of section 1).
 
