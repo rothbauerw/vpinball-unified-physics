@@ -1172,7 +1172,7 @@ namespace RubberContact
       return CurveAngOff(std::sqrt(dx * dx + dy * dy) > kRingAxis ? std::atan2(dy, dx) : 0.0, a0) <= da;
    }
    inline bool CurveInArc(const CurveShape &s, const V3 &c) { return CurveInArc(s, c, s.a0, s.da); }
-   // P1c step 3 (brief_p1c3, push_piece_rows): an edge that closes on itself (a whole circle edge, kind 0; a rim loop, kind 4) as kClosedArcs equal arcs, each its own nearest
+   // P1c step 3 (brief_p1c3, the push-out's rows): an edge that closes on itself (a whole circle edge, kind 0; a rim loop, kind 4) as kClosedArcs equal arcs, each its own nearest
    // point clamped to its arc (CurveFootOf with the arc). The circle is the union of its arcs, so every arc's distance >= R is exactly the circle's >= R (the same free places);
    // the arcs around the axis give a distance on every side, where the whole circle's one foot jumps across the axis as c crosses it
    constexpr int kClosedArcs = 4;

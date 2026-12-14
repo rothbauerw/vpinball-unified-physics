@@ -492,7 +492,7 @@ namespace
       return g;
    }
    // ---- the nearest-point check (VPX_FEATURE_NEAREST_CHECK=1, read once; diagnostics only, no answer changes; runs/2026-12-08-surface-split/brief_near.md, strict form
-   // brief_radius.md): FeatureNearest's answer at c within its radius rho (CoreSurf::FeatureNearestProbe; FeatureProbe's unpressed branch) beside the reference: the nearest face
+   // brief_radius.md): FeatureNearest's answer at c within its radius rho (FeatureProbe's unpressed branch) beside the reference: the nearest face
    // within the same rho by brute force over every face of the object (CoreSurf::TodayDist: no tree, no list), or none. Per object and per kind of the feature found (FeatKind; '-':
    // none found): reads, both none, feature none / face found (a miss), feature found / face none, both found with |d diff| over the feature's float band (FeatLinks::fBand); the
    // largest |d diff| (a miss: rho - d face; feature found / face none: rho - d feature, each the least the difference can be) and angle between the two normals (both found); the
@@ -1202,39 +1202,8 @@ RubberContact::TubeProbe CoreSurf::HeldMeshRead(const CoreSurf::Object &o, const
       return RubberContact::TubeProbe();
    return FeaturePressed(o, bs, c, fa, &out);
 }
-// surface split (runs/2026-12-08-surface-split/brief_near.md): the nearest point of an object's features to the ball's centre c as a probe answer (FeatureNearest: distance and
-// normal; delta R - dist; reff by FeatReff), one copy for the fixed mesh's push-out read (ContactSurfaceHost::ProbeNearest, the ball's list) and a moving part's shape tables'
-// (ContactPartHost::ProbeNearest: hinge sides, drop target, stand-up; list nullptr: every feature of its own object). Not the contact read: a pressed answer there is a merged
-// depth, not a distance (ModelStandards 6)
-// brief_radius: exact within bs.R (the push-out's R + reach as passed): the list where complete for bs.R at c (c0, r: the ball's query), else the object's tree (a moving part's
-// table: list nullptr, always its tree)
-RubberContact::TubeProbe CoreSurf::FeatureNearestProbe(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const double rho, const std::vector<int> *const list,
-                                                       const RubberContact::V3 &c0, const double r)
-{
-   RubberContact::TubeProbe pr;
-   double dist;
-   RubberContact::V3 q, n;
-   int id;
-   bool fellBack;
-   const bool any = CoreSurf::FeatureNearest(o, c, bs.R, list, c0, r, dist, q, n, id, fellBack);
-   if (fellBack)
-      g_nearTree.fetch_add(1, std::memory_order_relaxed);
-   if (any)
-   {
-      NearCheck(o, c, bs.R, true, dist, n, id);   // (VPX_FEATURE_NEAREST_CHECK=1 only)
-      pr.point = q;
-      pr.normal = n;
-      pr.dist = dist;
-      pr.delta = bs.R - dist;
-      pr.overlap = pr.delta > 0.0;
-      pr.seg = FeatPc(id);
-      double rf;
-      pr.reff = dist > 1e-12 ? CoreSurf::FeatReff(o, id, c, q, n, bs.R, rho, rf) : bs.R;
-   }
-   else
-      NearCheck(o, c, bs.R, false, 0.0, RubberContact::V3(), -1);
-   return pr;
-}
+// the push-out's rows of a table object (coresurfaces.h): exact within bs.R (the push-out's R + reach as passed): the list where complete for bs.R at c (c0, r: the ball's query),
+// else the object's tree (a moving part's table: list nullptr, always its tree)
 void CoreSurf::FeaturePieces(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const std::vector<int> *const list, const RubberContact::V3 &c0,
                              const double r, std::vector<RubberContact::TubeProbe> &out)
 {
@@ -2084,7 +2053,7 @@ bool ContactSurfaceHost::SegsOn() const
 }
 // build 2 (runs/2026-12-13-lead29/brief_b2.md): a static rubber (not a cord band; its segment lists on) reads its shape table (BuildRubberFeatures,
 // build 1) in play by the meshes' code: the full read FeatureProbe over its segment list as features (RubberFeatsFor), the held path's chooser and round (HeldSetReach, HeldMeshRead),
-// FeatureStepPieces, FeatureNearestProbe; the read's rho (the meshes' edge blend) 0: the rounding is the table's own (Round). Null: a cord band (its own whole-tube read), a mesh, no table
+// FeatureStepPieces, FeaturePieces; the read's rho (the meshes' edge blend) 0: the rounding is the table's own (Round). Null: a cord band (its own whole-tube read), a mesh, no table
 const CoreSurf::Object *ContactSurfaceHost::RubberTable() const
 {
    if (m_surface != nullptr || m_tubeObj < 0 || !SegsOn())
@@ -2247,30 +2216,9 @@ RubberContact::TubeProbe ContactSurfaceHost::Probe(const RubberContact::BallSI &
    return RubberContact::ProbeTube(bs, m_ptsSI.data(), (int)m_ptsSI.size(), m_radiusSI, c, &m_tubePre);   // a cord band: the whole tube (its own model, P7)
 }
 
-RubberContact::TubeProbe ContactSurfaceHost::ProbeNearest(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const
-{
-   if (m_surface != nullptr && FeatOn(m_coreObj))   // static features piece 4: the nearest feature over the ball's list (its distance and normal; one copy with the target's)
-   {
-      RubberContact::V3 c0;
-      double r = 0.0;
-      const std::vector<int> *const list = FeatListOf(it, FinderObjIndex(), &c0, &r);
-      return CoreSurf::FeatureNearestProbe(CoreSurf::TheWorld().objs[m_coreObj], bs, c, m_set.edgeRadiusMm * 1e-3, list, c0, r);
-   }
-   if (m_surface != nullptr)   // a mesh host with no feature object: a load fault (FinderBuild), not read
-      return RubberContact::TubeProbe();
-   if (const CoreSurf::Object *const o = RubberTable())   // build 2: the nearest feature of its shape table over its list (a mesh's read: a distance, never a merged depth)
-   {
-      RubberContact::V3 c0;
-      double room = 0.0;
-      const std::vector<int> &list = RubberFeatsFor(*o, it, c, bs.R + m_radiusSI, c0, room);
-      return CoreSurf::FeatureNearestProbe(*o, bs, c, 0.0, &list, c0, room);
-   }
-   return Probe(bs, it, c);
-}
-
 void ContactSurfaceHost::PushPieces(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> &out) const
 {
-   if (m_surface != nullptr && FeatOn(m_coreObj))   // a static mesh: each feature's distance over the ball's list (ProbeNearest's list and rule)
+   if (m_surface != nullptr && FeatOn(m_coreObj))   // a static mesh: each feature's distance over the ball's list (complete for bs.R at c, else the object's tree)
    {
       RubberContact::V3 c0;
       double r = 0.0;
@@ -2291,7 +2239,7 @@ void ContactSurfaceHost::PushPieces(const RubberContact::BallSI &bs, const Surfa
       CoreSurf::FeaturePieces(*o, bs, c, &list, c0, room, out);
       return;
    }
-   out.assign(1, Probe(bs, it, c));   // (ProbeNearest's last case: no table)
+   out.assign(1, Probe(bs, it, c));   // (no table: Probe, a cord band's whole tube, else no read)
 }
 
 RubberContact::TubeProbe ContactSurfaceHost::ProbePatch(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const

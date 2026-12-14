@@ -249,7 +249,7 @@ namespace HingeGroup
 
       // ---- build 3 (runs/2026-12-13-lead29/brief_b3.md; HeldReadDesign 3, 6 Q5): each side is read through its shape table (BuildTables, once at
       // load in the body frame) by the one path of the meshes and rubbers: the full read FeatureProbe over the side's cycle list, the held round (HeldSetReach, HeldMeshRead: the
-      // engine's SurfaceShape over GroupHeldMesh), FeatureStepPieces, FeatureNearestProbe; the hinge's own extras after the one tail (TableHit) ----
+      // engine's SurfaceShape over GroupHeldMesh), FeatureStepPieces, FeaturePieces; the hinge's own extras after the one tail (TableHit) ----
       const CoreSurf::Object &Table(const int surface) const
       {
          BuildJoints();

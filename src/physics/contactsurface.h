@@ -171,17 +171,10 @@ public:
    virtual int FinderObjIndex() const { return -1; }
    // The nearest point of the surface to a ball at c
    virtual RubberContact::TubeProbe Probe(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const = 0;
-   // The nearest point over the contact's whole query list, whatever the BallSI's radius (no near pass, which keeps only faces within the query's true R): the push-out's slack
-   // read at R + reach (contactsystem PushOut). A static mesh: ProbeTriangles over every query face; a tube: Probe (its segment read is exact at any radius); a moving part: its own
-   // geometry's true distance (ContactPartHost, ContactMovingPart::ProbeNearest)
-   virtual RubberContact::TubeProbe ProbeNearest(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const { return Probe(bs, it, c); }
-   // P1c step 3 ([Contact] push_piece_rows 1): the push-out's rows at the BallSI's radius (R + reach), geometry only: every piece within it, each its own nearest point and distance
-   // (a table: CoreSurf::FeaturePieces in its frame, a closed edge one per arc; a part's own geometry: its ProbeNearest per surface; ContactSurfaceHost, ContactPartHost). Default:
-   // the one nearest read (a surface with no pieces)
-   virtual void PushPieces(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> &out) const
-   {
-      out.assign(1, ProbeNearest(bs, it, c));
-   }
+   // The push-out's rows at the BallSI's radius (R + reach; contactsystem PushOut; HeldReadDesign 4, 5), geometry only: every piece within it, each its own nearest point and
+   // distance (a table: CoreSurf::FeaturePieces in its frame, a closed edge one per arc; a part's own geometry: ContactMovingPart::ProbeNearest per surface; ContactSurfaceHost,
+   // ContactPartHost)
+   virtual void PushPieces(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> &out) const = 0;
    // The same, as the group step's law reads it: the ball's contact patch has a size, so a fold under it pushes along the patch's average (a static host: rubbercontact.h BarsTube, BarsTriangles)
    virtual RubberContact::TubeProbe ProbePatch(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const { return Probe(bs, it, c); }
    // The patch list (runs/2026-11-22-per-peak plan 3.1): one entry per pressed patch, each its own depth, normal and gradient over that patch only; one patch: exactly ProbePatch's

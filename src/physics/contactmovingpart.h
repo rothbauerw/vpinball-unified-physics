@@ -237,7 +237,7 @@ struct SlideMesh
    }
 
    // the triangle read's nearest face over every face at cr (on the triangle path, no feature object: Probe's not-pressed answer, CheckOnePeak's and the push-out's,
-   // ContactPartHost::ProbeNearest)
+   // ContactPartHost::PushPieces)
    void Nearest(const V3 &cr, const double R, GroupStep::Hit &h) const
    {
       RubberContact::BallSI b;
@@ -333,11 +333,11 @@ public:
    virtual double Reach() const = 0;                           // the swept reach about it (m)
    virtual double MotionRange() const { return 2.0 * Reach(); }   // the farthest any point of its surface can move from where it is, over its whole range of motion (m); every moving point is within Reach of Origin
    virtual RubberContact::TubeProbe Probe(const V3 &c) const = 0;
-   // the push-out's read (ContactPartHost::ProbeNearest, contactsystem PushOut; ReadsDesign 1): the true gap g from c to the part's nearest surface where it is now, for a ball of
+   // the push-out's read (ContactPartHost::PushPieces, contactsystem PushOut; ReadsDesign 1): the true gap g from c to the part's nearest surface where it is now, for a ball of
    // radius R, at any R (the push-out reads at R + its reach): delta = R - g, the normal at the nearest point toward the ball. A distance, never a sum over pressed pieces (a hinge
    // part's union, a mesh's merged patches); the part's state (its ball) is not touched, so the solver's reads are unchanged. A part with shape tables (GroupHeldMesh: a hinge
    // side, a drop target, a stand-up) is read by the host's one route over them, a translating mesh with no feature object by its triangle read (GroupSlideMesh); neither
-   // overrides this; a part with its own geometry overrides it. Default: no surface. surface: -1 the nearest over every surface; else that surface's (GroupSurfaces' index:
+   // overrides this; a part with its own geometry overrides it. Default: no surface. surface: -1 the nearest over every surface (the part's own Probe); else that surface's (GroupSurfaces' index:
    // the push-out's one row per surface, ContactPartHost::PushPieces)
    virtual RubberContact::TubeProbe ProbeNearest(const V3 &, double, int /*surface*/) const
    {

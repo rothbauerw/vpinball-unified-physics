@@ -241,8 +241,7 @@ public:
                        std::vector<RubberContact::StepPiece> &out) const override;   // the step-start entries over the held features (heldplan piece B)
    bool OnePlane(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, double reach, const RubberContact::V3 &n) const override;   // local_hit build 2: the faces in reach one plane
    RubberContact::TubeProbe Probe(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;   // the nearest point of one surface contact (tube or faces)
-   RubberContact::TubeProbe ProbeNearest(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;   // the same over the whole query list (push-out)
-   void PushPieces(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> &out) const override;   // every piece's distance within bs.R (push-out, push_piece_rows)
+   void PushPieces(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> &out) const override;   // every piece's distance within bs.R (push-out)
    double LayerM() const override;
    // shared_finder (to-do 1.34, piece P1): builds the index over every static mesh host once. atLoad: the call at the end of the table's load (PhysicsEngine), which drops
    // any index left from a previous table first; the call at each cycle's gather is a no-op once built (it builds only if the load call did not run)

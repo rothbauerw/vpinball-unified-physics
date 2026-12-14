@@ -42,7 +42,7 @@ namespace CoreSurf
    // 2 = also the geometry and feature checks (diagnostics only): sample points over each object, today's face distance against the held surface's and the features'
    inline int g_on = 1;
    inline bool g_built = false;   // the load's build ran (profiles noted after it are ignored)
-   // the engine reads each static mesh by its features (ContactSurfaceHost ProbeList, ProbeNearest, StepPieces, LinkWindows), its curved features (the cuts' rims, the mesh shapes) among them
+   // the engine reads each static mesh by its features (ContactSurfaceHost ProbeList, PushPieces, StepPieces, LinkWindows), its curved features (the cuts' rims, the mesh shapes) among them
    // author shapes P1a (runs/2026-12-09-author-curves/brief_p1a.md): [Contact] mesh_curves as the table loaded: each static mesh's cylinders and cones built and logged (FindMeshShapes);
    // P1b (brief_p1b.md): the cylinders it can read take their faces' place (MarkMeshShapes)
    inline bool g_meshCurves = false;
@@ -4855,11 +4855,8 @@ namespace CoreSurf
    // the one held path's round read (HeldReadDesign 2, P1a; contactsurfacehost.cpp): a feature-read mesh's held pieces at c in its frame, FeatureReadHeld then the one tail
    RubberContact::TubeProbe HeldMeshRead(const Object &o, const RubberContact::BallSI &bs, const V3 &c, double rho, const std::vector<int> &held, std::vector<RubberContact::TubeProbe> &out);
    // step 2b: a translating mesh's contact reads with no per-ball list (a probe outside a group attempt), by the object's tree: [0] stand-up, [1] drop target (logged with the finder totals)
-   inline std::atomic<long long> g_slideNoList[2] { { 0 }, { 0 } };   // surface split (brief_near): the nearest point of an object's features to c as a probe answer (distance, normal, delta R - dist, reff), one copy for the fixed mesh's push-out
-   // read (ContactSurfaceHost::ProbeNearest, the ball's list) and a moving part's shape tables' (ContactPartHost::ProbeNearest, list nullptr: every feature of its own object); contactsurfacehost.cpp
-   // (brief_radius: exact within bs.R; c0, r: the ball's query the list came from, unread with list nullptr)
-   RubberContact::TubeProbe FeatureNearestProbe(const Object &o, const RubberContact::BallSI &bs, const V3 &c, double rho, const std::vector<int> *list, const V3 &c0, double r);
-   // P1c step 3 (brief_p1c3, [Contact] push_piece_rows): the push-out's rows of a table object, geometry only (a free place: every distance >= R): every feature within bs.R of c
+   inline std::atomic<long long> g_slideNoList[2] { { 0 }, { 0 } };
+   // P1c step 3 (brief_p1c3; HeldReadDesign 4, 5): the push-out's rows of a table object, geometry only (a free place: every distance >= R): every feature within bs.R of c
    // (the push-out's R + reach; FeatureCandidates) its own nearest point q and distance by NearestOne (point = q, dist, normal (c - q) / dist as NearestOne gives it, delta = bs.R -
    // dist, grad 1); an edge that closes on itself (RubberContact::CurveClosedEdge) one per arc of kClosedArcs (CurveArcOf). No contact-law value; contactsurfacehost.cpp
    void FeaturePieces(const Object &o, const RubberContact::BallSI &bs, const V3 &c, const std::vector<int> *list, const V3 &c0, double r, std::vector<RubberContact::TubeProbe> &out);

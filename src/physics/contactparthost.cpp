@@ -120,37 +120,21 @@ RubberContact::TubeProbe ContactPartHost::Probe(const RubberContact::BallSI &bs,
    return m_part->Probe(c);
 }
 
-RubberContact::TubeProbe ContactPartHost::ProbeNearest(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const
+void ContactPartHost::PushPieces(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> &out) const
 {
-   if (it.partOut)   // (as Probe: the ball cannot reach it)
-   {
-      RubberContact::TubeProbe pr;
-      pr.dist = INFINITY;
-      pr.delta = -INFINITY;
-      return pr;
-   }
-   // a part with shape tables (GroupHeldMesh: hinge sides, drop target, stand-up): the one nearest read over table pieces (CoreSurf::FeatureNearestProbe, the statics' and rubbers'),
-   // each table in its own frame (GroupRestCentre: the centre where the part is now; GroupRestToWorld: the normal back), its own tree, the largest depth over its tables. A
-   // translating mesh with no feature object (GroupSlideMesh, the triangle path): its triangle read (SlideMesh::Nearest) at its rest-frame centre. Else the part's own geometry
-   // (ContactMovingPart::ProbeNearest). The radius passed, not set: the part's ball, which the solver's reads use, is left as it was
+   out.clear();
+   if (it.partOut || m_part->ProbeOff())   // (as Probe: the ball cannot reach it, or no surface)
+      return;
    double rho = 0.0;
    const bool tables = m_part->GroupHeldMesh(0, false, rho) != nullptr;
    const SlideMesh *const slide = tables ? nullptr : m_part->GroupSlideMesh();
-   if (!tables && slide == nullptr)
-      return m_part->ProbeNearest(c, bs.R, -1);
-   RubberContact::TubeProbe pr;
-   if (m_part->ProbeOff())   // (the one rule, as Probe: no surface)
-   {
-      pr.dist = INFINITY;
-      pr.delta = -INFINITY;
-      return pr;
-   }
-   if (slide != nullptr)
+   if (slide != nullptr)   // a translating mesh with no feature object: its triangle read (SlideMesh::Nearest) at its rest-frame centre, one row
    {
       RubberContact::V3 cr;
       m_part->GroupRestCentre(0, c, nullptr, cr);
       GroupStep::Hit h;
       slide->Nearest(cr, bs.R, h);
+      RubberContact::TubeProbe pr;
       pr.seg = 0;
       pr.normal = h.n;
       pr.dist = bs.R - h.delta;
@@ -159,45 +143,7 @@ RubberContact::TubeProbe ContactPartHost::ProbeNearest(const RubberContact::Ball
       pr.delta = h.delta;
       pr.overlap = h.delta > 0.0;
       pr.reff = h.reff;
-      return pr;
-   }
-   double bestD = -INFINITY;
-   RubberContact::V3 bestN;
-   int surf = -1;
-   for (int sf = 0; sf < m_part->GroupSurfaces(); sf++)
-   {
-      const CoreSurf::Object *const o = m_part->GroupHeldMesh(sf, false, rho);
-      RubberContact::V3 cr;
-      m_part->GroupRestCentre(sf, c, nullptr, cr);
-      const RubberContact::TubeProbe nr = CoreSurf::FeatureNearestProbe(*o, bs, cr, rho, nullptr, RubberContact::V3(), 0.0);
-      const double d = nr.seg >= 0 ? nr.delta : -INFINITY;   // (no piece within bs.R: none)
-      if (surf < 0 || d > bestD)
-      {
-         bestD = d;
-         bestN = m_part->GroupRestToWorld(sf, nr.normal);
-         surf = sf;
-      }
-   }
-   pr.seg = surf;
-   pr.normal = bestN;
-   pr.dist = bs.R - bestD;
-   pr.point = c - bestN * pr.dist;
-   pr.rho = 0.0;
-   pr.delta = bestD;
-   pr.overlap = bestD > 0.0;
-   return pr;
-}
-
-void ContactPartHost::PushPieces(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> &out) const
-{
-   out.clear();
-   if (it.partOut || m_part->ProbeOff())   // (as Probe: the ball cannot reach it, or no surface)
-      return;
-   double rho = 0.0;
-   const bool tables = m_part->GroupHeldMesh(0, false, rho) != nullptr;
-   if (!tables && m_part->GroupSlideMesh() != nullptr)   // a translating mesh with no feature object: its triangle read, one row (ProbeNearest's)
-   {
-      out.push_back(ProbeNearest(bs, it, c));
+      out.push_back(pr);
       return;
    }
    thread_local std::vector<RubberContact::TubeProbe> side;

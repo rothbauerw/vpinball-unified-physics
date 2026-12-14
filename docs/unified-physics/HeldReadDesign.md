@@ -131,8 +131,10 @@ play identical, trap 112 digits only; snapshot 0; cost not above today's.
   (user 12-14: 'depth is irrelevant when looking for where to move the ball'): one row per nearby piece, its nearest point's true distance
   (NearestOne over every candidate within R + reach; closed rings as 4 arcs, so a ball over a ring sees it on every side; parts one row per
   surface from their nearest read); no contact-law depth, no merge; it stops at the first read where every distance >= R - allowed. Fixes two
-  stuck balls the old push-out froze (a W gate's V: one side per read, cycling; the sw15 cup: 200 reads). Next: delete the key's 0 path after
-  the user accepts; revolved surfaces (cylinder, cone, cut wall) still one foot each (no failing case).
+  stuck balls the old push-out froze (a W gate's V: one side per read, cycling; the sw15 cup: 200 reads). Revolved surfaces (cylinder, cone,
+  cut wall) still one foot each (no failing case).
+  DONE (user accepted 2026-12-14): the old push-out, push_piece_rows, the ProbeNearest overrides of the surface hosts and FeatureNearestProbe
+  deleted; play byte-equal. Next: P1d (pressed pieces for every object, with the contact identity lead), P2.
 - P2 rims (with the rounding size), grooves, curves held, the refusal deleted; cost re-measured on hole rims. The Sys7 cup stays parked until
   its landing fault (cupB: 134 halvings) is understood.
 - P3 flipper bat.  P4 jet skirt and ring, button cap, plunger and autoplunger tips (the star-tip check first).  P5 disc and turntable, cord
