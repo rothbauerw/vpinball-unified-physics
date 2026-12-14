@@ -171,6 +171,14 @@ namespace ContactList
                return true;
       return false;
    }
+   // a surface of e is linked to read piece id in the held set (links: HeldLinks' pairs, sorted)
+   inline bool LinkedId(const Entry &e, const int id, const std::vector<std::pair<int, int>> &links)
+   {
+      for (const Surf &u : e.surfs)
+         if (std::binary_search(links.begin(), links.end(), std::make_pair(std::min(u.id, id), std::max(u.id, id))))
+            return true;
+      return false;
+   }
    inline double Angle(const V3 &a, const V3 &b) { return std::acos(std::max(-1.0, std::min(1.0, a.Dot(b)))); }
    // what an event did (the trace's counts)
    struct Counts

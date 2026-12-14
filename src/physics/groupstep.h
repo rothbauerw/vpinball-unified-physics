@@ -10191,7 +10191,7 @@ namespace GroupStep
       // rubber unstretched where it first touches; CidBorn), its load on its own path (GroupLoad), its end memory carried into the contact formed from it at the step's end
       // (ContactListAccept: an entry of the list before the match). The contacts' groups first, in the list's order, then the born ones in their first patch's order. Returns the
       // count; gStart, fgEnd as FrictionGroups'
-      int CidGroups(const Item &it, const Hit &h0, const Hit &h1, const Hit &hm, const V3 &c0, const V3 &c1, const V3 &cm)
+      int CidGroups(const Item &it, const Hit &h0, const Hit &h1, const Hit &hm, const V3 &c0, const V3 &c1, const V3 &cm, const std::vector<std::pair<int, int>> &links)
       {
          const int n0 = h0.npat, n1 = h1.npat, nn = n0 + n1, nc = (int)it.cl.size();
          fgEnd.assign(n1, -1);
@@ -10212,11 +10212,11 @@ namespace GroupStep
          {
             const HitPatch &P = x < n0 ? h0.pat[x] : h1.pat[x - n0];
             if (P.d > 0.0)
-               con[x] = CidOf(it, x < n0 ? h0 : h1, P);
+               con[x] = CidOf(it, x < n0 ? h0 : h1, P, links);
          }
          for (int p = 0; p < hm.npat; p++)
             if (hm.pat[p].d > 0.0)
-               cidMidC[p] = CidOf(it, hm, hm.pat[p]);
+               cidMidC[p] = CidOf(it, hm, hm.pat[p], links);
          for (int x = 0; x < nn; x++)   // (the contacts pressed at an end are the groups, in the list's order)
             if (con[x] >= 0)
                cg[con[x]] = -2;
@@ -10335,19 +10335,24 @@ namespace GroupStep
          e.surfs.erase(std::unique(e.surfs.begin(), e.surfs.end()), e.surfs.end());
       }
       // contact identity 2b-3: the contact of item it's list holding a piece of patch P of read h (-1 none); two: the lower-numbered (Entry::serial). Counts both cases (CidGroups)
-      int CidOf(const Item &it, const Hit &h, const HitPatch &P)
+      // A smooth seam is one contact (P6Design 2, ContactIdentityDesign 2; user 2026-12-14, brief_rubcarry2: one rule for every object): a patch holding no contact's piece whose
+      // piece is linked in the held set (links: the item's record's HeldLinks, Match's) to a piece a contact holds (a rubber's segment and the joint at its end, a mesh's edge and
+      // its corner, a region and its edge) is that contact's, the same rule: the contact's piece moved across the seam inside the step, so its stretch, rolling and twist carry
+      // over in this step (no born group)
+      int CidOf(const Item &it, const Hit &h, const HitPatch &P, const std::vector<std::pair<int, int>> &links)
       {
          const int nc = (int)it.cl.size();
          int c = -1;
          bool two = false;
-         for (int q = 0; q < P.pn; q++)
-            for (int j = 0; j < nc; j++)
-               if (j != c && ContactList::HasId(it.cl[(size_t)j], h.pc[P.p0 + q]))
-               {
-                  two = two || c >= 0;
-                  if (c < 0 || it.cl[(size_t)j].serial < it.cl[(size_t)c].serial)
-                     c = j;
-               }
+         for (int pass = 0; pass < 2 && c < 0; pass++)   // (0: a piece the contact holds; 1: none such, a piece linked to one it holds)
+            for (int q = 0; q < P.pn; q++)
+               for (int j = 0; j < nc; j++)
+                  if (j != c && (pass == 0 ? ContactList::HasId(it.cl[(size_t)j], h.pc[P.p0 + q]) : ContactList::LinkedId(it.cl[(size_t)j], h.pc[P.p0 + q], links)))
+                  {
+                     two = two || c >= 0;
+                     if (c < 0 || it.cl[(size_t)j].serial < it.cl[(size_t)c].serial)
+                        c = j;
+                  }
          cidTwo += two ? 1 : 0;
          if (c < 0)
          {
@@ -11246,7 +11251,7 @@ namespace GroupStep
             // born group (CidGroups), its stretch from zero; an item whose reads carry pressed nodes (a surface read by its features: it forms contacts at events) with an empty
             // list (a first touch) takes this path too, its patches all born. A surface whose reads carry no nodes (a static tube) forms no contacts: FrictionGroups, as today
             const bool cidF = set.contactIdentity && (!it.cl.empty() || h0.nn > 0 || h1.nn > 0 || hm.nn > 0) && !pr && nq == 0;
-            const int ngF = cidF ? CidGroups(it, h0, h1, hm, fc0, fc1, fcm) : cpt ? 1 : pfPath ? FrictionGroups(h0, h1, hm, fc0, fc1, fcm, k) : 0;
+            const int ngF = cidF ? CidGroups(it, h0, h1, hm, fc0, fc1, fcm, Rec(k).links) : cpt ? 1 : pfPath ? FrictionGroups(h0, h1, hm, fc0, fc1, fcm, k) : 0;
             if (set.contactIdentity && !cidF && !cpt && pfPath)   // (counters: FrictionGroups' calls, and those on an item with contacts: 0 by the rule above)
             {
                pieceStats.fgCalls++;
