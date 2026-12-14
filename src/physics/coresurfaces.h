@@ -3948,11 +3948,13 @@ namespace CoreSurf
       const int NRE = (int)ft.regions.size() + (int)ft.edges.size();
       if (role == kHeldCorner || (role == kHeldHump && i >= NRE))   // (build 1: a corner's hump role, the pass inside a free line's bend: order 1, made where both its edges press)
       {
-         dv = c - o.vtx[ft.corners[(size_t)(i - NRE)]];
-         const double dist = dv.Length();
-         if (role == kHeldCorner ? dist >= S || dist <= 1e-12 : dist <= 1e-12 || S - dist <= 0.0)
+         const V3 &p = o.vtx[ft.corners[(size_t)(i - NRE)]];
+         dv = c - p;
+         double delta, dist;
+         V3 n;
+         if (!RubberContact::SphereGap(c, p, S, delta, n, dist) || (role == kHeldCorner ? dist >= S : delta <= 0.0))
             return false;
-         nd = { S - dist, dv / dist, role == kHeldCorner ? 0 : 1, dist, V3(), 0.0 };
+         nd = { delta, n, role == kHeldCorner ? 0 : 1, dist, V3(), 0.0 };
          return true;
       }
       const EdgeFeat &ef = ft.edges[(size_t)(i - (int)ft.regions.size())];

@@ -115,6 +115,13 @@ play identical, trap 112 digits only; snapshot 0; cost not above today's.
   plates as a two-sided region + rounded outline, the plate edge keeping today's face-edge blend (user 12-13; the law: to-do 66); the su
   misses gone; entries only where a second contact can start (Q3): bench23 no new faults, rubber hits slightly less accurate (to-do 83).
   Next: delete the old tube and wire reads and the key's 0 path (user's acceptance), then P1b-P1d, P2.
+  DONE 448b1db0a (user accepted 12-13): old tube and hinge reads, tube_shared_read and VPX_TUBE_TABLE_CHECK deleted, play byte-equal. Kept
+  with their users: BarsTube / ProbeTube (cord bands), HeldWire + the hinge tag (a plate region must not take the compact plane read).
+  Next: P1b one ball formula (tube joints = corners already; the pair read GS:9245 and the tines autoplunger.h:160 left), P1c push-out,
+  P1d pressed_all on with the contact identity lead, P2 rims / grooves / curves.
+  DONE P1b (lead 30, 2026-12-13, user OK): RubberContact::SphereGap (depth, normal, distance; 1e-12 m cutoff) is the one copy for ball pairs,
+  autoplunger tines, static corners / humps and the step-start corner entries; each keeps its own fallback, drop test, reff and curvDist (a
+  rubber joint keeps the tube law: it stands for a bent tube). Play byte-equal (Gorgar, stress, gate, Monster Bash fork). Next: P1c.
 - P2 rims (with the rounding size), grooves, curves held, the refusal deleted; cost re-measured on hole rims. The Sys7 cup stays parked until
   its landing fault (cupB: 134 halvings) is understood.
 - P3 flipper bat.  P4 jet skirt and ring, button cap, plunger and autoplunger tips (the star-tip check first).  P5 disc and turntable, cord

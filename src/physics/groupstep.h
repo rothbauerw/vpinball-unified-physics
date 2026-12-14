@@ -9243,11 +9243,10 @@ namespace GroupStep
             return;
          }
          const Ball &B = bs[it.b];
-         const V3 d = A.c - B.c;
-         const double D = d.Length();
-         hp.delta = A.R + B.R - D;
+         double D;
+         if (!RubberContact::SphereGap(A.c, B.c, A.R + B.R, hp.delta, hp.n, D))
+            hp.n = V3(0.0, 0.0, 1.0);   // (the centres within 1e-12 m: no direction, the vertical)
          hp.grad = 1.0;
-         hp.n = D > 0.0 ? d * (1.0 / D) : V3(0.0, 0.0, 1.0);
          hp.reff = A.R * B.R / (A.R + B.R);
          hp.curvDist = D;
       }

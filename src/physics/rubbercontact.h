@@ -2340,6 +2340,19 @@ namespace RubberContact
       const double s = (c - p0).Dot(t) / L2;
       return s <= 0.0 ? p0 : s >= 1.0 ? p1 : p0 + t * s;
    }
+   // A ball centred at c against a sphere centred at p, S the sum of their radii (Hertz contact of two spheres: depth = R1 + R2 - centre distance), the one copy for every
+   // ball pair, autoplunger tine and static corner / hump: dist = |c - p|, delta = S - dist (signed: less than 0 is the gap when apart), n = (c - p) / dist (from p toward c).
+   // false (n untouched) when dist <= 1e-12 m: no normal there; the caller writes its own fallback normal or drops the node.
+   inline bool SphereGap(const V3 &c, const V3 &p, const double S, double &delta, V3 &n, double &dist)
+   {
+      const V3 dv = c - p;
+      dist = dv.Length();
+      delta = S - dist;
+      if (dist <= 1e-12)
+         return false;
+      n = dv / dist;
+      return true;
+   }
    // static features piece 4 (StaticSurfaceDesign 7.3): a flat region's outline in its plane's 2-D frame (e1, e2), built once at load (coresurfaces.h BuildOutline2D): each outline
    // edge a -> b, loop by loop (holes allowed), from the loop's previous vertex to its vertex; past 16 edges a row index: the y range (widened by kRowPad) cut in as many rows as
    // edges, row k listing the edges whose own y range (widened by kRowPad) meets it, edges rowEdge[rowOff[k] .. rowOff[k + 1]) in edge order (empty: no index, every edge walked).

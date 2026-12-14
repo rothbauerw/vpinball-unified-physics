@@ -160,10 +160,9 @@ namespace AutoPlunger
       // fork tine i (0, 1): a steel sphere of radius rTine at tine[i] + axis (q + dq)
       void ProbeTine(const int i, const V3 &c, const double Rb, const double dq, GroupStep::Hit &h) const
       {
-         const V3 rel = c - (tine[i] + axis * (q + dq));
-         const double d = rel.Length();
-         h.n = d > 1e-12 ? rel * (1.0 / d) : axis;
-         h.delta = Rb + rTine - d;
+         double d;
+         if (!RubberContact::SphereGap(c, tine[i] + axis * (q + dq), Rb + rTine, h.delta, h.n, d))
+            h.n = axis;   // (c on the tine's centre: along the axis)
          h.reff = Rb * rTine / (Rb + rTine);
          h.curvDist = d;
          h.grad = 1.0;

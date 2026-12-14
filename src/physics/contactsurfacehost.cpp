@@ -966,10 +966,11 @@ namespace
          else
          {
             const int k = i - NR - NE;
-            const V3 dv = c - o.vtx[ft.corners[k]];
-            const double dist = dv.Length();
-            const double S = R + ft.Round(i);   // (build 1: as an edge's)
-            if (S - dist > 0.0 || dist <= 1e-12)
+            const V3 &p = o.vtx[ft.corners[k]];
+            const V3 dv = c - p;   // (the cone test's direction)
+            double delta, dist;
+            V3 n;
+            if (!RubberContact::SphereGap(c, p, R + ft.Round(i), delta, n, dist) || delta > 0.0)   // (S = R + Round, build 1: as an edge's)
                return;
             for (int x = L.cOff[k]; x < L.cOff[k + 1]; x++)
             {
@@ -980,7 +981,7 @@ namespace
             }
             if (L.gCorner[k] >= 0 && ft.grooves[L.gCorner[k]].Holds(c))
                return;   // (piece 5a: a groove holds c)
-            out.push_back({ S - dist, dv / dist });
+            out.push_back({ delta, n });
          }
       };
       if (list != nullptr)
