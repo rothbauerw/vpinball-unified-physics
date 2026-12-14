@@ -2485,7 +2485,8 @@ struct ContactSystemImpl
          return HeldMesh(rho, false) != nullptr && HeldMeshList(l, c0, reach) != nullptr;
       }
       // the held set for the cycle. The one path's chooser for a feature-read mesh (CoreSurf::HeldSetReach: every listed feature within R + reach of c0, a hump, its links;
-      // the list's length, -1 none): a fixed mesh's links (contact identity 2b-1), a moving part's none (as before: its contact identity is P1d's)
+      // the list's length, -1 none): a fixed mesh's links (contact identity 2b-1); a moving part's with [Contact] part_contacts (a slide mesh's, its rest frame's: piece ids, the
+      // same in any frame; a hinge side's are written but unread, its reads write no nodes), else none (as 793d562f7)
       int HeldSet(std::vector<int> &held, V3 &c0, double &reach, const GroupStep::NearList *const l) const override
       {
          held.clear();
@@ -2494,16 +2495,16 @@ struct ContactSystemImpl
          if (o == nullptr)
             return -1;
          const std::vector<int> *const ids = HeldMeshList(l, c0, reach);
-         if (ids == nullptr || !CoreSurf::HeldSetReach(*o, c0, bs.R, reach, ids, held, mp == nullptr && (o->feat.freeEdges == 0 || ContactSettings::Get().pressedAll) ? &ContactList::HeldLinks() : nullptr))   // (build 2: a bare-edge object's (a rubber's) links only with pressed_all)
+         if (ids == nullptr || !CoreSurf::HeldSetReach(*o, c0, bs.R, reach, ids, held, (mp == nullptr || ContactSettings::Get().partContacts) && (o->feat.freeEdges == 0 || ContactSettings::Get().pressedAll) ? &ContactList::HeldLinks() : nullptr))   // (build 2: a bare-edge object's (a rubber's) links only with pressed_all)
             return -1;
          return (int)ids->size();
       }
       // the step start of a held record (heldplan piece B): StartEntries' entries over the held features alone (ContactSurface::HeldStepPieces), from Probe's answer h at c
-      void HeldStartEntries(const V3 &c, const double, const std::vector<int> &held, GroupStep::Hit &h) const override
+      void HeldStartEntries(const V3 &c, const double R, const std::vector<int> &held, GroupStep::Hit &h) const override
       {
-         if (mp != nullptr)
+         if (mp != nullptr && !ContactSettings::Get().partContacts)
             return;
-         EntriesOf(c, h, &held);
+         EntriesOf(c, R, h, &held);
       }
       // the held read (compact_contact, piece A): ProbeSeg's body with the read over the held set (CoreSurf::HeldMeshRead) in place of ProbePatches, the same tail;
       // false: no held feature presses at c (nothing written but the caller's resets)
@@ -2574,14 +2575,15 @@ struct ContactSystemImpl
          StartEntries(c, R, h);
       }
       // ProbeStart's entries from Probe's answer h at c (its seg): the same entries whether the probe was made here or is a written result (reads piece 1)
-      void StartEntries(const V3 &c, const double, GroupStep::Hit &h) const override
+      void StartEntries(const V3 &c, const double R, GroupStep::Hit &h) const override
       {
-         if (mp != nullptr)
+         if (mp != nullptr && !ContactSettings::Get().partContacts)
             return;
-         EntriesOf(c, h, nullptr);
+         EntriesOf(c, R, h, nullptr);
       }
-      // the entries from h's patches and passes: over the ball's list (held null) or a held record's features (ContactSurface::StepPieces / HeldStepPieces)
-      void EntriesOf(const V3 &c, GroupStep::Hit &h, const std::vector<int> *const held) const
+      // the entries from h's patches and passes: over the ball's list (held null) or a held record's features (ContactSurface::StepPieces / HeldStepPieces); a moving part's
+      // (part_contacts) by the part (ContactMovingPart::GroupStartEntries: a slide mesh's at its rest-frame centre, the trial's as its read's; a hinge side's are its read's own)
+      void EntriesOf(const V3 &c, const double R, GroupStep::Hit &h, const std::vector<int> *const held) const
       {
          const int seg = h.seg;
          thread_local RubberContact::RidgeStart rsS;   // (the probe's own patches and passes: the ridges)
@@ -2598,6 +2600,11 @@ struct ContactSystemImpl
          rsS.passes.clear();
          for (int j = 0; j < h.np; j++)
             rsS.passes.push_back(h.pk[j]);
+         if (mp != nullptr)
+         {
+            mp->GroupStartEntries(surface, c, trial, R, seg, rsS, held, h);
+            return;
+         }
          thread_local std::vector<RubberContact::StepPiece> ent;
          if (held != nullptr)
             r->HeldStepPieces(bs, *it, c, seg, rsS, *held, ent);
@@ -2650,17 +2657,7 @@ struct ContactSystemImpl
          h.npc = 0;
          h.nn = h.nl = 0;   // (contact identity 2b-1: the read's pressed nodes and links, ContactList::PressedNodes)
          if (pr.overlap)
-         {
-            const ContactList::Pressed &pn = ContactList::PressedNodes();
-            h.nn = (int)pn.nodes.size();
-            h.nd.Fit(h.nn);
-            for (int j = 0; j < h.nn; j++)
-               h.nd[j] = pn.nodes[(size_t)j];
-            h.nl = (int)pn.links.size();
-            h.lk.Fit(h.nl);
-            for (int j = 0; j < h.nl; j++)
-               h.lk[j] = pn.links[(size_t)j];
-         }
+            HitNodes(h);   // (one copy: contactmovingpart.h, the translating mesh copies its nodes with it)
          if (pr.overlap)
             HitPatches(plist, h);   // (one copy: contactmovingpart.h, the translating mesh writes its patches with it)
          if (pr.overlap)
@@ -4558,9 +4555,9 @@ struct ContactSystemImpl
                {   // (contact identity 2b-3: FrictionGroups' calls and those on items with contacts; contact groups per accepted step with any, mean and most; patches in two contacts,
                    // pressed in none and the deepest; the events' springs: events, rises, the largest rise at any match and the losses booked)
                   const GroupStep::PieceStats &ps = GroupStep::pieceStats;
-                  fprintf(f, "cid fg_calls %ld fg_calls_cid %ld group_steps %ld groups_mean %.3f groups_max %ld two %ld none %ld none_deep_um %.4f match_events %ld match_rises %ld match_rise_max_uJ %.6g match_loss_uJ %.6g\n",
+                  fprintf(f, "cid fg_calls %ld fg_calls_cid %ld group_steps %ld groups_mean %.3f groups_max %ld two %ld none %ld none_deep_um %.4f match_events %ld match_rises %ld match_rise_max_uJ %.6g match_loss_uJ %.6g fg_calls_slide %ld\n",
                           ps.fgCalls, ps.fgCid, ps.cidSteps, ps.cidSteps > 0 ? (double)ps.cidGroups / (double)ps.cidSteps : 0.0, ps.cidGroupsMax, ps.cidTwo, ps.cidNone, ps.cidNoneD * 1e6,
-                          ps.cidEvents, ps.cidRises, ps.cidRiseMax > -1e299 ? ps.cidRiseMax * 1e6 : 0.0, ps.cidLossJ * 1e6);
+                          ps.cidEvents, ps.cidRises, ps.cidRiseMax > -1e299 ? ps.cidRiseMax * 1e6 : 0.0, ps.cidLossJ * 1e6, ps.fgSlide);
                   fprintf(f, "soft_cut reads_cut %lld cut_dents %lld beyond %lld\n", CoreSurf::g_softCutReads.load(), CoreSurf::g_softCutDents.load(), CoreSurf::g_softCutBeyond.load());   // (soft_cut, P3a: reads with a cut dent, cut dents, regions beyond their crease)
                   if (CoreSurf::SoftCutProfOn())   // (VPX_EVAL_PROF: soft_cut's own time, cycle counter cycles / calls: SoftCutBeyond in the full and the held read, SoftCutNodes, its Cut3)
                      fprintf(f, "soft_cut_prof beyond_full %lld/%lld beyond_held %lld/%lld nodes %lld/%lld cut3 %lld/%lld\n", CoreSurf::g_softCutCyc[0].load(), CoreSurf::g_softCutCalls[0].load(),

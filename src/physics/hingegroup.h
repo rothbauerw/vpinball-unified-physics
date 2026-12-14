@@ -20,6 +20,7 @@
 
 #include "physics/bodypart.h"
 #include "physics/contacthingebody.h"
+#include "physics/contactmovingpart.h"
 #include "physics/contactsettings.h"
 #include "physics/coresurfaces.h"
 #include "physics/rubbercontact.h"
@@ -237,16 +238,6 @@ namespace HingeGroup
          BuildJoints();
          return (c - A).Length() - boundR;
       }
-      // an entry's gap d, world normal and column slope (nb.z pb.y - nb.y pb.z at pb = cb - nb R: (cb x nb).x, as a term's)
-      void HitEntryOf(GroupStep::HitEntry &en, const double d, const V3 &nb, const V3 &cb, const double R, const V3 &dn, const V3 &fr) const
-      {
-         const V3 pb = cb - nb * R;
-         en.d = d;
-         en.n = E * nb.x + dn * nb.y + fr * nb.z;
-         en.slope = nb.z * pb.y - nb.y * pb.z;
-         en.own = true;
-      }
-
       // ---- build 3 (runs/2026-12-13-lead29/brief_b3.md; HeldReadDesign 3, 6 Q5): each side is read through its shape table (BuildTables, once at
       // load in the body frame) by the one path of the meshes and rubbers: the full read FeatureProbe over the side's cycle list, the held round (HeldSetReach, HeldMeshRead: the
       // engine's SurfaceShape over GroupHeldMesh), FeatureStepPieces, FeaturePieces; the hinge's own extras after the one tail (TableHit) ----
@@ -286,7 +277,7 @@ namespace HingeGroup
       // feature's wire (featWire: an edge its wire, a joint its first wire, else -1), the turning term's Hessian at every depth (PeakHessian pressed; open the nearest feature's
       // -(I - n n^T - t t^T) / r: an edge its axis where the foot is inside it, a corner a point, a plate's face 0), TurnHess, NormalSlope, tv, tw; patches only on a side whose
       // ids hold no plate face or shared line (today's rule: a plate's faces write none), their normals world, gk the deepest feature's wire (1) or none (2); the step-start entries
-      // from FeatureStepPieces over ids (held: id * 4 + role, humps left out) with each one's column slope (HitEntryOf)
+      // from FeatureStepPieces over ids (held: id * 4 + role, humps left out) with each one's column slope (PartStepEntries)
       void TableHit(const int surface, const V3 &cb, const V3 &dn, const V3 &fr, const TubeProbe &pr, const std::vector<TubeProbe> &plist, const double R, Hit &h,
                     const std::vector<int> *const ids, const bool heldIds) const
       {
@@ -424,10 +415,9 @@ namespace HingeGroup
             }
          }
          // the step-start entries (FeatureStepPieces: each feature not pressed whose nearest point is its own, its gap and normal; the ridges and passes about to let go), each with
-         // its column slope (HitEntryOf: the frame's turn applies to an entry too)
+         // its world normal and column slope: the one part entry code (contactmovingpart.h PartStepEntries) in the body frame (axes E, dn, fr), the column a turn about its x axis
+         // (slope n . (x x pb) = nb.z pb.y - nb.y pb.z at pb = cb - nb R, as a term's)
          thread_local RubberContact::RidgeStart rs;
-         thread_local std::vector<int> eid;
-         thread_local std::vector<RubberContact::StepPiece> ent;
          rs.pieces.Clear();
          rs.passes.clear();
          if (pressed && pl.off.size() == plist.size() + 1)
@@ -436,23 +426,7 @@ namespace HingeGroup
             rs.pieces.id.assign(pl.id.begin(), pl.id.end());
             rs.passes.assign(RubberContact::PeakTerms().begin(), RubberContact::PeakTerms().end());
          }
-         const std::vector<int> *eids = ids;
-         if (heldIds && ids != nullptr)
-         {
-            eid.clear();
-            for (const int x : *ids)
-               if ((x & 3) != CoreSurf::kHeldHump)
-                  eid.push_back(x >> 2);
-            eids = &eid;
-         }
-         CoreSurf::FeatureStepPiecesShared(o, R, cb, pr.seg, rs, eids, ent);
-         for (const RubberContact::StepPiece &e : ent)
-         {
-            if (e.d > 0.0)
-               continue;
-            h.en.Fit(h.ne + 1);
-            HitEntryOf(h.en[h.ne++], e.d, e.n, cb, R, dn, fr);
-         }
+         PartStepEntries(o, R, cb, pr.seg, rs, ids, heldIds, PartFrame { E, dn, fr, V3(), V3(1.0, 0.0, 0.0) }, h);
          if (ProbeNoteOn())
             snprintf(probeNote, sizeof probeNote, "table nodes %s feature %d -> depth %.4g um n (%.3f %.3f %.3f) slope %.4g patches %d entries %d", pressed ? "pressed" : "open", deep,
                      h.delta * 1e6, nb.x, nb.y, nb.z, h.c[0].slope * h.grad, h.npat, h.ne);

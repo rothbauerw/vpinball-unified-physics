@@ -259,6 +259,7 @@ namespace GroupStep
       // contact identity 2b-3 (contact_identity 1): FrictionGroups' calls and those on an item with contacts (target 0); accepted steps with contact groups, the groups summed and
       // the most in one step; patches holding pieces of two contacts, pressed patches in none and the deepest (m); at the events (ContactListAccept) the books' springs: events,
       // those that rose, the largest rise (any match, J) and the losses booked (J)
+      long fgSlide = 0;   // part_contacts (brief_slides): FrictionGroups' calls on a translating mesh's item (one column, no spin)
       long fgCalls = 0, fgCid = 0, cidSteps = 0, cidGroups = 0, cidGroupsMax = 0, cidTwo = 0, cidNone = 0, cidEvents = 0, cidRises = 0;
       double cidNoneD = 0.0, cidRiseMax = -1e300, cidLossJ = 0.0;
       // contact identity 2b-3b (brief_cidp2b3b): born groups (pressed patches in no contact, grouped among themselves) summed over the accepted steps with contact groups and the
@@ -913,6 +914,9 @@ namespace GroupStep
       // work (CompactOn); piece 2 (brief_held2.md): a fixed surface pressing nothing at the start
       // answers open with no read while the trial stays within its start gap (CompactBegin). false = today's reads
       bool compactContact = true;   // default on while tested (step 3a pieces 1, 2, 2b; DevelopmentRules 6)
+      // partContacts ([Contact] part_contacts, ContactSettings::partContacts; brief_slides): true = a translating mesh's item (one translating column, SlideMesh) takes contact
+      // identity's per-contact friction (cidF) and its contacts are formed and matched at events (ContactListAccept) in its rest frame (Shape::RestCentre); false = 793d562f7
+      bool partContacts = true;   // default on while tested
       // hitEvent ([Contact] hit_event; runs/2026-11-23-long-step/design.md 3.11 F1-F4): a predicted touch ends the group step at gap 0 (ChooseStep, TouchEnd); its hit is stepped
       // through as an event (EventRun: the whole group at tc / hitPoints per point, no step choice inside, a touch inside landed on its point and joined) until every member is open
       // or lasting; hit or lasting judged only at touches and event ends (JudgeItem); an open contact sets a step only by its predicted touch, a closed one by no clock.
@@ -11230,8 +11234,16 @@ namespace GroupStep
             V3 rcBody;
             const bool hingeCol = nq == 1 && !slideCol && shape[it.s] != nullptr && shape[it.s]->RestCentre(A.c, nullptr, rcBody);
             const bool pfPath = !pr && (nq == 0 || slideCol || hingeCol) && (h0.npat > 0 || h1.npat > 0);
+            // contact identity 2b-3 (ContactIdentityDesign 5.4; brief_cidp2b3): a fixed static surface with contacts (Item::cl, formed and matched at events) takes each contact as
+            // its own friction group (CidGroups: the patches holding its surfaces, filled as FrictionGroups fills a group, FillGroup; its load on its own path, GroupLoad; its memory
+            // on the contact, CidMemory), one contact too: never FrictionGroups' grouping, link windows, B-lin or the piece memory. 2b-3b: a pressed patch in no contact is in a
+            // born group (CidGroups), its stretch from zero; an item whose reads carry pressed nodes (a surface read by its features: it forms contacts at events) with an empty
+            // list (a first touch) takes this path too, its patches all born. A surface whose reads carry no nodes (a static tube) forms no contacts: FrictionGroups, as today.
+            // part_contacts (brief_slides): a surface its part translates along one column (slideCol) the same, its groups' centres in its rest frame (below) and each group's
+            // column speed its own (GF.Vg: the column's point speed, no spin)
+            const bool cidF = set.contactIdentity && (!it.cl.empty() || h0.nn > 0 || h1.nn > 0 || hm.nn > 0) && !pr && (nq == 0 || (set.partContacts && slideCol));
             V3 fc0 = A.c, fc1 = b1[it.a].c, fcm = bm[it.a].c;   // (a static surface: the world centres)
-            if (pfPath && nq > 0)
+            if ((pfPath || cidF) && nq > 0)
             {
                const Shape *const shR = shape[it.s];
                const int pR = shR->part;
@@ -11245,17 +11257,12 @@ namespace GroupStep
             }
             // compact_contact: one piece pressed at the start, the same at the end: FrictionGroups' one group (its start patch pressed), B-lin off by its own rule (one piece),
             // no GroupMemory (no groups carried: CompactBegin), so none of them runs; the !multiF fill below is the group, and fgEnd / gStart / joins are not read for it
-            // contact identity 2b-3 (ContactIdentityDesign 5.4; brief_cidp2b3): a fixed static surface with contacts (Item::cl, formed and matched at events) takes each contact as
-            // its own friction group (CidGroups: the patches holding its surfaces, filled as FrictionGroups fills a group, FillGroup; its load on its own path, GroupLoad; its memory
-            // on the contact, CidMemory), one contact too: never FrictionGroups' grouping, link windows, B-lin or the piece memory. 2b-3b: a pressed patch in no contact is in a
-            // born group (CidGroups), its stretch from zero; an item whose reads carry pressed nodes (a surface read by its features: it forms contacts at events) with an empty
-            // list (a first touch) takes this path too, its patches all born. A surface whose reads carry no nodes (a static tube) forms no contacts: FrictionGroups, as today
-            const bool cidF = set.contactIdentity && (!it.cl.empty() || h0.nn > 0 || h1.nn > 0 || hm.nn > 0) && !pr && nq == 0;
             const int ngF = cidF ? CidGroups(it, h0, h1, hm, fc0, fc1, fcm, Rec(k).links) : cpt ? 1 : pfPath ? FrictionGroups(h0, h1, hm, fc0, fc1, fcm, k) : 0;
             if (set.contactIdentity && !cidF && !cpt && pfPath)   // (counters: FrictionGroups' calls, and those on an item with contacts: 0 by the rule above)
             {
                pieceStats.fgCalls++;
                pieceStats.fgCid += it.cl.empty() ? 0 : 1;
+               pieceStats.fgSlide += slideCol ? 1 : 0;   // (part_contacts: those on a translating mesh's item; 0 with part_contacts 1)
                if (fgEv.size() < (size_t)ni)
                   fgEv.resize(ni, -1);
                fgEv[k] = evalSerial;   // (ContactListAccept: an item forming contacts after a FrictionGroups step, counted)
@@ -12231,7 +12238,7 @@ namespace GroupStep
                      {
                         be.emplace_back();
                         ContactList::Entry &e = be.back();
-                        CidBornEntry(h0, h1, hm, g, b1[it.a].c, e);
+                        CidBornEntry(h0, h1, hm, g, fc1, e);   // (the end centre in the frame its nodes are in: a static surface's world, a slide mesh's rest frame at qEnd)
                         e.xi = Gg.xi1;
                         e.ra = Gg.ra1;
                         e.kt = Gg.k1;
@@ -15016,7 +15023,7 @@ namespace GroupStep
          for (int k = 0; k < ni; k++)
          {
             Item &it = item[k];
-            if (it.b >= 0 || it.s < 0 || shape[it.s] == nullptr || shape[it.s]->part >= 0)
+            if (it.b >= 0 || it.s < 0 || shape[it.s] == nullptr || (shape[it.s]->part >= 0 && !set.partContacts))
                continue;
             if (k < (int)cidSt.size() && cidSt[(size_t)k].ev == evalSerial)   // (2b-3: the accepted Eval ran this item's contact groups)
             {
@@ -15071,12 +15078,17 @@ namespace GroupStep
             const double s0 = it.touching ? it.ShearE(dB) : 0.0, r0 = it.touching && roll ? it.RollE(dB) : 0.0;
             cur.clear();
             k0.clear();
+            // the ball's centre in the frame the end read's nodes are in (part_contacts): a part's rest frame where it has one, where the part is now (the accepted end, as the end
+            // read's trial qEnd: Shape::RestCentre), else the world's
+            V3 cEnd = ball[it.a].c, cRest;
+            if (shape[it.s]->RestCentre(ball[it.a].c, nullptr, cRest))
+               cEnd = cRest;
             if (w != nullptr)
             {
-               ContactList::Form(w->nd, w->nn, w->lk, w->nl, ball[it.a].c, cur);
+               ContactList::Form(w->nd, w->nn, w->lk, w->nl, cEnd, cur);
                CidStartK(law[k], *w, cur, k0);
             }
-            const ContactList::Counts n = ContactList::Match(it.cl, cur, ball[it.a].c, Rec(k).links, &k0);   // (continuity only onto a linked surface: the record's held set's links)
+            const ContactList::Counts n = ContactList::Match(it.cl, cur, cEnd, Rec(k).links, &k0);   // (continuity only onto a linked surface: the record's held set's links)
             if (tf != nullptr && (n.ended > 0 || !cur.empty()))
             {
                fprintf(tf, "%u,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,", phaseMs, it.a, shape[it.s]->Name().c_str(), (int)cur.size(), n.same, n.kept, n.join, n.split, n.point, n.born, n.ended);
