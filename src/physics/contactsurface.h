@@ -190,21 +190,11 @@ public:
    // feature read off) and the ball's feature list of it this cycle with the query's centre c0 and travel bound reach (HeldMeshList; null: none). The path itself (the chooser
    // CoreSurf::HeldSetReach, the round's CoreSurf::HeldMeshRead) is GroupStep::Shape's (contactsystem.cpp SurfaceShape). HeldStepPieces: StepPieces over the held features alone
    // (the step start of a held record, heldplan piece B)
-   // a static tube (brief_heldB; its own held read until P1a2): HeldQuery: the ball's query this cycle, its centre c0 and travel bound reach (false: none). HeldSet: the held
-   // set (id * 4 + role, TubeHeldSet) with c0 and reach; the list's length, -1 none (held cleared). HeldProbePatches: the held read at c (BarsTubeHeld); overlap false: none presses
    virtual const CoreSurf::Object *HeldMesh(double & /*rho*/) const { return nullptr; }
    virtual const std::vector<int> *HeldMeshList(const SurfaceContact & /*it*/, RubberContact::V3 & /*c0*/, double & /*reach*/) const { return nullptr; }
-   virtual bool HeldQuery(const SurfaceContact & /*it*/, RubberContact::V3 & /*c0*/, double & /*reach*/) const { return false; }
-   virtual bool HeldTube() const { return false; }   // (brief_heldB: a static tube's held record, the check's source)
-   virtual int HeldSet(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, std::vector<int> &held, RubberContact::V3 & /*c0*/, double & /*reach*/) const
-   {
-      held.clear();
-      return -1;
-   }
+   virtual bool HeldTube() const { return false; }   // (brief_heldB: a static rubber's held record: VPX_COMPACT_CHECK's 'source tube' class)
    virtual void HeldStepPieces(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, const RubberContact::V3 & /*c*/, int /*seg*/, const RubberContact::RidgeStart & /*rs*/,
                                const std::vector<int> & /*held*/, std::vector<RubberContact::StepPiece> &out) const { out.clear(); }
-   virtual RubberContact::TubeProbe HeldProbePatches(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, const RubberContact::V3 & /*c*/, const std::vector<int> & /*held*/,
-                                                     std::vector<RubberContact::TubeProbe> & /*out*/) const { return RubberContact::TubeProbe(); }
    // local_hit (runs/2026-12-04-localhit build 2): every face the ball can press while its centre moves up to reach from c lies in ONE plane, whose normal is n (the held
    // plane of a local hit). False: not one plane, or unknown (not a static mesh, no query, the query's room short of reach)
    virtual bool OnePlane(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, const RubberContact::V3 & /*c*/, double /*reach*/, const RubberContact::V3 & /*n*/) const { return false; }

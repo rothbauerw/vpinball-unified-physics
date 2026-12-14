@@ -443,7 +443,7 @@ namespace CoreSurf
       // build 3 (runs/2026-12-13-lead29/brief_b3.md): a hinge part's side table (HingeGroup::Part::BuildTables, in its body frame): partTable set (its pressed nodes and held links
       // only under [Contact] pressed_all, as a rubber's); line, per edge: 1 a shared line (two touchable elements' common stretch: read in its hump role only, made wherever it presses,
       // order 1, linked to its owners lineOwn (feature ids, -1 none)); nbOf, per feature: its two merge-tree neighbours (feature ids, -1 none; a wire its end joints, a joint its
-      // first two wires: today's pieceNb). All empty / false on every other table (their reads unchanged bit for bit)
+      // first two wires: the old bars read's rule). All empty / false on every other table (their reads unchanged bit for bit)
       bool partTable = false;
       bool plate = false;          // (fix a: a hinge side with a plate face or a shared line: its patches not written, today's rule)
       std::vector<int> ownerOf;    // (fix c: per feature its owner as a line names it: a plate quad's region, outline edges and corners -> that region; else -1, itself)
@@ -2819,8 +2819,8 @@ namespace CoreSurf
    // ---- build 1 (runs/2026-12-13-lead29/brief_b1.md): a rubber's (static tube's) shape table, beside BuildTube: pts the centreline as the host reads it (ContactSurfaceHost m_ptsSI;
    // a closed ring repeats its first point at the end, the two one joint: BarsTube's rule), r the tube radius. vtx the joints; edges the segments i -> i + 1 (no regions: a free line);
    // corners the joints (a ring's point n - 1 is joint 0); links cOff / cEdge from the polyline (corner j: its segments j - 1, j); every feature rounded r; per edge the tube's
-   // bend data from TubePre (the same arithmetic as ProbeTube's); the box tree as a mesh's. No faces: nothing of the mesh's checks reads it. Nothing in play reads it (build 1:
-   // VPX_TUBE_TABLE_CHECK compares its read with the tube's)
+   // bend data from TubePre (the same arithmetic as ProbeTube's); the box tree as a mesh's. No faces: nothing of the mesh's checks reads it. The rubber's one read in play
+   // (build 2: ContactSurfaceHost::RubberTable)
    inline void BuildRubberFeatures(Object &o, const std::vector<V3> &pts, const double r)
    {
       const int n = (int)pts.size();
@@ -3930,8 +3930,6 @@ namespace CoreSurf
    // held read for any number of features (runs/2026-12-11-cup-cost/heldplan.md 3, piece A): a held feature's role, the node kind it makes in FeatureRead, in the read's node order
    // (regions, edges, corners, then humps; grooves and curves are never held). Packed into a record's list as id * 4 + role
    enum HeldRole { kHeldRegion = 0, kHeldEdge = 1, kHeldCorner = 2, kHeldHump = 3 };
-   // (brief_heldB: a static tube's record takes the same kinds, its segments line nodes and its joints point nodes: RubberContact::TubeHeldRole)
-   static_assert(kHeldEdge == RubberContact::kTubeHeldSeg && kHeldCorner == RubberContact::kTubeHeldJoint, "one record's node kinds");
    // feature i's node at c in its role (FeatureRead's per-kind arithmetic, the one copy: the full read calls it after its tests, the held read with none): false where the read
    // drops it (a region, edge or corner: dist >= R or <= 1e-12; a hump: dist <= 1e-12 or not pressed). dv: c less the nearest point (an edge's, a corner's, a hump's)
    inline bool FeatNodeAt(const Object &o, const int i, const int role, const V3 &c, const double R, RubberContact::BarNode &nd, V3 &dv)
@@ -4025,7 +4023,7 @@ namespace CoreSurf
       e1 = L.cEdge[(size_t)L.cOff[(size_t)k] + 1] - NR;
       return ft.edges[(size_t)e0].ra < 0 && ft.edges[(size_t)e1].ra < 0 && !ft.IsLine(e0) && !ft.IsLine(e1);
    }
-   // build 3: a hinge's shared line i pressing (its hump node nd) appended, linked to each owner's node already made (the hump first, as a crease's: today's barPairs)
+   // build 3: a hinge's shared line i pressing (its hump node nd) appended, linked to each owner's node already made (the hump first, as a crease's: the old bars read's links)
    inline void LineNode(const Features &ft, const int i, const RubberContact::BarNode &nd, std::vector<RubberContact::BarNode> &nodes, std::vector<int> &nodeFeat,
                         std::vector<std::pair<int, int>> &adj)
    {
@@ -4917,7 +4915,7 @@ namespace CoreSurf
          {
             BuildTube(o, *x.pts, x.tubeR);
             const auto fa = std::chrono::steady_clock::now();
-            BuildRubberFeatures(o, *x.pts, x.tubeR);   // build 1: its shape table (read only by VPX_TUBE_TABLE_CHECK)
+            BuildRubberFeatures(o, *x.pts, x.tubeR);   // build 1: its shape table (its read in play, build 2)
             o.feat.buildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fa).count();
             w.rubberMs += o.feat.buildMs;
          }

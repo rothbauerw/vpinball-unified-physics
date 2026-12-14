@@ -532,7 +532,7 @@ namespace GroupStep
    // Shape::HeldSet: every listed feature within R + reach of c0; no count limit, its storage reused by the record), c0 and gap2 = reach^2 the ball's query centre and travel
    // bound that cycle; H an open record's start read; heldNow: this Eval's end and mid reads were both held (CompactOn; not the record's state)
    // links (contact identity 2b-1 matching by adjacency, brief_cidp2b1m): the held set's links (ContactList::HeldLinks, built with held; empty where held is), read by the contacts' matching
-   // hinge (brief_wireB): the frame tag, a hinge's wire shape (Shape::HeldWire): c0 and the held set in its body frame (RestCentre), its pieces' ids and roles (HingeGroup::Part::HeldSet)
+   // hinge (brief_wireB): the frame tag, a hinge side (Shape::HeldWire): c0 and the held set in its body frame (RestCentre), its table's feature ids and roles (CoreSurf::HeldSetReach)
    struct CompactRec { bool on = false, open = false, openEnd = false, touch = false, heldNow = false, hinge = false; Hit H; V3 c0; double gap2 = 0.0, R = 0.0; std::vector<int> held; std::vector<std::pair<int, int>> links; };
    // peak_slope (plan runs/2026-11-22-per-peak 2.5a): the merged depth's Hessian for a level form of peaks and passes, e = s25^0.4, s25 = sum s_i d_i^2.5:
    // H = (M - 1.5 e^0.5 gm gm^T) / e^1.5, M = sum s_i (1.5 d_i^0.5 n_i n_i^T - d_i^1.5 (I - n_i n_i^T - t_i t_i^T) / r_i) (r_i = 0: n_i does not turn; t_i a line piece's axis), gm the merged depth's gradient on
@@ -676,7 +676,7 @@ namespace GroupStep
 
    // plan step 2b (runs/2026-12-08-surface-split/brief_step2b.md): a per-ball list that carries its own completeness: the feature (piece) ids, the query centre c0 (a
    // translating mesh: its rest frame at the cycle start) and radius r it is complete for (RubberContact::ListReach: Complete(c, R), the list; else the tree). r < 0: exact
-   // pieces, no centre. A hinge's wire shape read as bars and joints (brief_wireB): c0 its body-frame centre at the cycle's reference
+   // pieces, no centre. A hinge side's table (brief_wireB): c0 its body-frame centre at the cycle's reference
    // angle, r = R + reach + the part's swing (CycleNear's), the held record's query only (its reads take the ids, exact pieces)
    struct NearList : RubberContact::ListReach
    {
@@ -709,12 +709,12 @@ namespace GroupStep
       virtual bool FixedSurface() const { return false; }
       // compact_contact, the held read for any number of features (brief_heldA2: the set taken once per cycle): a static mesh read by its features. HeldQuery: the ball's query
       // this cycle, its centre c0 and travel bound reach (false: none). HeldSet: the held set (held: id * 4 + role, every listed feature within R + reach of c0) with c0 and
-      // reach (ContactSurface::HeldSet); the list's length, -1 none. HeldRead: Probe's answer at c over the held set (ContactSurface::HeldProbePatches, then Probe's own tail);
+      // reach (CoreSurf::HeldSetReach); the list's length, -1 none. HeldRead: Probe's answer at c over the held set (CoreSurf::HeldMeshRead, then Probe's own tail);
       // false: no held feature presses at c (the caller reads in full). HeldStartEntries: StartEntries over the held features alone (heldplan piece B)
       // brief_heldC (user 2026-12-11): a slide mesh read by its features (HeldSlide) takes the same held read at its rest-frame centre (RestCentre): its query is its cycle list
       // l (c0 the list's rest-frame centre, reach its margin less R: the part's own slide move in the cycle included), HeldRead reads at its part's trial coordinates (trial)
-      // brief_heldB (user 2026-12-11): a static tube (a rubber's centreline, not a cord band) takes the same record, its segments and joints as nodes (HeldTube: the check's source)
-      // brief_wireB (user 2026-12-13): a hinge's wire shape read as bars and joints (HeldWire) takes the same record in its body frame (RestCentre), its query its cycle list l
+      // brief_heldB (user 2026-12-11): a static rubber (not a cord band) takes the same record over its shape table (HeldTube: the check's source class 'tube')
+      // brief_wireB (user 2026-12-13): a hinge side's table (HeldSlide; HeldWire: its turning frame, CompactOn's hinge tag) takes the same record in its body frame (RestCentre), its query its cycle list l
       // (c0 the list's body-frame centre, reach its room less R: the cycle's travel plus the part's swing), HeldRead at the part's trial angle (trial)
       virtual bool HeldSlide() const { return false; }
       virtual bool HeldTube() const { return false; }
@@ -3084,7 +3084,7 @@ namespace GroupStep
             "item:massless cols+clamp trace", "item:Jacobian rows", "Eval:post-loop(massless E,carried)", "Eval:parts' own Eval", "Eval:residual rows+rest",
             "probe:head(Probe(item) wrapper,ProbeSeg clears,part probe)", "probe:near lookup(FinderInside,FinderTable,NearLists)", "probe:face distance loop(ProbeTriangles)",
             "probe:one-face/cutB tests+face pass(bar nodes)", "probe:edge pass(edge nodes,adj)", "probe:merge(MergeBars: union,levels,peaks)",
-            "probe:patch build(Finish,patches,pieces,geo)", "probe:tube(ProbeSegs,BarsTube)", "probe:tail(HitPatches,peaks copy)" };
+            "probe:patch build(Finish,patches,pieces,geo)", "probe:tube(BarsTube)", "probe:tail(HitPatches,peaks copy)" };
          return s >= 0 && s < epN ? nm[s] : "?";
       }
       struct EvProf
@@ -5991,10 +5991,10 @@ namespace GroupStep
          // point of the surface is farther than R from c and the read presses nothing: its answer is open with no read (Eval takes it off on d1, dm <= 0, as the full read's).
          // The end gap's value is read by touch prediction (ChooseStep's HermiteDips on gEnd = -d1): an item with a prediction this step keeps its end read (openEnd false)
          // brief_heldC: a slide mesh read by its features (Shape::HeldSlide) as a fixed surface, in its rest frame (HeldC): its one column (n . a) is its read's, unchanged
-         // brief_wireB: a hinge's wire shape read as bars (Shape::HeldWire) the same, in its body frame (HeldC); its one column (the angle's) is its read's, unchanged
+         // brief_wireB: a hinge side's table (HeldSlide; Shape::HeldWire: its turning frame) the same, in its body frame (HeldC); its one column (the angle's) is its read's, unchanged
          const bool slide = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->HeldSlide();
          const bool wire = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->HeldWire();
-         const bool src = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && (shape[it.s]->part < 0 || slide || wire) && h0.nc == (slide || wire ? 1 : 0);
+         const bool src = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && (shape[it.s]->part < 0 || slide) && h0.nc == (slide ? 1 : 0);   // (a hinge side's table: slide too)
          r.hinge = src && wire;
          if (src && !it.touching && h0.delta < 0.0 && h0.delta > -1.0 && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on))
          {
@@ -6234,7 +6234,7 @@ namespace GroupStep
       // brief_heldC: source 'slide' (a slide mesh's record, its read at the trial's coordinates q: qEnd, qMid; null where they are) counted apart from the fixed surfaces' ('static');
       // brief_heldB: source 'tube' (a static tube's record: Shape::HeldTube) apart too
       // brief_wireB: source 'wire' (a hinge's wire shape: Shape::HeldWire) apart too; its reference reads the list the full read takes there (Probe's rule; a written step start's:
-      // the list of the attempt that wrote it, written), and its entries (ProbeBars writes them in every read) are compared at every read as at a step start
+      // the list of the attempt that wrote it, written), and its entries (the hinge's table read writes them in every read) are compared at every read as at a step start
       void CompactCheck(const Item &it, const Ball *bs, const Hit &hc, const char *where, const int cls, const bool entriesIn = false, const double *const q = nullptr, const bool written = false) const
       {
          static std::atomic<long long> nChk { 0 }, nMiss { 0 }, nOpen { 0 }, nCls[4][4], nMissCls[4][4];
@@ -9015,7 +9015,7 @@ namespace GroupStep
                if (CompactCheckOn())
                   CpTally(2, pfMs);
             }
-            if (CompactCheckOn() && it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && (shape[it.s]->part < 0 || shape[it.s]->HeldSlide() || shape[it.s]->HeldWire()))
+            if (CompactCheckOn() && it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && (shape[it.s]->part < 0 || shape[it.s]->HeldSlide()))
                CpTally(1, pfMs);   // (a fixed surface's or a slide mesh's full read pair, below)
          }
          PhaseScope ps(Clock().cur == phEvalRest ? phProbeEval : phProbeOther);
@@ -11122,7 +11122,7 @@ namespace GroupStep
             const bool slideCol = nq == 1 && hm.c[0].w[0] == 0.0 && hm.c[0].w[1] == 0.0 && hm.c[0].w[2] == 0.0;
             // P3 (runs/2026-11-23-hinge-patch q0..q4; wireplan 3a): also a hinge side read as bars and joints (one rotating column), keyed on the hinge read itself: its shape has
             // a body frame (RestCentre: only a hinge side today), so a rotating part that someday writes patches in another frame (a bat, a disc) does not take this path unnoticed
-            // (turnplan 4); its patches and their geometry in the body frame (ProbeBars); one group: today's arithmetic
+            // (turnplan 4); its patches and their geometry in the body frame (ProbeTable); one group: today's arithmetic
             V3 rcBody;
             const bool hingeCol = nq == 1 && !slideCol && shape[it.s] != nullptr && shape[it.s]->RestCentre(A.c, nullptr, rcBody);
             const bool pfPath = !pr && (nq == 0 || slideCol || hingeCol) && (h0.npat > 0 || h1.npat > 0);
@@ -11167,7 +11167,7 @@ namespace GroupStep
             if (ngF > 0 && !cpt && !cidF && LevelOn(L))
                for (int g = 0; g < ngF; g++)
                   BLinGroup(L, h0, h1, g, fc0, fc1, blS[g]);
-            if (ngF > 0 && LevelOn(L) && nq > 0 && hingeCol)   // P3 code 2: a wire shape's pieces are in the body frame (ProbeBars), so B-lin's slopes are too: turned to world at the
+            if (ngF > 0 && LevelOn(L) && nq > 0 && hingeCol)   // P3 code 2: a wire shape's pieces are in the body frame (ProbeTable), so B-lin's slopes are too: turned to world at the
             {                                                            // end angle, v_j = s . (RestCentre(c1 + e_j) - RestCentre(c1)) (the frame's rows; no slope on the angle's column, as SlideMesh)
                const Shape *const shR = shape[it.s];
                const double *const mvE = (const double *)qEnd + coordOff[shR->part];

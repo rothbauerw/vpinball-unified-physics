@@ -2476,41 +2476,27 @@ struct ContactSystemImpl
          return mp != nullptr && HeldMesh(rho, false) != nullptr;
       }
       bool HeldTube() const override { return mp == nullptr && r != nullptr && r->HeldTube(); }   // (compact_contact: a static tube, brief_heldB)
-      bool HeldWire() const override { return mp != nullptr && mp->GroupHeldWire(surface); }   // (compact_contact: a hinge's wire shape read as bars, brief_wireB)
-      // compact_contact: the ball's query this cycle: a feature-read mesh's its list's (HeldMeshList); a static tube's its finder query (brief_heldB, its segment list); a
-      // hinge's wire shape its cycle list l (brief_wireB: body-frame centre, room less R: travel plus the part's swing)
+      bool HeldWire() const override { return mp != nullptr && mp->GroupHeldWire(surface); }   // (compact_contact: a hinge side, its turning frame, brief_wireB)
+      // compact_contact: the ball's query this cycle: a feature-read mesh's its list's (HeldMeshList: a static mesh's or rubber's finder list, a slide's or hinge side's cycle
+      // list l); false: none
       bool HeldQuery(V3 &c0, double &reach, const GroupStep::NearList *const l) const override
       {
          double rho = 0.0;
-         if (HeldMesh(rho, false) != nullptr)
-            return HeldMeshList(l, c0, reach) != nullptr;
-         if (mp == nullptr)
-            return r->HeldQuery(*it, c0, reach);
-         if (l == nullptr || !HeldWire())
-            return false;
-         c0 = l->c0;
-         reach = l->r - bs.R;
-         return true;
+         return HeldMesh(rho, false) != nullptr && HeldMeshList(l, c0, reach) != nullptr;
       }
       // the held set for the cycle. The one path's chooser for a feature-read mesh (CoreSurf::HeldSetReach: every listed feature within R + reach of c0, a hump, its links;
-      // the list's length, -1 none): a fixed mesh's links (contact identity 2b-1), a slide's none (as before: its contact identity is P1d's). A static tube's and a hinge's
-      // wire shape's their own (P1a2)
+      // the list's length, -1 none): a fixed mesh's links (contact identity 2b-1), a moving part's none (as before: its contact identity is P1d's)
       int HeldSet(std::vector<int> &held, V3 &c0, double &reach, const GroupStep::NearList *const l) const override
       {
          held.clear();
          double rho = 0.0;
-         if (const CoreSurf::Object *const o = HeldMesh(rho, false))
-         {
-            const std::vector<int> *const ids = HeldMeshList(l, c0, reach);
-            if (ids == nullptr || !CoreSurf::HeldSetReach(*o, c0, bs.R, reach, ids, held, mp == nullptr && (o->feat.freeEdges == 0 || ContactSettings::Get().pressedAll) ? &ContactList::HeldLinks() : nullptr))   // (build 2: a bare-edge object's (a rubber's) links only with pressed_all)
-               return -1;
-            return (int)ids->size();
-         }
-         if (mp == nullptr)
-            return r->HeldSet(bs, *it, held, c0, reach);
-         if (!HeldQuery(c0, reach, l))
+         const CoreSurf::Object *const o = HeldMesh(rho, false);
+         if (o == nullptr)
             return -1;
-         return mp->GroupHeldSet(surface, c0, bs.R, reach, l->ids, held);
+         const std::vector<int> *const ids = HeldMeshList(l, c0, reach);
+         if (ids == nullptr || !CoreSurf::HeldSetReach(*o, c0, bs.R, reach, ids, held, mp == nullptr && (o->feat.freeEdges == 0 || ContactSettings::Get().pressedAll) ? &ContactList::HeldLinks() : nullptr))   // (build 2: a bare-edge object's (a rubber's) links only with pressed_all)
+            return -1;
+         return (int)ids->size();
       }
       // the step start of a held record (heldplan piece B): StartEntries' entries over the held features alone (ContactSurface::HeldStepPieces), from Probe's answer h at c
       void HeldStartEntries(const V3 &c, const double, const std::vector<int> &held, GroupStep::Hit &h) const override
@@ -2519,15 +2505,15 @@ struct ContactSystemImpl
             return;
          EntriesOf(c, h, &held);
       }
-      // the held read (compact_contact, piece A): ProbeSeg's body with the read over the held set (ContactSurface::HeldProbePatches) in place of ProbePatches, the same tail;
+      // the held read (compact_contact, piece A): ProbeSeg's body with the read over the held set (CoreSurf::HeldMeshRead) in place of ProbePatches, the same tail;
       // false: no held feature presses at c (nothing written but the caller's resets)
       // the one held path's round (HeldReadDesign 2, P1a) for a feature-read mesh: c into its frame at the trial's coordinates (RestCentre: a slide's c - s a; a fixed mesh's
       // c), the held pieces' nodes and the one tail (CoreSurf::HeldMeshRead), then the frame's columns (a fixed mesh's ProbeTail; a slide's GroupHeldColumns, column n . a, and
-      // ProbeSeg's part fill). A static tube's and a hinge's wire shape's their own (P1a2). False: no held piece presses at c (the caller reads in full)
+      // ProbeSeg's part fill); a static rubber's and a hinge side's tables the same (P1a2). False: no held piece presses at c (the caller reads in full)
       bool HeldRead(const V3 &c, const double R, const std::vector<int> &held, GroupStep::Hit &h) const override
       {
          thread_local std::vector<TubeProbe> plist;
-         if (mp != nullptr)   // (ProbeSeg's part branch; a slide that is off, HeldMesh null at a round, reads none below: GroupHeldRead's default)
+         if (mp != nullptr)   // (ProbeSeg's part branch; a part that is off, HeldMesh null at a round, reads none below)
          {
             h.np = 0;
             h.one.s = 0.0;
@@ -2557,27 +2543,7 @@ struct ContactSystemImpl
             h.seg = -1;
             return true;
          }
-         if (mp != nullptr)   // a hinge's wire shape (brief_wireB; P1a2): its own held read at trial
-         {
-            if (!mp->GroupHeldRead(surface, c, R, trial, held, h))
-               return false;
-            h.rawReff = h.reff;
-            h.rawKb = h.kb;
-            h.rawKtb = h.ktb;
-            Held(h, R);
-            h.seg = -1;
-            return true;
-         }
-         RubberContact::PeakTerms().clear();   // a static tube (brief_heldB; P1a2): its own held read
-         RubberContact::OnePeak().s = 0.0;
-         ContactList::PressedNodes().nodes.clear();   // (contact identity 2b-1: a feature read writes its pressed nodes; every other read none)
-         ContactList::PressedNodes().links.clear();
-         const TubeProbe pr = r->HeldProbePatches(bs, *it, c, held, plist);
-         if (!pr.overlap)
-            return false;
-         ProbeTail(pr, plist, R, h);
-         h.seg = pr.seg;
-         return true;
+         return false;   // (not a feature-read mesh: a part that is off at a round, or no table; nothing presses)
       }
       bool OnePlane(const V3 &c, const double R, const double reach, const V3 &n) const override   // (local_hit build 2: a static surface's faces in reach one plane)
       {
@@ -3850,7 +3816,7 @@ struct ContactSystemImpl
             sh->Held(keptNow, g.ball[it.a].R);
          }
          GroupStep::CompactRec *held = nullptr;   // step 3a piece 3: the row's held record (compact_contact, a fixed surface, a slide mesh: brief_heldC, a hinge's wire shape: brief_wireB), ended by a settings reload or the ball placed
-         if (g.set.compactContact && (sh->mp == nullptr || sh->HeldSlide() || sh->HeldWire()))
+         if (g.set.compactContact && (sh->mp == nullptr || sh->HeldSlide()))
          {
             KeptHeld &kh = const_cast<SurfaceState &>(kept).held;
             if (kh.r == nullptr)

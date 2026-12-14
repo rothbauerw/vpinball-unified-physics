@@ -117,7 +117,7 @@ namespace HingeModel
          pr.reff = best.reff;
          return pr;
       }
-      // the push-out's read at any radius: the nearest piece's true depth over every surface: the deepest piece's own depth and normal (ProbeBars' deepD, deepN; wireplan 3g),
+      // the push-out's read at any radius: the nearest piece's true depth over every surface: the deepest piece's own depth and normal (ProbeTable's deepD, deepN; wireplan 3g),
       // not the merged depth, which at R + reach sums every piece in reach. A piece's depth is R - its distance (exact at any R)
       RubberContact::TubeProbe ProbeNearest(const V3 &c, const double R) const override
       {
@@ -134,7 +134,7 @@ namespace HingeModel
          for (int sf = 0; sf < gp.Surfaces(); sf++)
          {
             GroupStep::Hit h;
-            double d = -INFINITY;   // (the deepest piece's own depth and normal, ProbeBars)
+            double d = -INFINITY;   // (the nearest feature's own depth and normal, ProbeTable)
             V3 n;
             gp.ProbeSurface(sf, c, R, 0.0, h, &d, &n);
             if (surf < 0 || d > bestD)
@@ -162,13 +162,13 @@ namespace HingeModel
 
       // ---- the group's calls ----
       GroupStep::Part *GroupPart() override { return &gp; }
-      // build 3 ([Contact] tube_shared_read 1; runs/2026-12-13-lead29/brief_b3.md): the one held path takes the side's shape table in the body frame (GroupRestCentre: cb at the
+      // build 3 (runs/2026-12-13-lead29/brief_b3.md): the one held path takes the side's shape table in the body frame (GroupRestCentre: cb at the
       // trial angle; the read's rho 0: the rounding is the table's own); a round's read off (not collidable): none, the full read says so. After the round its extras
-      // (HingeGroup::Part::TableColumns). 0: none (today's GroupHeldSet / GroupHeldRead)
+      // (HingeGroup::Part::TableColumns).
       const CoreSurf::Object *GroupHeldMesh(const int surface, const bool round, double &rho) const override
       {
          rho = 0.0;
-         return !HingeGroup::Part::TableOn() || (round && !collidable) ? nullptr : &gp.Table(surface);
+         return round && !collidable ? nullptr : &gp.Table(surface);
       }
       void GroupHeldColumns(const int surface, const V3 &cr, const double *const trial, const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &plist, const double R,
                             GroupStep::Hit &h, const std::vector<int> &held) const override
@@ -190,7 +190,7 @@ namespace HingeModel
             h.ne = 0;     // (no entries either)
          }
       }
-      // patch_friction (P3): a wire shape's patch geometry is in the body frame (HingeGroup::Part::ProbeBars): the ball's centre there at the part's angle moved by move
+      // patch_friction (P3): a wire shape's patch geometry is in the body frame (HingeGroup::Part::ProbeTable): the ball's centre there at the part's angle moved by move
       bool GroupRestCentre(int, const V3 &c, const double *const move, V3 &out) const override
       {
          out = gp.BodyCentre(c, move != nullptr ? move[0] : 0.0);
@@ -212,22 +212,8 @@ namespace HingeModel
          gp.CycleNear(surface, c, R, reach, list.ids, n, &list.c0, &list.r);
          return true;
       }
-      // compact_contact (brief_wireB): a wire shape read as bars and joints takes the held record in its body frame (RestCentre): the held set from its cycle list
-      // (HingeGroup::Part::HeldSet), each read ProbeBars over it at the trial angle (ProbeHeld). Off (not collidable): none, the full read says so; none pressing: false
+      // compact_contact (brief_wireB): a hinge side takes the held record in its body frame (RestCentre); its rows' turning frame: CompactRec's hinge tag (GroupStep CompactOn)
       bool GroupHeldWire(int) const override { return true; }
-      int GroupHeldSet(const int surface, const V3 &c0, const double R, const double reach, const std::vector<int> &ids, std::vector<int> &held) const override
-      {
-         held.clear();
-         return gp.HeldSet(surface, c0, R, reach, ids, held);
-      }
-      bool GroupHeldRead(const int surface, const V3 &c, const double R, const double *const trial, const std::vector<int> &held, GroupStep::Hit &h) const override
-      {
-         if (!collidable)
-            return false;
-         gp.ProbeHeld(surface, c, R, trial != nullptr ? trial[0] : 0.0, held, h);
-         h.off = false;   // (as GroupProbe)
-         return h.delta > 0.0;
-      }
       int GroupCycleMisses(const int surface, const V3 &c, const double R, const double dq, const std::vector<int> &list) const override { return gp.CycleMisses(surface, c, R, dq, list); }
       double RegionDist(const V3 &c) const override { return gp.RegionDist(c); }   // (its bounding radius about its axis point, built from its pieces)
       double GroupPathMotion(int, const V3 &P, const double dLen, const double R, const double *const trial) const override { return gp.PathMotion(P, dLen, R, trial != nullptr ? trial[0] : 0.0); }

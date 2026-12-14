@@ -421,15 +421,8 @@ public:
    virtual const CoreSurf::Object *GroupHeldMesh(int, bool /*round*/, double & /*rho*/) const { return nullptr; }
    virtual void GroupHeldColumns(int, const V3 & /*cr*/, const double * /*trial*/, const RubberContact::TubeProbe &, const std::vector<RubberContact::TubeProbe> &, double, GroupStep::Hit &,
                                  const std::vector<int> & /*held*/) const {}
-   // brief_wireB: a hinge's wire shape read as bars and joints (GroupHeldWire) takes its own held set and read in its body frame (contacthingepart.h; P1a2). GroupHeldSet: the
-   // held set from its cycle list's ids; the list's length, -1 none. GroupHeldRead: GroupProbe's pressed answer over the held set at trial; false: none presses, or off
+   // brief_wireB: a hinge side (GroupHeldWire) takes the held record in its turning body frame: its rows' column turns with the ball (GroupStep CompactOn's hinge tag)
    virtual bool GroupHeldWire(int) const { return false; }
-   virtual int GroupHeldSet(int, const V3 &, double, double, const std::vector<int> &, std::vector<int> &held) const
-   {
-      held.clear();
-      return -1;
-   }
-   virtual bool GroupHeldRead(int, const V3 &, double, const double *, const std::vector<int> &, GroupStep::Hit &) const { return false; }
    virtual int GroupCycleMisses(int, const V3 &, double, double, const std::vector<int> &) const { return 0; }                // (GroupStep::Shape::CycleMisses, check mode)
    // the part finder, the overlap check of free balls (ContactSystem CheckOverlaps): a lower bound on the distance from c to the part where it is now; each part its bounding
    // radius from its built pieces (group A: not Reach(), which carries margins). Here: none, always probed

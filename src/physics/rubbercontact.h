@@ -2562,7 +2562,7 @@ namespace RubberContact
       return LinkWinFinish([&](const double t) { const V3 c = c0 + m * t; return (c - SegNearest(p, q, c)).Length(); }, r, cand, nc, t0, t1);
    }
 
-   // A tube's nodes (BarsTube's per-node arithmetic, the one copy: the full read and the held read call it). S = R + rho. A joint at p: its point distance; a segment i: its foot
+   // A tube's nodes (BarsTube's per-node arithmetic). S = R + rho. A joint at p: its point distance; a segment i: its foot
    // inside (0, 1) and the distance to its line. False where the read makes no node (d = S - dist <= 0, or dist <= 1e-12)
    inline bool TubeJointNode(const V3 &c, const V3 &p, const double S, BarNode &nd)
    {
@@ -2587,56 +2587,12 @@ namespace RubberContact
       nd = { d, dv / dist, 0, dist, pre.t[i] * (1.0 / std::sqrt(pre.L2[i])) };
       return true;
    }
-   // compact_contact, the held read for a static tube (brief_heldB, user 2026-12-11): a record's held entries id * 4 + role, the node kinds of the faces' record
-   // (CoreSurf::HeldRole: a segment is a line node of radius rho, kHeldEdge; a joint a point node, kHeldCorner; a ring's joint 0 is its point n - 1 too)
-   enum TubeHeldRole { kTubeHeldSeg = 1, kTubeHeldJoint = 2 };
-   // the held set for one cycle: every listed segment (segs, index order) and joint whose distance from c0 is below lim = R + rho + reach (the cycle's travel bound), in BarsTube's
-   // node order: per held segment its joints i, i + 1 not yet held, then the segment. Exact: a node presses only within S of the centre c (its distance, 1-Lipschitz in c), so at
-   // every c within reach of c0 no node off the set presses, and a pressed joint's two segments are held (a segment is no farther than its joints). No count limit
-   inline void TubeHeldSet(const V3 *pts, const int n, const TubePre &pre, const V3 &c0, const double lim, const std::vector<int> &segs, std::vector<int> &held)
-   {
-      held.clear();
-      if (n < 2)
-         return;
-      const bool ring = pts[0].x == pts[n - 1].x && pts[0].y == pts[n - 1].y && pts[0].z == pts[n - 1].z;
-      const int nv = ring ? n - 1 : n;
-      thread_local std::vector<char> mark;   // (by joint: held; cleared after)
-      if (mark.size() < (size_t)nv)
-         mark.resize((size_t)nv, 0);
-      const double lim2 = lim * lim;
-      for (const int i : segs)
-      {
-         const double s = pre.L2[i] > 0.0 ? std::min(std::max((c0 - pts[i]).Dot(pre.t[i]) / pre.L2[i], 0.0), 1.0) : 0.0;
-         const V3 dv = c0 - (pts[i] + pre.t[i] * s);
-         if (!(dv.Dot(dv) < lim2))
-            continue;
-         for (int j : { i, i + 1 })
-         {
-            if (j >= nv)
-               j = 0;
-            const V3 dj = c0 - pts[j];
-            if (mark[(size_t)j] == 0 && dj.Dot(dj) < lim2)
-            {
-               mark[(size_t)j] = 1;
-               held.push_back(j * 4 + kTubeHeldJoint);
-            }
-         }
-         held.push_back(i * 4 + kTubeHeldSeg);
-      }
-      for (const int x : held)
-         if ((x & 3) == kTubeHeldJoint)
-            mark[(size_t)(x >> 2)] = 0;
-   }
-
    // A tube (centreline pts, n points; a closed ring repeats its first point at the end, the two are one joint): the pieces are the segments' inside nearest points and the joints.
    // One peak: ProbeTube's result unchanged. More: the level form above, reff and the nearest point kept from the deepest (held reff, piece 2).
-   // segs, pr0 (shared_finder P5): the segments to read, in index order, and their probe (ProbeTube's result, given by the caller); null: all, probed here
-   // held (brief_heldB): a held record's entries (TubeHeldSet) in place of segs: each held node by its own code (TubeJointNode, TubeSegNode), no segment cull, the same
-   // adjacency and tail; pr0 then the probe over the held segments (BarsTubeHeld)
-   inline TubeProbe BarsTube(const BallSI &ball, const V3 *pts, const int n, const double rho, const V3 &c, const TubePre &pre, const std::vector<int> *segs = nullptr,
-                             const TubeProbe *pr0 = nullptr, std::vector<TubeProbe> *patchesOut = nullptr, const std::vector<int> *held = nullptr)
+   // Its one user: a cord band's whole tube (ContactSurfaceHost::ProbeList; static rubbers read their shape table)
+   inline TubeProbe BarsTube(const BallSI &ball, const V3 *pts, const int n, const double rho, const V3 &c, const TubePre &pre, std::vector<TubeProbe> *patchesOut = nullptr)
    {
-      TubeProbe pr = pr0 != nullptr ? *pr0 : ProbeTube(ball, pts, n, rho, c, &pre);
+      TubeProbe pr = ProbeTube(ball, pts, n, rho, c, &pre);
       bool pcs = false;   // patch_friction: the patch pieces written (else one() takes the probe's nearest piece)
       const auto one = [&]() {   // patch_contacts: one patch (or none): today's answer is its single entry
          if (patchesOut != nullptr)
@@ -2661,7 +2617,7 @@ namespace RubberContact
       adj.clear();
       nodeSeg.clear();
       BarNode nd;
-      // segment i's node and links (both reads): its foot node linked to each pressed joint; none, and both joints pressed: the segment's depth runs from one joint to the
+      // segment i's node and links: its foot node linked to each pressed joint; none, and both joints pressed: the segment's depth runs from one joint to the
       // other without a peak inside, the joints touch along it
       const auto segment = [&](const int i, const int j0, const int j1) {
          if (TubeSegNode(c, pts, pre, i, S, nd))
@@ -2677,59 +2633,30 @@ namespace RubberContact
          else if (j0 >= 0 && j1 >= 0)
             adj.emplace_back(j0, j1);
       };
-      if (held != nullptr)   // the held read: each held node in the set's order (the full read's node order); a joint's node kept by its id for its segments' links
-      {
-         thread_local std::vector<int> heldJoint;   // (by joint: its node, -1 not held or not pressed; the held joints reset after)
-         if (heldJoint.size() < (size_t)nv)
-            heldJoint.resize((size_t)nv, -1);
-         for (const int x : *held)
+      jointNode.assign(nv, -2);   // -2 not looked at, -1 not pressed
+      const auto joint = [&](int j) {
+         if (j >= nv)
+            j = 0;
+         if (jointNode[j] == -2)
          {
-            const int id = x >> 2;
-            if ((x & 3) == kTubeHeldJoint)
+            jointNode[j] = -1;
+            if (TubeJointNode(c, pts[j], S, nd))
             {
-               if (TubeJointNode(c, pts[id], S, nd))
-               {
-                  heldJoint[(size_t)id] = (int)nodes.size();
-                  nodes.push_back(nd);
-                  nodeSeg.push_back(-(id + 1));
-               }
+               jointNode[j] = (int)nodes.size();
+               nodes.push_back(nd);
+               nodeSeg.push_back(-(j + 1));
             }
-            else
-               segment(id, heldJoint[(size_t)id], heldJoint[(size_t)(id + 1 >= nv ? 0 : id + 1)]);
          }
-         for (const int x : *held)
-            if ((x & 3) == kTubeHeldJoint)
-               heldJoint[(size_t)(x >> 2)] = -1;
-      }
-      else
+         return jointNode[j];
+      };
+      for (int i = 0; i + 1 < n; i++)
       {
-         jointNode.assign(nv, -2);   // -2 not looked at, -1 not pressed
-         const auto joint = [&](int j) {
-            if (j >= nv)
-               j = 0;
-            if (jointNode[j] == -2)
-            {
-               jointNode[j] = -1;
-               if (TubeJointNode(c, pts[j], S, nd))
-               {
-                  jointNode[j] = (int)nodes.size();
-                  nodes.push_back(nd);
-                  nodeSeg.push_back(-(j + 1));
-               }
-            }
-            return jointNode[j];
-         };
-         const int cnt = segs != nullptr ? (int)segs->size() : n - 1;
-         for (int k = 0; k < cnt; k++)
-         {
-            const int i = segs != nullptr ? (*segs)[k] : k;
-            const V3 dm = c - pre.mid[i];   // (the full read's cull: a segment whose sphere lies beyond S makes no node; the held set replaces it)
-            const double lim = S + pre.rad[i];
-            if (dm.Dot(dm) > lim * lim)
-               continue;
-            const int j0 = joint(i), j1 = joint(i + 1);
-            segment(i, j0, j1);
-         }
+         const V3 dm = c - pre.mid[i];   // (the cull: a segment whose sphere lies beyond S makes no node)
+         const double lim = S + pre.rad[i];
+         if (dm.Dot(dm) > lim * lim)
+            continue;
+         const int j0 = joint(i), j1 = joint(i + 1);
+         segment(i, j0, j1);
       }
       FoldSum sum;
       thread_local std::vector<PatchSum> patches;
@@ -2838,22 +2765,6 @@ namespace RubberContact
       }
       return pr;
    }
-   // the held read of a static tube (brief_heldB): ProbeTube over the held segments (their index order: the nearest, the full read's tie rule), then BarsTube over the held
-   // nodes. Equal to the full read wherever a held node presses (every pressing node is held, the nearest segment then among them); overlap false: none presses
-   inline TubeProbe BarsTubeHeld(const BallSI &ball, const V3 *pts, const int n, const double rho, const V3 &c, const TubePre &pre, const std::vector<int> &held,
-                                 std::vector<TubeProbe> *patchesOut)
-   {
-      thread_local std::vector<int> segs;
-      segs.clear();
-      for (const int x : held)
-         if ((x & 3) == kTubeHeldSeg)
-            segs.push_back(x >> 2);
-      const TubeProbe p0 = ProbeTube(ball, pts, n, rho, c, &pre, &segs);
-      if (!p0.overlap)
-         return TubeProbe();
-      return BarsTube(ball, pts, n, rho, c, pre, nullptr, &p0, patchesOut, &held);
-   }
-
    // The height of p above face A's plane, and its flat band (LinkFaces' cut B fold test; local_hit's one-plane test, ContactSurfaceHost::OnePlane): every stored coordinate is a
    // float32, rounded by at most 2^-24 of its size, so each vertex is off by at most dv = sqrt(3) 2^-24 M (M the largest coordinate size of A's vertices and p); the height of a
    // point above a plane through three such vertices is then off by at most dv (1 + |l0| + |l1| + |l2|), l the point's barycentric coordinates in the face

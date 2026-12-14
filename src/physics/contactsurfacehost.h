@@ -231,17 +231,14 @@ public:
    void StepPieces(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, int seg, const RubberContact::RidgeStart &rs, std::vector<RubberContact::StepPiece> &out) const override;   // step pieces (runs/2026-11-22-ringcap)
    void LinkWindows(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c0, const RubberContact::V3 &c1, std::vector<RubberContact::LinkWindow> &out) const override;   // link_windows (rule T)
    RubberContact::TubeProbe ProbePatch(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;
-   RubberContact::TubeProbe ProbePatches(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> &out, bool startPressed) const override;   // the patch list (BarsTriangles / BarsTube)
+   RubberContact::TubeProbe ProbePatches(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> &out, bool startPressed) const override;   // the patch list (the features' read; a cord band's BarsTube)
    RubberContact::TubeProbe ProbeList(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, std::vector<RubberContact::TubeProbe> *out, bool startPressed) const;   // ProbePatch's answer; out (optional): the patch list; startPressed: FeatureProbe's (StaticSurfaceDesign 11.3 rule c)
    double QueryRoom(const SurfaceContact &it, const RubberContact::V3 &c) const;   // local_hit (OnePlane): a static mesh's room in the ball's face query (-1 none)
    const CoreSurf::Object *HeldMesh(double &rho) const override;   // the one held path (HeldReadDesign 2, P1a): a static mesh's feature object and edge radius
    const std::vector<int> *HeldMeshList(const SurfaceContact &it, RubberContact::V3 &c0, double &reach) const override;   // its feature list this cycle (centre, travel bound)
-   bool HeldQuery(const SurfaceContact &it, RubberContact::V3 &c0, double &reach) const override;   // compact_contact (a static tube): the ball's query this cycle (centre, travel bound)
-   bool HeldTube() const override { return m_surface == nullptr && !CordModel(); }   // brief_heldB: a static tube (not a cord band)
-   int HeldSet(const RubberContact::BallSI &bs, const SurfaceContact &it, std::vector<int> &held, RubberContact::V3 &c0, double &reach) const override;   // compact_contact: a static tube's held set for the cycle (TubeHeldSet)
+   bool HeldTube() const override { return m_surface == nullptr && !CordModel(); }   // brief_heldB: a static rubber (not a cord band): VPX_COMPACT_CHECK's 'source tube' class
    void HeldStepPieces(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, int seg, const RubberContact::RidgeStart &rs, const std::vector<int> &held,
                        std::vector<RubberContact::StepPiece> &out) const override;   // the step-start entries over the held features (heldplan piece B)
-   RubberContact::TubeProbe HeldProbePatches(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, const std::vector<int> &held, std::vector<RubberContact::TubeProbe> &out) const override;   // a static tube's held read (BarsTubeHeld)
    bool OnePlane(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, double reach, const RubberContact::V3 &n) const override;   // local_hit build 2: the faces in reach one plane
    RubberContact::TubeProbe Probe(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;   // the nearest point of one surface contact (tube or faces)
    RubberContact::TubeProbe ProbeNearest(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c) const override;   // the same over the whole query list (push-out)
@@ -389,7 +386,7 @@ private:
    std::shared_ptr<RubberSurface> m_surface;   // a wall / primitive host: its faces (m_pts is then empty)
    int m_linkOver = 0;                         // edges on more than two faces, counted when the faces' shared edges are built at load (Link)
    int m_coreObj = -1;                         // static features piece 2: this mesh's object in CoreSurf::TheWorld().objs, set at FinderBuild (the compare mode's read; -1 none)
-   int m_tubeObj = -1;                         // build 1 (brief_b1): a static rubber's object (its shape table, BuildRubberFeatures) in CoreSurf::TheWorld().objs, set at FinderBuild; read only by VPX_TUBE_TABLE_CHECK (-1 none)
+   int m_tubeObj = -1;                         // build 1 (brief_b1): a static rubber's object (its shape table, BuildRubberFeatures) in CoreSurf::TheWorld().objs, set at FinderBuild; read in play (RubberTable; -1 none)
    mutable bool m_linkNoticed = false;        // that count reported (log and screen) at the first ball near the surface, once
    HitObject *m_eventCarrier = nullptr;        // see SetEventCarrier
    std::vector<Vertex3Ds> m_pts; // closed loop, last = first
@@ -403,10 +400,8 @@ private:
    const std::vector<int> &SegsFor(const SurfaceContact &it, const RubberContact::V3 &c, double need, double *covAt = nullptr) const;   // the ball's segments, every one within need of c among them (re-queried if not)
    void *SegQFor(const SurfaceContact &it, const RubberContact::V3 &c, double need) const;   // SegsFor's query (a TubeSegQ)
    const std::vector<int> &RubberFeatsFor(const CoreSurf::Object &o, const SurfaceContact &it, const RubberContact::V3 &c, double need, RubberContact::V3 &c0, double &room) const;   // build 2: SegsFor's list as shape-table features (c0, room: where it is complete)
-   const CoreSurf::Object *RubberTable() const;   // build 2 ([Contact] tube_shared_read 1): a static rubber's shape table read in play; null: today's tube read (key 0, a cord band, a mesh, no table)
-   RubberContact::TubeProbe ProbeSegs(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, double need, const std::vector<int> *&segs) const;   // ProbeTube's exact answer from the list
-   void TubeStepPieces(const RubberContact::BallSI &bs, const RubberContact::V3 &c, int seg, const std::vector<int> &segs, std::vector<RubberContact::StepPiece> &out) const;   // StepPieces' tube entries over segs
-   bool TubeHeldQuery(const SurfaceContact &it, RubberContact::V3 &c0, double &reach) const;   // compact_contact (brief_heldB): a static tube's ball query this cycle
+   const CoreSurf::Object *RubberTable() const;   // build 2: a static rubber's shape table read in play; null: a cord band (its whole-tube read), a mesh, no table
+   bool TubeHeldQuery(const SurfaceContact &it, RubberContact::V3 &c0, double &reach) const;   // compact_contact (brief_heldB): a static rubber's ball query this cycle (HeldMeshList)
    std::vector<RubberContact::V3> m_ptsSI; // the same in metres (pivot-free world frame), for the solve
    double m_radiusSI = 0.0;                // tube radius, m
    float m_radius;               // tube radius, VPX units
