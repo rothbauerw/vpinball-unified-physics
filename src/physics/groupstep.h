@@ -910,10 +910,6 @@ namespace GroupStep
       // touchPredict ([Contact] touch_predict): a ball not touching a fixed surface, a moving part's surface (with the part's start acceleration, PartAccel) or another ball gets
       // no clock; its step ends at the predicted touch (ChooseStep) and the solved end is checked (Step, TouchEnd). false = today's arrival rule and clock. Not under VPX_GROUP_HFIX.
       bool touchPredict = true;
-      // slopeFix ([Contact] slope_fix; runs/2026-12-09-lead28/slopegap.md, brief_slopefix.md): true = two slopes the solve's own Jacobian left out: a ball pair's normal force
-      // N(d1) takes its column from the end depth's gradient g1 (not the middle one gm), and a disc's flat face reports its point speed's slope over the ball's centre (Hit::nh,
-      // tv: the friction's slip -V dq / h changes with the contact point, W x dp); false = today's slopes
-      bool slopeFix = true;   // default on while tested
       // slowTouch ([Contact] slow_touch; docs/unified-physics/SlowTouchDesign.md 4.1-4.3): an untouched item's touch prediction (touchPredict) at any arrival speed. true = (4.1) the
       // closing acceleration is the gap's own s'' with the sign of closing, less the turning term |vt|^2 / curvDist (kinematics of a distance, gapTurn: the steady test's); (4.2) every
       // arrival outside the squash d is an event (no vSteady floor on the arrival speed); (4.3) within d (not an event): closing faster than vSteady the arrival rule, not arriving no
@@ -931,10 +927,6 @@ namespace GroupStep
       // work (CompactOn); piece 2 (brief_held2.md): a fixed surface pressing nothing at the start
       // answers open with no read while the trial stays within its start gap (CompactBegin). false = today's reads
       bool compactContact = true;   // default on while tested (step 3a pieces 1, 2, 2b; DevelopmentRules 6)
-      // levelSlope ([Contact] level_slope, ContactSettings::levelSlope; brief_hinges3): true = a group with 2+ pressed end patches takes the level form's own end-depth gradient
-      // (LevelSlope, FillGroup), and every contact but a ball pair (slope_fix's) takes its push's Newton column from the end depth's gradient g1 (brief_hinges4);
-      // false = the deepest end patch's alone, the column gm (0ed00a6b5)
-      bool levelSlope = true;   // default on while tested
       // hitEvent ([Contact] hit_event; runs/2026-11-23-long-step/design.md 3.11 F1-F4): a predicted touch ends the group step at gap 0 (ChooseStep, TouchEnd); its hit is stepped
       // through as an event (EventRun: the whole group at tc / hitPoints per point, no step choice inside, a touch inside landed on its point and joined) until every member is open
       // or lasting; hit or lasting judged only at touches and event ends (JudgeItem); an open contact sets a step only by its predicted touch, a closed one by no clock.
@@ -9663,7 +9655,7 @@ namespace GroupStep
          return P.n * -P.grad;
       }
       // the level form's chain rule (two Hertz contacts' stored energies add: d = s^0.4, s = sum_k d_k^2.5; brief_d0slope 2, brief_hinges3): given s and
-      // g = sum_k d_k^1.5 grad d_k, -grad d = -s^-0.6 g (the sign of FG::nD / mD, minus the depth gradient). The one copy: FillGroup's middle depth (soft_cut) and end depth (level_slope)
+      // g = sum_k d_k^1.5 grad d_k, -grad d = -s^-0.6 g (the sign of FG::nD / mD, minus the depth gradient). The one copy: FillGroup's middle depth (soft_cut) and end depth
       static V3 LevelSlope(const double s, const V3 &g) { return g * -std::pow(s, -0.6); }
       // brief_turnfix 2: a patch of hit h: a ring node's (ktG >= 0) normal slope is its own, dn_k/dc = (I - n_k n_k^T) / f_k + nTh_k dTh_k^T (FeatureRead's ring branch, the node
       // moving through its span's ends; the hit's own store at ktG + 1) and its depth slope own[ktG][6 .. 8]; a patch of cut dents (soft_cut, brief_cutturn: dnG >= 0) its own,
@@ -9773,7 +9765,7 @@ namespace GroupStep
             FG &G = fgS[g];
             G = FG();
             double s0 = 0.0, s1 = 0.0;
-            V3 g1;   // (level_slope: sum d^1.5 of the end patches' own depth gradients, d1's level form: LevelSlope)
+            V3 g1;   // (sum d^1.5 of the end patches' own depth gradients, d1's level form: LevelSlope)
             int c0n = 0, c1n = 0, last0 = -1, last1 = -1, ref = -1;
             for (int x = 0; x < nn; x++)
             {
@@ -9890,7 +9882,7 @@ namespace GroupStep
                const std::array<double, 9> &a = h1.pk.own[(size_t)R.ktG];
                G.nD = V3(-a[6], -a[7], -a[8]);
             }
-            if (set.levelSlope && c1n > 1 && s1 > 0.0)   // brief_hinges3: 2+ end patches: d1 is their level form, so its gradient is the form's own (LevelSlope), not the deepest one's
+            if (c1n > 1 && s1 > 0.0)   // brief_hinges3: 2+ end patches: d1 is their level form, so its gradient is the form's own (LevelSlope), not the deepest one's
                G.nD = LevelSlope(s1, g1);
             G.gm[0] = -G.nD.x;
             G.gm[1] = -G.nD.y;
@@ -11629,9 +11621,8 @@ namespace GroupStep
                }
                for (int j = 0; j < nq; j++)
                   g1[3 + j] = h1.c[j].slope * h1.grad;
-               // the push's Newton column (kn gm g1^T: N is a function of d1) from g1: a ball pair under slope_fix, every other contact under level_slope (brief_hinges4); read by
-               // the push block below and the massless work slope
-               const bool endCol = pr ? set.slopeFix : set.levelSlope;
+               // the push's Newton column (kn gm g1^T: N is a function of d1) from g1, every contact (slopegap.md item 3, brief_hinges4); read by the push block below and the
+               // massless work slope
                // peak_slope (P2a-3): a static surface with 2 or more peaks: the push P = N gd (N = fe + fd) by the product rule, in place of today's kn gm gm^T below:
                // h dP/du = kn gd g1^T + h N dgd/du, g1 the end depth's gradient on the ball's centre; Gonzalez gd = gm + lam W u, lam = (dd - gm . u) / (u . W u), so
                // dgd/du = H / 2 + lam W + (W u) dlam^T, dlam = (g1 - gm - (H / 2) u - 2 lam W u) / (u . W u); H / 2 alone where Gonzalez left its correction out
@@ -11733,12 +11724,11 @@ namespace GroupStep
                      if (ix[p] >= 0 && !(p >= na && mlCol[p - na]))
                         for (int q = 0; q < na + nq; q++)
                            if (ix[q] >= 0)
-                              J[ix[p]][ix[q]] += kn * gm[p] * (endCol ? g1[q] : gm[q]);
-                  // slope_fix, a ball pair: the push is N(d1) along the pair's normal, and N's change is dN = (kn / h) dd1 with dd1 = g1 . du (d1 the END depth, g1 its gradient:
-                  // -n1 on ball a's centre, +n1 on ball b's, above). The row keeps gm (the force's direction); the column is g1. gm g1^T differs from gm gm^T by the turn of the
-                  // normal over half the step (a pile turning at w: n1 lies w h / 2 ahead of nm), kn n (g1 - gm)^T (slopegap.md item 3). Off: gm on both sides (today)
-                  // level_slope (brief_hinges4, result_suread.md): the same law for every other contact (static, slide, hinge; columns included): its N = fe + fd is a function of
-                  // the END depth d1, so the column is g1 (the end probe's gradient, above), the row gm. Off: gm on both sides (0ed00a6b5)
+                              J[ix[p]][ix[q]] += kn * gm[p] * g1[q];
+                  // every contact (ball pair, static, slide, hinge; columns included): the push is N = fe + fd, a function of the END depth d1, so N's change is
+                  // dN = (kn / h) dd1 with dd1 = g1 . du (g1 the end probe's gradient, above; a ball pair: -n1 on ball a's centre, +n1 on ball b's). The row keeps gm (the
+                  // force's direction); the column is g1. gm g1^T differs from gm gm^T by the turn of the normal over half the step (a pile turning at w: n1 lies w h / 2 ahead
+                  // of nm), kn n (g1 - gm)^T (slopegap.md item 3; brief_hinges4, result_suread.md)
                }
                else if (!pkOn)   // turning term (2.2R i3 piece 2; paper 24b terms 4, 5): a carried surface whose probe gives the depth's Hessian Hs over (centre, columns): P = N gd, gd Gonzalez on gm,
                {                 // h dP/du = kn gd g1^T + h N (Hs / 2 + lam W + (W u) dlam^T), dlam = (g1 - gm - (Hs / 2) u - 2 lam W u) / (u . W u) (peak_slope's form with the full Hessian)
@@ -12432,7 +12422,7 @@ namespace GroupStep
                         for (int q = 0; q < na + nq; q++)
                            if (ix[q] >= 0)
                            {
-                              const double a = kn * gm[p3] * (endCol ? g1[q] : gm[q]);   // (the push block's column: g1 under level_slope)
+                              const double a = kn * gm[p3] * g1[q];   // (the push block's column: g1)
                               wg[ix[q]] -= wq * a / h;
                            }
                      wg[qi] += qf[j];
