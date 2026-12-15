@@ -4795,6 +4795,64 @@ namespace CoreSurf
          return;
       add(i, cf.f - rr, cf.n, 0, cf.r, cf.t, cf.k2);   // (P2c: depth R - (f - rr) = S - f, the foot rr out along n)
    }
+   // born_depth (brief_bornd, lead 35; ContactSettings::bornDepth): a ring span's or rim cell's own depth function at centre c (ball radius R), its piece id RingPieceId(feature,
+   // span or cell): the function its patch's depth is at its read's centre (FeatCurvedAt), here at another centre. A span (a feature not celled): d = Fs^(2/3), Fs = sum_k F_k
+   // over the span's pressing Gauss nodes at c (RingSpansOf at c, the span's index; F_k the line law's load, as ringDk); none pressing (the span not touching at c): the
+   // feature's deepest point's signed depth RS - |c - q| (q its nearest point, CurveNearest; <= 0 where no span touches), equal to Fs^(2/3) = 0 where it starts to press. A cell
+   // (rim_cells, a celled feature): its dk = F^(2/3) at c (RimCellsAt); not pressing: RS - f at its angle nearest c's azimuth (<= 0 where no span overlaps it). RS = R + the
+   // feature's rounding. False: the id is no ring piece of o
+   inline bool RingOwnDepth(const Object &o, const int id, const V3 &c, const double R, double &d)
+   {
+      const Features &ft = o.feat;
+      const int base = kFeatPiece + ft.Count(), CB = ft.CurveBase();
+      if (id < base)
+         return false;
+      const int i = CB + (id - base) / kRingIdStride, j = (id - base) % kRingIdStride;
+      if (i >= ft.Count())
+         return false;
+      const RubberContact::CurveShape &cs = ft.curves[(size_t)(i - CB)];
+      const double RS = R + ft.Round(i), cL = ContactLaw::LineC(1.0, RS);
+      RubberContact::RingSpan sp[RubberContact::kRingSpans];
+      thread_local std::vector<RubberContact::RingNode> rn;
+      rn.clear();
+      bool fail = false;
+      const int ns = RubberContact::RingSpansOf(cs, c, RS, sp, rn, fail);
+      if (!(g_rimCells && cs.kind != 4))   // (a span)
+      {
+         double Fs = 0.0;
+         if (j < ns)
+            for (int k = 0; k < sp[j].nn; k++)
+            {
+               const RubberContact::RingNode &nd = rn[(size_t)(sp[j].n0 + k)];
+               if (nd.delta > 0.0 && nd.f > 1e-12 && nd.W > 0.0)
+                  Fs += ContactLaw::LineF(cL, nd.W, nd.delta);
+            }
+         d = Fs > 0.0 ? std::cbrt(Fs * Fs) : RS - (c - RubberContact::CurveNearest(cs, c)).Length();
+         return true;
+      }
+      if (ns > 0)   // (a cell: the feature's cells at c)
+      {
+         static const double gtq[3] = { -0.7745966692414834, 0.0, 0.7745966692414834 }, gwq[3] = { 5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0 };
+         thread_local FeatAnswer fa;
+         fa.rings.assign(1, FeatAnswer::Ring());
+         fa.cells.clear();
+         RimCellsAt(cs, i, c, R, RS, cL, sp, ns, rn, gtq, gwq, fa, 0);
+         for (const FeatAnswer::Cell &C : fa.cells)
+            if (C.cell == j)
+            {
+               d = C.dk;
+               return true;
+            }
+      }
+      constexpr double kTwoPi = 6.283185307179586, w = kTwoPi / kRimCells;
+      const V3 dc = c - cs.c;
+      const double phi = std::atan2(dc.Dot(cs.e2), dc.Dot(cs.e1)), t = phi - j * w - kTwoPi * std::floor((phi - j * w) / kTwoPi);   // (t: c's azimuth past the cell's start, [0, 2 pi))
+      const double th = t <= w ? j * w + t : t - w < kTwoPi - t ? (j + 1) * w : j * w;
+      RubberContact::RingLoc Lc;
+      RubberContact::RingLocAt(cs, -1, th, c, Lc);
+      d = RS - std::sqrt(Lc.h);
+      return true;
+   }
    // soft_cut: SoftCutBeyond's own first test, the one copy both reads use: crease edge feature e (an edge id, its regions ra, rb) has one region holding its foot and the other
    // not (regNode: by region its node, -1 none)
    inline bool SoftCutCrease(const Features &ft, const int e, const std::vector<int> &regNode)

@@ -755,6 +755,9 @@ namespace GroupStep
       // brief_heldB (user 2026-12-11): a static rubber (not a cord band) takes the same record over its shape table (HeldTube: the check's source class 'tube')
       // brief_wireB (user 2026-12-13): a hinge side's table (HeldSlide; HeldWire: its turning frame) takes the same record in its body frame (RestCentre), its query its cycle list l
       // (c0 the list's body-frame centre, reach its room less R: the cycle's travel plus the part's swing), HeldRead at the part's trial angle (trial)
+      // born_depth (brief_bornd): piece id's own depth function at centre c (ball radius R) where the piece is a ring span or rim cell of a mesh read by its features (c in the
+      // read's frame, as the friction groups' centres): CoreSurf::RingOwnDepth. False: not one (the caller keeps its own rule)
+      virtual bool OwnDepthAt(const V3 & /*c*/, const double /*R*/, const int /*piece*/, double & /*d*/) const { return false; }
       virtual bool HeldSlide() const { return false; }
       virtual bool HeldTube() const { return false; }
       virtual bool HeldWire() const { return false; }
@@ -919,6 +922,9 @@ namespace GroupStep
       // softCut ([Contact] soft_cut, ContactSettings::softCut; here brief_planegrad): true = FillGroup's flat reference patch steps its depth by its own gradient length R.grad
       // (the depth's first order, the slope G.nD the group's Jacobian takes); false = today (length 1)
       bool softCut = true;   // default on while tested
+      // bornDepth ([Contact] born_depth, ContactSettings::bornDepth; brief_bornd): true = a friction group born inside the step whose reference is a ring span's or rim cell's
+      // patch takes d0 from its own depth function at c0 (Shape::OwnDepthAt), not its point moved to c0; false = today (plane(c0))
+      bool bornDepth = true;   // default on while tested
       // lastingRule ([Contact] lasting_rule): a ball contact that cannot open in its next vibration (E_vib < E_unload) sets no step limit by its clock (ChooseStep). false = today's steady test
       bool lastingRule = false;   // default off (user 2026-12-05, until decided)
       // compactContact ([Contact] compact_contact; step 3a piece 1, StaticSurfaceDesign 11, runs/2026-12-08-surface-split/brief_held1.md): with static_features, a ball pressed on
@@ -9726,7 +9732,8 @@ namespace GroupStep
       // a friction group's inputs from its own patches (contact identity 2b-3: a contact's, CidGroups): gid the group of each start patch, then each end
       // patch (-1 none), inMid(p, P) whether middle patch p (P) is the group's. d0, d1 its start's and end's depth (several patches: the level form's one depth (sum d^2.5)^0.4), at the
       // middle its patches' level form and their normal (none: its reference patch's plane, the deepest end patch, else start patch), the end gradient from the reference
-      template <class Mid> void FillGroup(const int g, const Hit &h0, const Hit &h1, const Hit &hm, const V3 &c0, const V3 &c1, const V3 &cm, const int *gid, const Mid &inMid)
+      template <class Mid> void FillGroup(const int g, const Hit &h0, const Hit &h1, const Hit &hm, const V3 &c0, const V3 &c1, const V3 &cm, const int *gid, const Mid &inMid,
+                                          const Shape *const shO = nullptr, const double ballR = 0.0)   // (born_depth: the item's shape and ball radius, OwnDepthAt; null: none)
       {
          const int n0 = h0.npat, nn = n0 + h1.npat;
          const auto pat = [&](const int x) -> const HitPatch & { return x < n0 ? h0.pat[x] : h1.pat[x - n0]; };
@@ -9778,7 +9785,17 @@ namespace GroupStep
                static std::atomic<long long> nBornCut { 0 };
                PfCount(nBornCut, 1, "soft_cut friction groups born inside the step on a cut-dent reference, d0 = 0 (per Eval)", pfMs);
             }
-            G.d0 = c0n == 1 ? pat(last0).d : c0n > 1 ? std::pow(s0, 0.4) : bornCut ? 0.0 : plane(c0);
+            // born_depth (brief_bornd, lead 35; result_lipprint): a born group whose reference is a ring span's or rim cell's patch (gk 2, its one piece) has a depth that is its own
+            // function of the centre (span: Fs^(2/3), cell: its dk), not its point's distance: plane(c0) from the end's point moved with c1 by (gamma - 1) n (gamma = |grad ds|),
+            // a slope the load row does not take. d0 is that function at c0 (Shape::OwnDepthAt; c0 alone: its slope on c1 is 0, as the row takes it)
+            double ownD0 = 0.0;
+            const bool bornOwn = set.bornDepth && c0n == 0 && !bornCut && R.gk == 2 && R.pn == 1 && shO != nullptr && ref >= n0 && shO->OwnDepthAt(c0, ballR, h1.pc[R.p0], ownD0);
+            if (bornOwn)
+            {
+               static std::atomic<long long> nBornOwn { 0 };
+               PfCount(nBornOwn, 1, "born_depth friction groups born inside the step on a ring span / rim cell, d0 by its own depth at c0 (per Eval; one span / cell read each)", pfMs);
+            }
+            G.d0 = c0n == 1 ? pat(last0).d : c0n > 1 ? std::pow(s0, 0.4) : bornCut ? 0.0 : bornOwn ? ownD0 : plane(c0);
             G.d1 = c1n == 1 ? pat(last1).d : c1n > 1 ? std::pow(s1, 0.4) : plane(c1);
             G.ktW0 = c0n == 1 ? pat(last0).ktW : 0.0;   // ring contact (R5): a ring node's line grip (its own piece id: one start and one end patch); the end missing: the start's
             G.ktW1 = c1n == 1 ? pat(last1).ktW : c1n == 0 ? G.ktW0 : 0.0;
@@ -9878,7 +9895,7 @@ namespace GroupStep
       // rubber unstretched where it first touches; CidBorn), its load on its own path (GroupLoad), its end memory carried into the contact formed from it at the step's end
       // (ContactListAccept: an entry of the list before the match). The contacts' groups first, in the list's order, then the born ones in their first patch's order. Returns the
       // count; gStart, fgEnd: each start and end patch's group
-      int CidGroups(const Item &it, const Hit &h0, const Hit &h1, const Hit &hm, const V3 &c0, const V3 &c1, const V3 &cm, const std::vector<std::pair<int, int>> &links)
+      int CidGroups(const Item &it, const Hit &h0, const Hit &h1, const Hit &hm, const V3 &c0, const V3 &c1, const V3 &cm, const std::vector<std::pair<int, int>> &links, const double ballR)
       {
          const int n0 = h0.npat, n1 = h1.npat, nn = n0 + n1, nc = (int)it.cl.size();
          fgEnd.assign(n1, -1);
@@ -9955,7 +9972,7 @@ namespace GroupStep
          for (int j = 0; j < n1; j++)
             fgEnd[j] = gid[n0 + j];
          for (int g = 0; g < ng; g++)
-            FillGroup(g, h0, h1, hm, c0, c1, cm, gid.data(), [&](const int p, const HitPatch &P) { return fgCon[(size_t)g] >= 0 ? midG[p] == g : cidMidC[p] < 0 && MidShares(h0, h1, hm, P, gid.data(), g); });
+            FillGroup(g, h0, h1, hm, c0, c1, cm, gid.data(), [&](const int p, const HitPatch &P) { return fgCon[(size_t)g] >= 0 ? midG[p] == g : cidMidC[p] < 0 && MidShares(h0, h1, hm, P, gid.data(), g); }, it.b < 0 ? shape[it.s] : nullptr, ballR);
          for (int p = 0; p < hm.npat; p++)   // (a pressed middle patch in no group: its contact pressed only at the middle, or a born one sharing no piece with a born group)
             if (hm.pat[p].d > 0.0 && midG[p] < 0)
             {
@@ -10593,7 +10610,7 @@ namespace GroupStep
             }
             // compact_contact: its held read (one flat region, read by its plane) writes its pressed node, so it is a contact on the list as any other (cidF): its memory is its
             // entry's (CidMemory, cidEnd); a read with no nodes forms no contacts and takes the one-group fill, its memory the item's one stretch
-            const int ngF = cidF ? CidGroups(it, h0, h1, hm, fc0, fc1, fcm, Rec(k).links) : 0;
+            const int ngF = cidF ? CidGroups(it, h0, h1, hm, fc0, fc1, fcm, Rec(k).links, A.R) : 0;
             const bool multiF = ngF > 1 || cidF;   // (contact identity: each contact's own group values, however many)
             const int ngLoop = multiF ? ngF : 1;
             if (fgS.empty())

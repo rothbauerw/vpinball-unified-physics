@@ -2557,6 +2557,13 @@ struct ContactSystemImpl
          }
          return false;   // (not a feature-read mesh: a part that is off at a round, or no table; nothing presses)
       }
+      // born_depth (brief_bornd): a ring span's or rim cell's own depth at c (its mesh's object, CoreSurf::RingOwnDepth); a mesh not read by its features: none
+      bool OwnDepthAt(const V3 &c, const double R, const int piece, double &d) const override
+      {
+         double rho = 0.0;
+         const CoreSurf::Object *const o = HeldMesh(rho, false);
+         return o != nullptr && CoreSurf::RingOwnDepth(*o, piece, c, R, d);
+      }
       bool OnePlane(const V3 &c, const double R, const double reach, const V3 &n) const override   // (local_hit build 2: a static surface's faces in reach one plane)
       {
          if (mp != nullptr)
