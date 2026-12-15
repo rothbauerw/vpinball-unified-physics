@@ -2,6 +2,7 @@
 
 #include "core/stdafx.h"
 #include "physics/turntable.h"
+#include "physics/materials.h"
 #include "physics/meshholes.h"
 #include "physics/contactparthost.h"
 #include "physics/contactdiscpart.h"
@@ -48,8 +49,8 @@ namespace Turntables
          double spinupS = 1.0;                 // ramp_up_s: time from rest to 95% of max_rpm at supply_volts, no load
          double rampDownS = 4.0;               // ramp_down_s: time from max_rpm to 5% of it with the motor off, no load (bearing drag)
          double frictionNm = 0.02;             // friction_nm: constant (Coulomb) torque of the bearing and gear train: it holds the disc still until a ball's push exceeds it
-         double mu = 0.6;                      // friction coefficient of the textured surface against the steel ball
-         double rollingResistance = 0.03;      // rolling_resistance: coefficient of a ball rolling on the textured (rubber-like) surface; torque = coefficient * R * N. The playfield's is [Contact] rolling_resistance (0.003); a negative value here = use that one
+         double mu = Materials::Get(Materials::Turntable).mu;   // friction coefficient of the textured surface against the steel ball: the turntable row (materials.h); mu overrides it per disc
+         double rollingResistance = Materials::Get(Materials::Turntable).rolling;   // rolling_resistance: coefficient of a ball rolling on the textured surface (the turntable row); torque = coefficient * R * N; a negative value here = the playfield's
          bool visible = false;                 // visible: the disc drawn as the physical disc (radius_mm at z), no gap ring: the playfield's hole, gap included, is drawn by the hole drawing
          std::string marker = "spokes";        // visible: spokes | dot | stripe | none
          double refDeg = 0;                    // angle reference, degrees clockwise from the +x direction (screen right)

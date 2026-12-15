@@ -32,6 +32,7 @@ static bool TraceBallOn() { static const bool on = []() { const char *const e = 
 #include "ui/live/LiveUI.h"
 #include "PhysicsEngine.h"
 #include "physics/cordband.h"
+#include "physics/materials.h"
 #include "input/InputManager.h"
 
 namespace
@@ -1189,11 +1190,30 @@ struct ContactSystemImpl
       }
    }
 
+   // VPX_MATERIAL_DUMP (materials.h): every host's and the ball pair's law inputs (the moving parts dumped themselves when built); the file is written once
+   static void MaterialDumpWrite()
+   {
+      for (const ContactHost *h : ContactHost::Registry())
+         h->MaterialDump();
+      const ContactSettings &cs = ContactSettings::Get();
+      RubberParams rp;   // the ball pair as the cycle builds it (cy.rpBall)
+      rp.eMpa = cs.ballEMpa * 0.5;
+      rp.nu = cs.ballNu;
+      rp.alphaSPerM = cs.ballAlpha;
+      rp.mu = cs.ballMu;
+      rp.tanDelta = cs.ballTanDelta;
+      Materials::Dump("ball pair", "", "ball", rp);
+      Materials::DumpValue("ball pair", "", "ball", "ballRollingResistance", cs.ballRollingResistance);
+      Materials::DumpWrite();
+   }
+
    // The balls held by a force-model contact
    static void GatherBalls(Cycle &cy)
    {
       CPROF(GatherBalls);
       ContactSurfaceHost::FinderBuild();   // shared_finder: the index over every static mesh, once before the first cycle (P1: only check mode reads it)
+      if (Materials::DumpOn() && !Materials::g_dumped)   // VPX_MATERIAL_DUMP: once, at the first cycle (every part built)
+         MaterialDumpWrite();
       ContactSurfaceHost::FinderTotals(false);   // shared_finder P2a: counts the cycle; the query's totals once a second of table time
       g_tableCycle++;   // (the contact table's cycle count: a ball's query is read only in its own cycle)
       const double dt = cy.dt;

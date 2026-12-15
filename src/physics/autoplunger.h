@@ -18,6 +18,7 @@
 #include <cmath>
 
 #include "physics/plungerrod.h"
+#include "physics/materials.h"
 
 namespace AutoPlunger
 {
@@ -36,17 +37,17 @@ namespace AutoPlunger
       double returnPreloadN = 1.0;
       double returnRateNmm = 0.1;
       // end and rest stops: steel on steel, restitution stopE at stopVRef m/s, Hertz radius stopRadiusMm: ESTIMATED as plungerrod.h's steel stops (coil plunger bottoming not measured)
-      double stopE = 0.5;
-      double stopVRef = 0.1;
+      double stopE = Materials::Get(Materials::StopSteel).e;   // the stop_steel row (stop_e overrides it)
+      double stopVRef = Materials::Get(Materials::StopSteel).vRef;
       double stopRadiusMm = 5.0;        // ESTIMATED (the coil plunger's end; only sets the stop's contact stiffness)
       // fork (4b): user's estimates (PartData 11)
       double forkGapMm = 20.0;          // inside, plate to plate: ESTIMATED (user, 3/4 of the ball)
       double forkHeightMm = 18.0;       // contact height above the playfield: ESTIMATED (user, 2/3 up the ball)
       double tineRadiusMm = 1.0;        // the tine's rounded corner: ESTIMATED (a strip about 2 mm thick, its corner rounded to half that)
       // the tines' steel: as the jet bumper's steel ring (contactbumper.h: E* of steel on steel, mu 0.35, restitution 0.6 on a ball at 0.5 m/s): ESTIMATED
-      double steelMu = 0.35;
-      double steelE = 0.6;
-      double steelVRef = 0.5;
+      double steelMu = Materials::Get(Materials::ForkSteel).mu;   // the fork_steel row
+      double steelE = Materials::Get(Materials::ForkSteel).e;
+      double steelVRef = Materials::Get(Materials::ForkSteel).vRef;
       // tip head (4h): the mechanical rod's tip, its own values (plungerrod.h Settings: radius, cylinder, rubber)
       PlungerRod::Settings tip;
    };
@@ -97,11 +98,12 @@ namespace AutoPlunger
                const V3 u = (side * (i == 0 ? a : -a) + up * b - axis * c) * (1.0 / Rb);   // unit, ball centre to contact point
                tine[i] = cradle + u * (Rb + rTine);
             }
-            const double steelEstarMpa = 200e9 / (2.0 * (1.0 - 0.3 * 0.3)) * 1e-6, reff = Rb * rTine / (Rb + rTine);
+            const double reff = Rb * rTine / (Rb + rTine);
             forkRp = RubberContact::RubberParams();
-            forkRp.eMpa = steelEstarMpa; forkRp.nu = 0.0;   // E* itself (as the bumper's ring)
+            forkRp.eMpa = Materials::LawEMpa(Materials::ForkSteel); forkRp.nu = Materials::LawNu(Materials::ForkSteel);   // E* itself, nu 0 (the fork_steel row)
             forkRp.thicknessMm = 100.0; forkRp.betaLayer = 0.0; forkRp.mu = s.steelMu; forkRp.twist = true; forkRp.normalLoss = false;
             forkRp.gammaKK = RubberContact::CalibrateKK(forkRp, reff, mb, s.steelVRef, s.steelE);
+            Materials::Dump("autoplunger", "", "fork", forkRp);   // VPX_MATERIAL_DUMP (diagnostic, load only)
          }
          // tip: the rod's profile and rubber (plungerrod.h Build), apex on the axis Rb behind the cradle
          {
@@ -116,6 +118,7 @@ namespace AutoPlunger
             tipRp.shearScale = t.tipShearScale; tipRp.shearTan = t.tipTanDelta; tipRp.tanDelta = t.tipTanDelta; tipRp.twist = true; tipRp.normalLoss = false;
             tipRp.thicknessMm = t.tipRubberMm;
             tipLayerM = t.tipRubberMm * mm;
+            Materials::Dump("autoplunger", "", "tip", tipRp);   // VPX_MATERIAL_DUMP (diagnostic, load only)
          }
          reach = 1.0;   // a slide: the rate is the surface's speed
          maxMove = stroke;
@@ -125,7 +128,7 @@ namespace AutoPlunger
             st.at = at;
             st.side = side;
             st.lever = 1.0;
-            st.Setup(mass, s.stopRadiusMm * mm, s.stopE, s.stopVRef);
+            st.Setup(mass, s.stopRadiusMm * mm, s.stopE, s.stopVRef, "autoplunger stop");
             return st;
          };
          stopRest = PlaceStop(stop(0.0, -1));

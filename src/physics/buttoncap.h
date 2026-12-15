@@ -23,6 +23,7 @@
 #include "physics/bodypart.h"
 #include "physics/bumpergroup.h"
 #include "physics/contactmovingpart.h"
+#include "physics/materials.h"
 
 namespace ButtonCap
 {
@@ -37,7 +38,7 @@ namespace ButtonCap
       double springFullN = 0.15;   // spring_full_n: the leaf's force up at full sink (flush), N; linear between. TUNED for feel, not measured (user 2026-11-16; was 0.25)
       double cornerMm = 0.79375;   // corner_mm: the rounding of the edge between the top and the side (1/32 in, user 2026-11-10); at most the cap's radius and rest_mm (larger: a notice, and the largest that fits)
       double massG = 1.0;          // mass_g: the cap with its peg, g (user 2026-11-10); a Star's default is kStarMassG (the owner sets it before reading the ini)
-      double stopE = 0.2;          // stop_e: restitution of both stops (push nut up, flush down), the same at every speed (ESTIMATED from the user's video: no visible bounce; design 2S)
+      double stopE = Materials::Get(Materials::CapStopPlastic).e;   // stop_e: restitution of both stops (push nut up, flush down), the same at every speed: the cap_stop_plastic row (materials.h); stop_e overrides it
       double capHMm = 3.97;        // cap_h_mm: the cap's side from its top down (5/32 in, ESTIMATED, design 1H): the touchable shape; reaches into the hole at rest (must exceed rest_mm)
    };
 
@@ -178,19 +179,22 @@ namespace ButtonCap
          else
             prof.v = { { 0.0, travel - rc, rc }, { R - rc, travel - rc, rc }, { R - rc, travel - s.capHMm * mm + rc, rc } };
          CoreSurf::NoteProfile(top == Top::Star ? "rollover star" : "rollover button", prof.v);   // core piece 2: the load-time convexity check (core_surfaces on only)
-         const JetBumper::Params pp;   // the skirt's plastic set: E, nu, restitution at 0.5 m/s, friction
+         const Materials::Row &pp = Materials::Get(Materials::CapPlastic);   // the cap_plastic row (materials.h): E, nu, restitution at its speed, friction
          rp = RubberContact::RubberParams();
-         rp.eMpa = pp.plasticEMpa;
-         rp.nu = pp.plasticNu;
+         rp.eMpa = Materials::LawEMpa(Materials::CapPlastic);
+         rp.nu = Materials::LawNu(Materials::CapPlastic);
          rp.thicknessMm = 100.0;
          rp.betaLayer = 0.0;
-         rp.mu = pp.plasticMu;
+         rp.mu = pp.mu;
          rp.twist = true;
          rp.normalLoss = false;
-         rp.gammaKK = RubberContact::CalibrateKK(rp, b.R, b.m, 0.5, pp.plasticE);
-         // the stops: rigid; Hertz k = 4/3 E* sqrt(reff) of plastic on plastic (E* = E / (2 (1 - nu^2))) for the rest rule's squash; restitution stop_e at every speed (every entry of the
-         // law's table the same: its interpolation gives stop_e)
-         const double estar = pp.plasticEMpa * 1e6 / (2.0 * (1.0 - pp.plasticNu * pp.plasticNu));
+         rp.gammaKK = RubberContact::CalibrateKK(rp, b.R, b.m, pp.vRef, pp.e);
+         Materials::Dump("rollover cap", "", "cap", rp);   // VPX_MATERIAL_DUMP (diagnostic, load only)
+         // the stops: rigid; Hertz k = 4/3 E* sqrt(reff) of plastic on plastic (the cap_stop_plastic row's E*) for the rest rule's squash; restitution stop_e at every speed (every entry of
+         // the law's table the same: its interpolation gives stop_e)
+         const double estar = Materials::EstarPa(Materials::CapStopPlastic);
+         Materials::DumpValue("rollover cap", "", "stop", "estar", estar);   // VPX_MATERIAL_DUMP (diagnostic, load only)
+         Materials::DumpValue("rollover cap", "", "stop", "stop_e", s.stopE);
          q = rate = 0.0;
          const auto stop = [&](const double at, const int side) {
             GroupStep::BodyStopPlace st;

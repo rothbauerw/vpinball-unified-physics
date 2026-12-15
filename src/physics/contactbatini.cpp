@@ -129,7 +129,7 @@ namespace FlipperModel
          if (cur != want)
             continue;
          const size_t eq = line.find('=');
-         if (eq != std::string::npos)   // a key it does not know, or a line with no =, is ignored
+         if (eq != std::string::npos && !Materials::IsRowKey(want, Lower(Trim(line.substr(0, eq)))))   // a key it does not know, or a line with no =, is ignored; a material key of [Flippers] is its row's (materials.h)
             ApplyKey(s, Lower(Trim(line.substr(0, eq))), Trim(line.substr(eq + 1)));
       }
       return true;

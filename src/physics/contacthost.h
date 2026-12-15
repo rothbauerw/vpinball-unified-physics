@@ -14,6 +14,7 @@
 
 #include "physics/collide.h"
 #include "physics/rubbercontact.h"
+#include "physics/materials.h"
 #include "physics/contactsurface.h"
 #include "physics/hitsling.h"
 
@@ -25,9 +26,11 @@ struct RubberObjectSettings
    double surfaceLayerMm = 5.4;   // layer thickness of a flat rubber face when layer_mm is 0: a typical ring's diameter (5.4 mm on the Gorgar rings)
    double edgeRadiusMm = 1.0;     // convex edges and corners of a rubber face are treated as rounded to this radius (Hertz effective radius)
    double thicknessMm = 12.7;     // thickness_mm: a static mesh's thickness under its top, the depth of the walls of a hole cut through it (meshholes.h); 12.7 mm = the playfield's 1/2 in plywood (user 2026-11-09)
-   double eMpa = 12.0;            // effective Young's modulus
+   // material values: the ring_rubber row (materials.h; old keys [Rubbers] e_mpa / alpha_s_per_m / mu / tan_delta), taken when the settings are built; [Rubber:<name>] and a
+   // part's own section override them per object; hard surfaces, the playfield and the disc set their own rows' values in their loaders
+   double eMpa = Materials::LawEMpa(Materials::RingRubber);   // effective Young's modulus (at nu 0.5)
    double layerMm = 0.0;          // rubber layer thickness for the thin-layer stiffening; 0 = the tube diameter
-   double alphaSPerM = 0.18;      // normal damping; rebound ratio ~ 1 - alpha*v (0.18 fits the user's rebound targets 0.97 / 0.87 / 0.64 at 0.1 / 0.86 / 3 m/s, 2026-10-29; not measured)
+   double alphaSPerM = Materials::Get(Materials::RingRubber).alpha;   // normal damping; rebound ratio ~ 1 - alpha*v
    double betaLayer = 0.33;       // thin-layer stiffening coefficient
    double plateArealKgM2 = 0.0;   // a gate or spinner plate: its areal density (kg/m^2), or its mass (g) when plate_mass_g > 0; 0 = the default of the kind (UNVERIFIED)
    double plateMassG = 0.0;
@@ -36,11 +39,11 @@ struct RubberObjectSettings
    double restitution = 0.0;      // the rebound ratio at the reference speed; 0 = from the part's elasticity (with its falloff at that speed)
    double restitutionRefMs = 1.0; // the reference speed, m/s
    double gammaKK = 0.0;          // the calibrated damping coefficient (not an ini key)
-   double mu = 0.8;               // rubber / steel friction (black / white rubber; user, 2026-10-30)
+   double mu = Materials::Get(Materials::RingRubber).mu;   // rubber / steel friction
    double shearScale = 0.1;       // sideways_stiffness: multiplier on Mindlin's 8 G* a. Mindlin assumes a thick solid body; a ring's section also shears and turns on its post, in series with the patch. Rough calculation 0.14 - 0.25 (runs/2026-10-30-rubber-review/notes.md, assumed geometry, not measured); 0.1 fits the user's rebound on a ring at 35 U with mu 0.8. A hard surface sets 1
    double shearTan = -1.0;        // the sideways spring's loss tangent: < 0 = tan_delta (a rubber: the same material). Not an ini key; hard surfaces, the playfield and the disc set their own (rubbercontact.h RubberParams)
    bool twist = true;             // drilling friction
-   double tanDelta = 0.05;        // loss tangent for the rolling resistance, 0 = off
+   double tanDelta = Materials::Get(Materials::RingRubber).tanDelta;   // loss tangent for the rolling resistance, 0 = off
    double rollingMu = 0.0;        // floor of the rolling-resistance coefficient (the playfield: [Contact] rolling_resistance, because the hysteresis law below gives almost nothing on hard wood); 0 = none
    bool normalLoss = false;       // the same tan_delta also damps the normal force (a dashpot at the contact's own natural frequency); off for rubbers (2026-10-29: it caps a gentle bounce near 0.78), on for the hard surfaces, playfield and turntable (their loaders)
    double maxMs = 30.0;           // give up after this much simulated contact time
@@ -98,10 +101,11 @@ public:
    // Unified engine: any other wall, primitive, ramp or target is a hard surface of the contact model (rubber = 0 or absent in its section; no stock path).
    // LoadHardSurfaceSettings: the playfield's material (steel ball on lacquered wood) with the part's own friction mu and its restitution e turned into the normal damping
    // (rebound ratio ~ 1 - alpha v at 1 m/s), then [Surfaces] and the object's own section on top. PROVISIONAL, unverified: the mapping from the stock elasticity.
-   // eMpa: the default E* before the sections (7875 = the playfield's); section: the object's own section in place of [Surfaces] and [<kind>:<name>] (the table edge's [TableEdge], the glass's [Glass],
-   // an air-core coil's [Magnet:<name>]); tanDelta: the default loss tangent before the sections (0.05; a coil's nylon body 0.03)
+   // eMpa: the default E* before the sections (default: the hard_surface row's, materials.h); section: the object's own section in place of [Surfaces] and [<kind>:<name>] (the table
+   // edge's [TableEdge], the glass's [Glass], an air-core coil's [Magnet:<name>]); tanDelta: the default loss tangent before the sections (default: the hard_surface row's)
    static bool LoadHardSurfaceSettings(RubberObjectSettings &s, const std::filesystem::path &file, const char *kind, const std::string &name, double elasticity, double friction,
-                                       double eMpa = 7875.0, const std::string &section = std::string(), double tanDelta = 0.05);
+                                       double eMpa = Materials::LawEMpa(Materials::HardSurface), const std::string &section = std::string(),
+                                       double tanDelta = Materials::Get(Materials::HardSurface).tanDelta);
    static bool IsSurfaceKey(const std::string &key);   // a key of the surface material (LoadHardSurfaceSettings): a part's own loader does not call it unknown
    static double HardSurfaceE(const HitObject *first);   // the part's restitution at 1 m/s: its elasticity with the stock falloff (0.3 without a collider)
    // The playfield as a surface on the force model. s gets the material of the [Playfield] section (defaults: a steel ball on lacquered wood, all UNVERIFIED), tableMu the
@@ -109,8 +113,13 @@ public:
    static bool LoadPlayfieldSettings(RubberObjectSettings &s, const std::filesystem::path &file, double tableMu);
    // A turntable's disc: a hard textured surface (the playfield's material with the given friction). Never off.
    static RubberObjectSettings TurntableSettings(double mu, double rollingResistance);
-   void SetHardSurface(double elasticity, double friction, double eMpa = 7875.0, const std::string &section = std::string(), double tanDelta = 0.05) { m_hardSurface = true; m_partE = elasticity; m_partMu = friction; m_partEMpa = eMpa; m_partSection = section; m_partTanDelta = tanDelta; }
+   void SetHardSurface(double elasticity, double friction, double eMpa = Materials::LawEMpa(Materials::HardSurface), const std::string &section = std::string(), double tanDelta = Materials::Get(Materials::HardSurface).tanDelta) { m_hardSurface = true; m_partE = elasticity; m_partMu = friction; m_partEMpa = eMpa; m_partSection = section; m_partTanDelta = tanDelta; }
    const RubberObjectSettings &ContactSettings() const { return m_set; }
+   void MaterialDump() const;   // VPX_MATERIAL_DUMP (materials.h): this host's law inputs (diagnostic, read once)
+   // A moving part's host placeholder set (jet bumper, plunger rod, autoplunger): not a material and no ball law's input (the part's contact law is its own, on the group step:
+   // GroupLaw); ContactHost holds a settings set, so these hosts get a fixed one (the rubber defaults before the material table), from no row, and stay out of the dump
+   static RubberObjectSettings PartPlaceholderSettings() { RubberObjectSettings s; s.eMpa = 12.0; s.alphaSPerM = 0.18; s.mu = 0.8; s.tanDelta = 0.05; s.surfaceRubber = true; s.contact = true; return s; }
+   bool m_placeholderSet = false;   // set by the parts above: MaterialDump skips the host
    // Live tuning: the table's physics ini changed (ContactSystem::ReloadChangedIni, on playfield focus gain, between frames, never inside a physics step): every host reads its
    // settings again (Reload: what a host reloads depends on its kind). No physics path looks at the file.
    static void ReloadAll();
@@ -141,9 +150,9 @@ protected:
    std::string m_surfaceKind;                  // the ini section prefix (see the constructor)
    bool m_hardSurface = false;                 // a part that is a hard surface of the contact model without the rubber flag (unified engine)
    double m_partE = 0.3, m_partMu = 0.3;       // that part's elasticity and friction (for the reload of its settings)
-   double m_partEMpa = 7875.0;                 // its default E*, own section and default loss tangent (LoadHardSurfaceSettings' eMpa, section and tanDelta; for the reload)
+   double m_partEMpa = 0.0;                    // its default E*, own section and default loss tangent (LoadHardSurfaceSettings' eMpa, section and tanDelta; for the reload)
    std::string m_partSection;
-   double m_partTanDelta = 0.05;
+   double m_partTanDelta = 0.0;
 
 private:
    friend struct ContactSystemImpl;   // the contact system steps the contact-held balls (contactsystem.cpp)

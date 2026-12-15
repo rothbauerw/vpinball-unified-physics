@@ -5,6 +5,7 @@
 #include "contactbat.h"
 #include "physics/rubbercontact.h"
 #include "physics/physconst.h"
+#include "physics/materials.h"
 
 
 // ---------------------------------------------------------------------------
@@ -24,6 +25,7 @@ namespace FlipperModel
       p.shearTan = s.rubberTanDelta;   // the same material
       p.zLoMm = s.rubberZLoMm;
       p.heightMm = s.rubberHeightMm;
+      Materials::Dump("flipper bat", "", "rubber", p);   // VPX_MATERIAL_DUMP (diagnostic, load only)
       return p;
    }
 }

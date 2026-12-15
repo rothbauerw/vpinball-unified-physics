@@ -15,6 +15,7 @@
 #include "physics/rubbercontact.h"
 #include "physics/coilmodel.h"
 #include "physics/coresurfaces.h"
+#include "physics/materials.h"
 
 namespace JetBumper
 {
@@ -50,7 +51,9 @@ namespace JetBumper
       // the ring's return spring [guess, tuned by feel] and viscous loss
       double returnKNPerM = 100.0, returnPreloadN = 1.6, ringViscousNsPerM = 0.5;
       // stops [guess]
-      double ringStopReffMm = 5.0, ringRestE = 0.4, ringCoilE = 0.3, ringRestEMpa = 30.0;   // ring stops: Hertz contact at this effective radius; rest stop rubber (E), coil stop steel on steel
+      double ringStopReffMm = 5.0;   // ring stops: Hertz contact at this effective radius (geometry)
+      // ring stop materials: rest stop rubber (the ring_stop_rubber row: E, restitution at every speed), coil stop steel on steel (the coil_stop_steel row); old keys [Bumpers] ring_*_stop_*
+      double ringRestE = Materials::Get(Materials::RingStopRubber).e, ringCoilE = Materials::Get(Materials::CoilStopSteel).e, ringRestEMpa = Materials::LawEMpa(Materials::RingStopRubber);
       // switch
       double switchCloseMm = 0.79375;      // switch_close_mm: the gap the follower D closes (2.2R e) [user 2026-11-02: 1/32 in]
       // coil: AE-23-800 as the sling code has it
@@ -59,9 +62,10 @@ namespace JetBumper
       double pulseMs = 40.0;              // [user 2026-11-02: 20 was too short in play; the ring doesn't reach its stop on slow hits] (was 20 ms [user 2026-10-26: 15 ms first, 20 ms after the first play test])
       CoilSettings coil;                   // AE-23-800 defaults; vSupply 28 V [user], x0 0.3 [user accepted]
       double plungerClosedFrac = 0.0;      // plunger position fraction when the ring is fully down (0 = plunger fully in) [guess]
-      // contact materials: Young's modulus of the soft partner [guess], restitution at 0.5 m/s (plasticE, steelRingE: literature, PartData 3 'Elasticity'; was 0.5 / 0.6 with no source), friction [guess]
-      double plasticEMpa = 2500.0, plasticNu = 0.35, plasticE = 0.9, plasticMu = 0.3;
-      double steelRingE = 0.85, steelMu = 0.35;
+      // contact materials: the skirt_plastic and ring_steel rows (materials.h; old keys [Bumpers] plastic_* / steel_*), taken when the settings are built; [Bumper:<name>] overrides them
+      double plasticEMpa = Materials::LawEMpa(Materials::SkirtPlastic), plasticNu = Materials::LawNu(Materials::SkirtPlastic), plasticE = Materials::Get(Materials::SkirtPlastic).e,
+             plasticMu = Materials::Get(Materials::SkirtPlastic).mu;
+      double steelRingE = Materials::Get(Materials::RingSteel).e, steelMu = Materials::Get(Materials::RingSteel).mu;
       double ballRadiusM = 0.5 * 1.0625 * 0.0254, ballMassKg = 0.080;
       double edgeMinMm = 0.2;              // smallest rounding radius of a profile vertex
       // the skirt (JetBumperDesign 2.2R): its two tilts about its top centre, its own rows the resistance V of 2.2R c and the tilt damper (b2-9), no height, no inertia row (BumperGroup::Part)
@@ -219,25 +223,32 @@ namespace JetBumper
          CoreSurf::NoteProfile("jet bumper ring", ring0.v);
 
          // --- materials ---
-         const double steelEstarMpa = 200e9 / (2.0 * (1.0 - 0.3 * 0.3)) * 1e-6;   // steel on steel: E* = E / (2 (1 - nu^2))
+         const double steelEstarMpa = Materials::LawEMpa(Materials::RingSteel);   // steel on steel E*, passed with nu 0 (the ring_steel row)
          {
             RubberParams rp;
             rp.eMpa = p.plasticEMpa; rp.nu = p.plasticNu; rp.thicknessMm = 100.0; rp.betaLayer = 0.0; rp.mu = p.plasticMu; rp.twist = true; rp.normalLoss = false;
-            rp.gammaKK = RubberContact::CalibrateKK(rp, R, p.ballMassKg, 0.5, p.plasticE);
+            rp.gammaKK = RubberContact::CalibrateKK(rp, R, p.ballMassKg, Materials::Get(Materials::SkirtPlastic).vRef, p.plasticE);
             skirtMat = rp;
+            Materials::Dump("bumper", "", "skirt", rp);   // VPX_MATERIAL_DUMP (diagnostic, load only)
          }
          {
             RubberParams rp;
             rp.eMpa = steelEstarMpa; rp.nu = 0.0;   // E* itself (as HingeBody::SetupStop)
             rp.thicknessMm = 100.0; rp.betaLayer = 0.0; rp.mu = p.steelMu; rp.twist = true; rp.normalLoss = false;
-            rp.gammaKK = RubberContact::CalibrateKK(rp, R, p.ballMassKg, 0.5, p.steelRingE);
+            rp.gammaKK = RubberContact::CalibrateKK(rp, R, p.ballMassKg, Materials::Get(Materials::RingSteel).vRef, p.steelRingE);
             ringMat = rp;
+            Materials::Dump("bumper", "", "ring", rp);   // VPX_MATERIAL_DUMP (diagnostic, load only)
          }
          // ring stops: the Hertz stiffness of each, for the stop's contact time
          {
             const double sq = std::sqrt(p.ringStopReffMm * MM);
-            kCoil = (4.0 / 3.0) * steelEstarMpa * 1e6 * sq;
-            kRest = (4.0 / 3.0) * (p.ringRestEMpa * 1e6 / (1.0 - 0.25)) * sq;
+            const double nuRest = Materials::LawNu(Materials::RingStopRubber);
+            kCoil = (4.0 / 3.0) * Materials::LawEMpa(Materials::CoilStopSteel) * 1e6 * sq;
+            kRest = (4.0 / 3.0) * (p.ringRestEMpa * 1e6 / (1.0 - nuRest * nuRest)) * sq;
+            Materials::DumpValue("bumper", "", "ring coil stop", "k", kCoil);   // VPX_MATERIAL_DUMP (diagnostic, load only)
+            Materials::DumpValue("bumper", "", "ring coil stop", "e", p.ringCoilE);
+            Materials::DumpValue("bumper", "", "ring rest stop", "k", kRest);
+            Materials::DumpValue("bumper", "", "ring rest stop", "e", p.ringRestE);
          }
          // coil constants (the sling's law)
          CoilModel::Derive(p.coil, coilD);

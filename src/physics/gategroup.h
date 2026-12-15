@@ -40,15 +40,15 @@ namespace GateGroup
       bool oneWay = true;
       double restAngleDeg = 15.0;     // one-way rest (on the reverse stop)
       double openStopDeg = 90.0;
-      double stopArmMm = 5.0, stopE = 0.5, bracketEdgeMm = 0.4;   // stop lever, restitution at 0.1 m/s, radius of the bracket edge it touches
-      double muPivot = 0.3;
+      double stopArmMm = 5.0, stopE = Materials::Get(Materials::StopSteel).e, bracketEdgeMm = 0.4;   // stop lever, restitution (the stop_steel row; stop_e overrides it), radius of the bracket edge it touches
+      double muPivot = Materials::Get(Materials::PivotSteel).mu;   // the pin wire in its bracket hole: the pivot_steel row (mu_pivot overrides it)
       double density = 7850.0;
       bool hasSwitch = true;          // ([Gates] switch = none)
       double switchLeadDeg = 5.0, switchHystDeg = 3.0, switchForceN = 0.0;
       double holdAngleDeg = 70.0, holdSpeedDps = 900.0;
       double steelEGpa = 200.0;       // wire and plate Young's modulus for the bending
       double hitWindowDeg = 5.0;      // a Hit only fires while the gate is within this of its start angle (the strike that opens it, user 2026-10-15)
-      double elasticity = 0.3, friction = 0.02;   // ball contact: the part's restitution at 1 m/s, friction
+      double elasticity = Materials::Get(Materials::GateWire).e, friction = Materials::Get(Materials::GateWire).mu;   // ball contact: the part's restitution at 1 m/s, friction (the gate_wire row; the stock gate material overrides it)
    };
 
    class Part : public HingeGroup::Part
@@ -123,7 +123,7 @@ namespace GateGroup
             st.at = angDeg * deg;
             st.side = side;
             st.lever = arm;
-            st.Setup(mp.I, std::sqrt(rPart * s.bracketEdgeMm * mm), s.stopE, 0.1);
+            st.Setup(mp.I, std::sqrt(rPart * s.bracketEdgeMm * mm), s.stopE, Materials::Get(Materials::StopSteel).vRef, "gate stop");
             return st;
          };
          q = s.oneWay ? s.restAngleDeg * deg : 0.0;

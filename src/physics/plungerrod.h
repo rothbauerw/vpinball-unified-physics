@@ -55,9 +55,9 @@ namespace PlungerRod
       double knobG = 10.0;              // MEASURED typical (ball knobs 15 - 25)
       double tipG = 3.0;                // ESTIMATED
       double washerClipG = 2.0;         // ESTIMATED
-      // stops: steel on steel coil bind, restitution stopE at stopVRef m/s (the gates' steel stop value): ESTIMATED (coil bind not measured)
-      double stopE = 0.5;
-      double stopVRef = 0.1;
+      // stops: steel on steel coil bind, restitution stopE at stopVRef m/s: the stop_steel row (stop_e overrides it)
+      double stopE = Materials::Get(Materials::StopSteel).e;
+      double stopVRef = Materials::Get(Materials::StopSteel).vRef;
       // viscous drag c, N s/m: DERIVED (runs/2026-11-18-plunger-bounce/results_damping.txt: with rubN, the simulator plunger's empty full release in the user's
       // 960 fps video, 2026-11-18: about 40 % of the spring energy lost by rest, 4 bounces back past 0.5 mm, still at about 220 ms; rounded, not a close fit)
       double dragNsPerM = 1.0;
@@ -65,15 +65,16 @@ namespace PlungerRod
       // ratio falling with amplitude is Coulomb's signature) less an ESTIMATED share for the simulator's optical slide sensor (user 2026-11-18): 1.5 N
       double rubN = 1.5;
       // Coulomb friction in the bore on the side load (piece 1b): mu ESTIMATED; the rod's radius for the bearing patch (3/8 in rod, DERIVED)
-      double boreMu = 0.2;
+      double boreMu = Materials::Get(Materials::PlungerBore).mu;   // the plunger_bore row (bore_mu overrides it)
       double rodRadiusMm = 4.7625;
       // the tip (design 3a): hemisphere radius MEASURED (3/8 in across); the cylinder behind it ESTIMATED (only has to exceed any squeeze); rubber from the apex to the rod end
       // for the thin-layer term ESTIMATED (0 = a thick body: no layer term)
       double tipRadiusMm = 4.7625;
       double tipCylMm = 6.0;
       double tipRubberMm = 4.7625;
-      // the tip's rubber: the rings' values (contacthost.h RubberObjectSettings defaults: rubber_e_mpa 12, alpha 0.18, beta_layer 0.33, mu 0.8, sideways_stiffness 0.1, tan_delta 0.05)
-      double tipEMpa = 12.0, tipAlpha = 0.18, tipBetaLayer = 0.33, tipMu = 0.8, tipShearScale = 0.1, tipTanDelta = 0.05;
+      // the tip's rubber: the ring_rubber row (materials.h; tip_* keys override it); beta_layer and sideways_stiffness as the rings' (section factors, not in the table)
+      double tipEMpa = Materials::LawEMpa(Materials::RingRubber), tipAlpha = Materials::Get(Materials::RingRubber).alpha, tipBetaLayer = 0.33, tipMu = Materials::Get(Materials::RingRubber).mu,
+             tipShearScale = 0.1, tipTanDelta = Materials::Get(Materials::RingRubber).tanDelta;
       // the hand's pull speed on a key (key down to full pull, PullBackandRetract's return), mm/s: ESTIMATED (design 2b: a hand pulling the 61 mm in about half a second)
       double pullMmS = 120.0;
       // the cabinet sensor's release (design 2k MERGED, TODO 14.3): a release when a quadratic fit of the pulled reports gives the knob an acceleration toward rest over
@@ -175,7 +176,7 @@ namespace PlungerRod
             st.at = at;
             st.side = side;
             st.lever = 1.0;
-            st.Setup(mass, reff, s.stopE, s.stopVRef);
+            st.Setup(mass, reff, s.stopE, s.stopVRef, "plunger stop");
             return st;
          };
          stopPull = PlaceStop(stop(travel, 1, 0.5 * d));

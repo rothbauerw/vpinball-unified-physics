@@ -24,6 +24,7 @@
 #include "physics/contactsettings.h"
 #include "physics/coresurfaces.h"
 #include "physics/rubbercontact.h"
+#include "physics/materials.h"
 
 namespace HingeGroup
 {
@@ -738,14 +739,15 @@ namespace HingeGroup
       void SetContactLaw(const double elasticity, const double friction, const BallSI &b)
       {
          rp = RubberParams();
-         rp.nu = 0.3;
-         rp.eMpa = GroupStep::kSteelEstar * (1.0 - 0.3 * 0.3) * 1e-6;
+         rp.nu = Materials::LawNu(Materials::WireSteel);   // the wire_steel row (E with its nu); restitution and friction per object
+         rp.eMpa = Materials::LawEMpa(Materials::WireSteel);
          rp.betaLayer = 0.0;
          rp.mu = friction;
          rp.twist = true;
-         rp.tanDelta = 0.0;
+         rp.tanDelta = Materials::Get(Materials::WireSteel).tanDelta;
          rp.normalLoss = false;
-         rp.gammaKK = RubberContact::CalibrateKK(rp, b.R, b.m, 1.0, std::min(0.99, std::max(0.05, elasticity)));
+         rp.gammaKK = RubberContact::CalibrateKK(rp, b.R, b.m, Materials::Get(Materials::WireSteel).vRef, std::min(0.99, std::max(0.05, elasticity)));
+         Materials::Dump("hinge wire", "", "wire", rp);   // VPX_MATERIAL_DUMP (diagnostic, load only)
       }
       std::vector<Seg> wires;
       struct Joint { V3 v; int surface, weight; std::vector<int> over; };   // a point shared by weight + 1 touchable pieces of one side (a free wire end: weight 0);

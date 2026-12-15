@@ -24,6 +24,7 @@
 #include "physics/groupstep.h"
 #include "physics/partrecords.h"
 #include "physics/rubbercontact.h"
+#include "physics/materials.h"
 
 namespace GroupStep
 {
@@ -69,15 +70,26 @@ namespace GroupStep
    struct BodyStopPlace : BodyStop
    {
       BodyStopLaw law;
-      // k and the restitution table: steel on steel at the effective radius reff, restitution e at the reference speed vRef (m/s at the lever), for the body's mass at the lever
-      void Setup(const double mass, const double reff, const double e, const double vRef)
+      // k and the restitution table: the stop's material row (materials.h: stop_steel, or the wire switch's spring_stop_steel; E* with nu 0) at the effective radius reff,
+      // restitution e at the reference speed vRef (m/s at the lever; the part's stop_e, else the row's), for the body's mass at the lever. kind: the part kind, for the dump only
+      void Setup(const double mass, const double reff, const double e, const double vRef, const char *kind = "steel stop", const int row = Materials::StopSteel)
       {
-         k = (4.0 / 3.0) * kSteelEstar * std::sqrt(reff);
          RubberContact::RubberParams rp;
-         rp.nu = 0.0;   // ImpactRestitutionKK uses E / (1 - nu^2) as E*: pass E* itself
-         rp.eMpa = kSteelEstar * 1e-6;
+         rp.nu = Materials::LawNu(row);   // ImpactRestitutionKK uses E / (1 - nu^2) as E*
+         rp.eMpa = Materials::LawEMpa(row);
          rp.normalLoss = false;
+         const double estarPa = Materials::EstarPa(row);   // the row's E*, Pa (materials.h: computed once, out of line)
+         k = (4.0 / 3.0) * estarPa * std::sqrt(reff);
          const double mEff = mass / (lever * lever), gamma = RubberContact::CalibrateKK(rp, reff, mEff, vRef, e);
+         if (Materials::DumpOn())   // VPX_MATERIAL_DUMP (diagnostic, load only)
+         {
+            Materials::DumpValue(kind, "", "stop", "eMpa", rp.eMpa);
+            Materials::DumpValue(kind, "", "stop", "nu", rp.nu);
+            Materials::DumpValue(kind, "", "stop", "e", e);
+            Materials::DumpValue(kind, "", "stop", "vRef", vRef);
+            Materials::DumpValue(kind, "", "stop", "gamma", gamma);
+            Materials::DumpValue(kind, "", "stop", "k", k);
+         }
          double v = BodyStopLaw::kEV0;
          for (int i = 0; i < BodyStopLaw::kE; i++, v *= BodyStopLaw::kEFac)
             law.eTab[i] = RubberContact::ImpactRestitutionKK(rp, reff, mEff, gamma, v);

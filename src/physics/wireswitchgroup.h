@@ -41,11 +41,11 @@ namespace WireSwitchGroup
                                       // bends need only look right at play distance). 30: a 90 deg bend in 3 pieces of 0.68 mm, 0.044 mm off the true arc. 5 = the shapes before 2026-11-09
       double archStepDeg = 10.0;      // arch_step_deg: D's 14.7 mm arch the same way. 10: pieces of 2.6 mm, 0.056 mm off the true arc. 5 = the shape before 2026-11-09
       double stopArmMm = 5.0, stopEdgeMm = 0.4;   // the lever on the switch body's stops, as the gate's
-      double stopE = 0.2;             // both stops' restitution, ESTIMATE (unmeasured): the thin spring-steel wire loses most of an impact in its own bending (user 2026-11-04; 0.5 rebounded past the close point at 3 m/s)
-      double muPivot = 0.3;
+      double stopE = Materials::Get(Materials::SpringStopSteel).e;   // both stops' restitution: the spring_stop_steel row (stop_e overrides it)
+      double muPivot = Materials::Get(Materials::PivotSteel).mu;   // the pin wire in its bracket hole: the pivot_steel row (mu_pivot overrides it)
       double density = 7850.0;
       double steelEGpa = 200.0;
-      double elasticity = 0.3, friction = 0.02;   // ball contact: the wire's restitution at 1 m/s, friction
+      double elasticity = Materials::Get(Materials::SwitchWire).e, friction = Materials::Get(Materials::SwitchWire).mu;   // ball contact: the wire's restitution at 1 m/s, friction (the switch_wire row)
    };
 
    class Part : public HingeGroup::Part
@@ -91,7 +91,7 @@ namespace WireSwitchGroup
             st.at = at;
             st.side = side;
             st.lever = s.stopArmMm * mm;
-            st.Setup(mp.I, std::sqrt(rho * s.stopEdgeMm * mm), s.stopE, 0.1);
+            st.Setup(mp.I, std::sqrt(rho * s.stopEdgeMm * mm), s.stopE, Materials::Get(Materials::SpringStopSteel).vRef, "wire switch stop", Materials::SpringStopSteel);
             return st;
          };
          stopRest = PlaceStop(stop(0.0, -1));

@@ -239,10 +239,9 @@ void Bumper::PhysicSetup(PhysicsEngine* physics, const bool isUI)
       const float r = (float)(m_bumperModel->Reach() / U);
       const float lo[3] = { m_d.m_vCenter.x - r, m_d.m_vCenter.y - r, height };
       const float hi[3] = { m_d.m_vCenter.x + r, m_d.m_vCenter.y + r, height + (float)(0.06 / U) };
-      RubberObjectSettings hs;   // (a moving part's contact law and step are its own, on the group step)
-      hs.surfaceRubber = true;
-      hs.contact = true;
+      const RubberObjectSettings hs = ContactHost::PartPlaceholderSettings();   // (a moving part's contact law and step are its own, on the group step: a placeholder set, contacthost.h)
       m_partHost = new ContactPartHost(this, m_bumperModel, std::make_unique<BumperPartAdapter>(this, m_bumperModel.get(), GetName(), ignored), hs, ini, GetName(), "bumper", lo, hi);
+      m_partHost->m_placeholderSet = true;
       m_partHost->SetHardSurface(0.5, 0.3);
       {
          const JetBumper::Bumper &b = m_bumperModel->gp.cfg;
@@ -272,11 +271,12 @@ void Bumper::PhysicSetup(PhysicsEngine* physics, const bool isUI)
             auto faces = std::make_shared<RubberSurface>();
             for (unsigned int t = 0; t + 2 < ni; t += 3)
                faces->Add(v[idx[t]], v[idx[t + 1]], v[idx[t + 2]]);
-            constexpr double kE = 0.5, kMu = 0.3;
+            const Materials::Row &body = Materials::Get(Materials::BodyPlastic);   // the base and cap meshes: the body_plastic row (materials.h)
+            const double kE = body.e, kMu = body.mu;
             RubberObjectSettings rs;
-            ContactHost::LoadHardSurfaceSettings(rs, ini, "bumper", GetName(), kE, kMu);
+            ContactHost::LoadHardSurfaceSettings(rs, ini, "bumper", GetName(), kE, kMu, Materials::LawEMpa(Materials::BodyPlastic), std::string(), body.tanDelta);
             ContactSurfaceHost *const host = new ContactSurfaceHost(this, faces, rs, ini, GetName() + "." + what, kind);   // (kind: a literal, the host keeps the pointer)
-            host->SetHardSurface(kE, kMu);
+            host->SetHardSurface(kE, kMu, Materials::LawEMpa(Materials::BodyPlastic), std::string(), body.tanDelta);
             host->m_elasticity = (float)kE;
             host->SetFriction((float)kMu);
             host->m_enabled = m_d.m_collidable;

@@ -7,6 +7,7 @@
 #include "physics/groupstep.h"
 #include "physics/contactsystem.h"
 #include "physics/coresurfaces.h"
+#include "physics/materials.h"
 #include "ui/live/LiveUI.h"
 #include <set>
 #include <filesystem>
@@ -68,6 +69,8 @@ namespace
          char* end = nullptr;
          const double d = strtod(val.c_str(), &end);
          const bool num = end != val.c_str();
+         if (Materials::IsRowKey(section, key))   // a material value: read into its row (LoadMaterials)
+            continue;
          if (key == "enable")
             s.enable = on;
          else if (key == "twist")
@@ -76,20 +79,6 @@ namespace
             s.muDynamicRatio = d;
          else if (key == "pin_memory")
             s.pinMemory = on;
-         else if (key == "rolling_resistance" && num)
-            s.rollingResistance = d;
-         else if (key == "ball_e_mpa" && num)
-            s.ballEMpa = d;
-         else if (key == "ball_nu" && num)
-            s.ballNu = d;
-         else if (key == "ball_alpha" && num)
-            s.ballAlpha = d;
-         else if (key == "ball_tan_delta" && num)
-            s.ballTanDelta = d;
-         else if (key == "ball_rolling_resistance" && num)
-            s.ballRollingResistance = d;
-         else if (key == "ball_mu" && num)
-            s.ballMu = d;
          else if (std::find(std::begin(RETIRED_CONTACT), std::end(RETIRED_CONTACT), key) != std::end(RETIRED_CONTACT))
             ContactSystem::NoticeRetired("[Contact] " + key + " = " + val + " is retired and ignored: " + (key == "joint_zero_floor" ? "no contact keeps a zero point (reads piece 5)" : "the per-patch path always runs"));
          else if (key == "static_model")   // removed 2026-11-10 (the old island loop is gone: every static surface is on the group step; runs/2026-11-10-old-loop/design.md): read and ignored
@@ -272,8 +261,71 @@ namespace
       cur.ToStep(GroupStep::EngineSettings());
    }
 
+   // [Materials] (materials.h): any row field, key row.field; unknown keys warned; the rows are written to the log. The rows start from their defaults at every load. The old
+   // material keys of the plain part sections (materials.h kOldKeys) are read first as overrides of the rows they feed, each with a WARN and one on-screen notice per table
+   // start naming the [Materials] key to use; [Materials] is read after them (it wins). Read before the parts load: their settings take their material values from the rows
+   void LoadMaterials(const std::filesystem::path &file)
+   {
+      Materials::Reset();
+      std::ifstream in(file);
+      std::string line, cur, told;
+      std::vector<std::pair<std::string, std::string>> rowKeys;
+      while (in && std::getline(in, line))
+      {
+         const size_t c = line.find_first_of("#;");
+         if (c != std::string::npos)
+            line.resize(c);
+         line = PhysicsIni::Trim(line);
+         if (line.empty())
+            continue;
+         if (line.front() == '[' && line.back() == ']')
+         {
+            cur = PhysicsIni::Lower(PhysicsIni::Trim(line.substr(1, line.size() - 2)));
+            continue;
+         }
+         const size_t eq = line.find('=');
+         if (eq == std::string::npos)
+            continue;
+         const std::string key = PhysicsIni::Lower(PhysicsIni::Trim(line.substr(0, eq))), v = PhysicsIni::Lower(PhysicsIni::Trim(line.substr(eq + 1)));
+         if (cur == "materials")
+            rowKeys.emplace_back(key, v);
+         else
+         {
+            Materials::KeyResult r;
+            std::string note;
+            const std::string t = Materials::ApplyOldKey(cur, key, v, r, note);
+            if (!t.empty())
+            {
+               PLOGW << "Materials: [" << cur << "] " << key << " = " << v << " is a material value: read as [Materials] " << t << " (set it there)";
+               if (r == Materials::KeyResult::NotNumber)
+                  PLOGW << "Materials: [" << cur << "] " << key << " = " << v << " is not a number: the default is kept";
+               if (!note.empty())
+                  PLOGW << "Materials: [" << cur << "] " << key << " = " << note;
+               told += (told.empty() ? "" : ", ") + std::string("[") + cur + "] " + key + " -> " + t;
+            }
+         }
+      }
+      for (const auto &kv : rowKeys)
+      {
+         std::string note;
+         const Materials::KeyResult r = Materials::ApplyKey(kv.first, kv.second, &note);
+         if (r == Materials::KeyResult::Unknown)
+            PLOGW << "Materials: unknown key " << kv.first << " = " << kv.second << " (ignored)";
+         else if (r == Materials::KeyResult::NotNumber)
+            PLOGW << "Materials: " << kv.first << " = " << kv.second << " is not a number: the default is kept";
+         if (!note.empty())
+            PLOGW << "Materials: " << kv.first << " = " << note;
+      }
+      if (!told.empty())
+         ContactSystem::NoticeRetired("Material keys in part sections are read as [Materials] row.field: " + told);
+      for (const Materials::Row &r : Materials::g_rows)
+         PLOGI << "Material " << r.name << ": stiffness " << r.stiff << " MPa form " << (int)r.sform << " nu " << r.nu << ", damping form " << (int)r.dform << " alpha " << r.alpha << " e " << r.e
+               << " at " << r.vRef << " m/s, tan_delta " << r.tanDelta << ", mu " << r.mu << ", rolling " << r.rolling << " (against " << r.partner << "; " << r.source << ")";
+   }
+
    void LoadNow()
    {
+      LoadMaterials(path);   // (first: the settings below take the ball pair's and the rolling floor's defaults from the rows)
       ContactSettings s;
       LoadContactSettings(s, path);
       cur = s;
@@ -287,6 +339,7 @@ namespace
 // seen when the playfield window gains focus reads it again (Reload, from ContactSystem::ReloadChangedIni): no physics path looks at the file.
 void ContactSettings::StartPlay(const std::filesystem::path& tableFile)
 {
+   Materials::Reset();   // the material rows: nothing kept from the last table (no file: the defaults)
    cur = ContactSettings();
    CoreSurf::Reset();   // core piece 2: nothing kept from the last table; core_surfaces 1 (default) unless the file sets it
    CoreSurf::g_on = 1;

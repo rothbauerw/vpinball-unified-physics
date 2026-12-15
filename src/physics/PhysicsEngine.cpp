@@ -416,11 +416,13 @@ void PhysicsEngine::BuildTableBounds(PinTable *const table)
    const std::filesystem::path ini = ContactSurfaceHost::IniPathFor(table->m_filename);
    const float L = table->m_left, R = table->m_right, T = table->m_top, B = table->m_bottom;
    const float gT = table->m_glassTopHeight, gB = table->m_glassBottomHeight, z0 = -kEdgeBelowU;
-   auto addHost = [&](std::shared_ptr<RubberSurface> faces, const char *kind, const char *name, const char *section, double e, double mu, double eMpa) {
+   auto addHost = [&](std::shared_ptr<RubberSurface> faces, const char *kind, const char *name, const char *section, const int row) {   // row: its material (materials.h)
+      const Materials::Row &m = Materials::Get(row);
+      const double e = m.e, mu = m.mu, eMpa = Materials::LawEMpa(row);
       RubberObjectSettings s;
-      ContactSurfaceHost::LoadHardSurfaceSettings(s, ini, kind, name, e, mu, eMpa, section);
+      ContactSurfaceHost::LoadHardSurfaceSettings(s, ini, kind, name, e, mu, eMpa, section, m.tanDelta);
       ContactSurfaceHost *const host = new ContactSurfaceHost(table, faces, s, ini, name, kind);
-      host->SetHardSurface(e, mu, eMpa, section);
+      host->SetHardSurface(e, mu, eMpa, section, m.tanDelta);
       host->CalcHitBBox();
       m_ownedHosts.push_back(host);
       if (MoverObject *const pmo = host->GetMoverObject(); pmo != nullptr && pmo->AddToList())   // as the playfield host: no hit objects of its own to bring the mover
@@ -439,16 +441,14 @@ void PhysicsEngine::BuildTableBounds(PinTable *const table)
    edge->Add(Vertex3Ds(R, T, z0), Vertex3Ds(L, T, gT), Vertex3Ds(R, T, gT));
    edge->Add(Vertex3Ds(L, B, z0), Vertex3Ds(R, B, z0), Vertex3Ds(R, B, gB));
    edge->Add(Vertex3Ds(L, B, z0), Vertex3Ds(R, B, gB), Vertex3Ds(L, B, gB));
-   // [TableEdge]: the cabinet's plywood side struck on its face. e_mpa 1000: E* about 1 GPa (plywood across its plies 0.5-1.5 GPa), ESTIMATED; restitution 0.5 at 1 m/s, ASSUMED;
-   // mu 0.4 (steel on wood, handbook 0.2-0.6), ESTIMATED. No measured data (PartData.txt has none).
-   addHost(edge, "tableedge", "table edge", "tableedge", 0.5, 0.4, 1000.0);
+   // [TableEdge]: the cabinet's plywood side struck on its face: the wood_edge row (materials.h, values and sources there)
+   addHost(edge, "tableedge", "table edge", "tableedge", Materials::WoodEdge);
    // the glass quad through the four glass corners (stock's Hit3DPoly's plane), facing down
    auto glass = std::make_shared<RubberSurface>();
    glass->Add(Vertex3Ds(L, T, gT), Vertex3Ds(R, B, gB), Vertex3Ds(R, T, gT));
    glass->Add(Vertex3Ds(L, T, gT), Vertex3Ds(L, B, gB), Vertex3Ds(R, B, gB));
-   // [Glass]: tempered soda-lime sheet (E 70 GPa, nu 0.22) against the steel ball (E 200 GPa, nu 0.3). e_mpa 55000: E* 55 GPa, handbook; restitution 0.85 at 1 m/s, ASSUMED (steel on
-   // thick glass about 0.9, the 4-5 mm sheet on its frame loses some); mu 0.5 (steel on glass, handbook 0.5-0.7), ESTIMATED.
-   addHost(glass, "glass", "top glass", "glass", 0.85, 0.5, 55000.0);
+   // [Glass]: tempered soda-lime sheet against the steel ball: the glass row (materials.h, values and sources there)
+   addHost(glass, "glass", "top glass", "glass", Materials::Glass);
 
    // load notice (rule 8, once per table start): a glass lower than a ball on the playfield pinches every ball there
    constexpr float kBallDiameterU = 50.f;   // VPX's default ball size (ASSUMED for the notice: a table's script may use another)
@@ -476,7 +476,8 @@ void PhysicsEngine::BuildCoilBodies(PinTable *const table)
    // Nylon body (user 2026-11-21), every term overridable in the coil's own [Magnet:<name>] section ([Surfaces] does not apply): e_mpa 2900 = E* of nylon (E 2.5 GPa, nu 0.39)
    // on steel, ESTIMATED; mu 0.3 (steel on nylon, handbook 0.25-0.4), ESTIMATED; tan_delta 0.03 (nylon's loss tangent, as the drop target), ESTIMATED; sideways_stiffness 1.0
    // (Mindlin from the material, a thick body) and twist on (drilling friction): the hard-surface defaults; restitution 0.5 at 1 m/s, ASSUMED (no data).
-   constexpr double kE = 0.5, kMu = 0.3, kEMpa = 2900.0, kTanDelta = 0.03;
+   const Materials::Row &nylon = Materials::Get(Materials::Nylon);   // the nylon row (materials.h, values and sources there)
+   const double kE = nylon.e, kMu = nylon.mu, kEMpa = Materials::LawEMpa(Materials::Nylon), kTanDelta = nylon.tanDelta;
    for (const auto &b : bodies)
    {
       const Magnets::GuideMesh &g = b.second;

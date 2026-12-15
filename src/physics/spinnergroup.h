@@ -33,8 +33,8 @@ namespace SpinnerGroup
       double pivotHeightMm = 31.75;
       double wireDMm = 1.2;
       double density = 7850.0;
-      double muPivot = 0.1;           // pin wire in its hole; 0.1 by feel in play (user 2026-10-15: 0.3 spun 1/2 - 3/4 as much as a real spinner)
-      double muPivotSpring = 0.3;     // the pin wire in its hole, steel on steel (mu_pivot sets it too); no stock damping, the blade's air drag instead
+      double muPivot = Materials::Get(Materials::SpinnerPivot).mu;   // pin wire in its hole: the spinner_pivot row (by feel in play, user 2026-10-15: 0.3 spun 1/2 - 3/4 as much as a real spinner)
+      double muPivotSpring = Materials::Get(Materials::PivotSteel).mu;   // the pin wire in its hole, steel on steel: the pivot_steel row (mu_pivot sets it too); no stock damping, the blade's air drag instead
       Switch sw = Switch::Leaf;
       double switchAngleDeg = 180.0;  // where the crank / the flag acts (body angle; 180 = blade upside down, so a blade at rest is free)
       double optoHalfWidthDeg = 10.0;
@@ -47,10 +47,10 @@ namespace SpinnerGroup
       double microKNPerM = 5.0;
       double switchLossNsPerM = 0.01; // the blade's loss
       double angleMinDeg = 0.0, angleMaxDeg = 0.0;   // equal: free turning
-      double stopArmMm = 5.0, stopE = 0.5, bracketEdgeMm = 0.4;
+      double stopArmMm = 5.0, stopE = Materials::Get(Materials::StopSteel).e, bracketEdgeMm = 0.4;   // stop restitution: the stop_steel row (stop_e overrides it)
       double steelEGpa = 200.0;
       double hitWindowDeg = 5.0;
-      double elasticity = 0.3, friction = 0.02;
+      double elasticity = Materials::Get(Materials::SpinnerWire).e, friction = Materials::Get(Materials::SpinnerWire).mu;   // the spinner_wire row (the stock spinner material overrides it)
    };
 
    class Part : public HingeGroup::Part
@@ -83,7 +83,7 @@ namespace SpinnerGroup
                st.at = angDeg * deg;
                st.side = side;
                st.lever = s.stopArmMm * mm;
-               st.Setup(mp.I, std::sqrt(halfT * s.bracketEdgeMm * mm), s.stopE, 0.1);
+               st.Setup(mp.I, std::sqrt(halfT * s.bracketEdgeMm * mm), s.stopE, Materials::Get(Materials::StopSteel).vRef, "spinner stop");
                return st;
             };
             stopMax = PlaceStop(stop(s.angleMaxDeg, 1));

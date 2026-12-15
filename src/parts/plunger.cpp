@@ -310,10 +310,9 @@ void Plunger::PhysicSetup(PhysicsEngine* physics, const bool isUI)
          const double reach = m_auto->Reach();
          const float lo[3] = { (float)((o.x - reach) / U), (float)((o.y - reach) / U), (float)((o.z - reach) / U) };
          const float hi[3] = { (float)((o.x + reach) / U), (float)((o.y + reach) / U), (float)((o.z + reach) / U) };
-         RubberObjectSettings hs;   // (the head's law and step are its own, on the group step: GroupLaw)
-         hs.surfaceRubber = true;
-         hs.contact = true;
+         const RubberObjectSettings hs = ContactHost::PartPlaceholderSettings();   // (the head's law and step are its own, on the group step: GroupLaw; a placeholder set, contacthost.h)
          m_partHost = new ContactPartHost(this, m_auto, std::make_unique<AutoPlungerAdapter>(this), hs, ini, GetName(), "plunger", lo, hi);
+         m_partHost->m_placeholderSet = true;
          physics->AddCollider(m_partHost, isUI);
          php->m_plungerMover.m_pos = m_rodDrawRest;
          const AutoPlunger::Part &p = m_auto->part;
@@ -357,10 +356,9 @@ void Plunger::PhysicSetup(PhysicsEngine* physics, const bool isUI)
          const double reach = m_rod->Reach();
          const float lo[3] = { (float)((o.x - reach) / U), (float)((o.y - reach) / U), (float)((o.z - reach) / U) };
          const float hi[3] = { (float)((o.x + reach) / U), (float)((o.y + reach) / U), (float)((o.z + reach) / U) };
-         RubberObjectSettings hs;   // (a moving part's contact law and step are its own, on the group step: the tip's ring rubber, GroupLaw)
-         hs.surfaceRubber = true;
-         hs.contact = true;
+         const RubberObjectSettings hs = ContactHost::PartPlaceholderSettings();   // (a moving part's contact law and step are its own, on the group step: the tip's ring rubber, GroupLaw; a placeholder set, contacthost.h)
          m_partHost = new ContactPartHost(this, m_rod, std::make_unique<PlungerRodAdapter>(this), hs, ini, GetName(), "plunger", lo, hi);
+         m_partHost->m_placeholderSet = true;
          physics->AddCollider(m_partHost, isUI);
          RodPublish();
          const PlungerRod::Part &p = m_rod->part;

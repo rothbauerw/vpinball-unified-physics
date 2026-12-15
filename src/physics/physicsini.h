@@ -86,7 +86,7 @@ namespace PhysicsIni
    inline void WarnUnknownSection(const std::string &lowerName)
    {
       // every section a loader reads (PartsIni::ReadSections' plain and kind names, ContactHost::ApplySection's, the magnet/turntable/playfield-cut parsers)
-      static const char *const plain[] = { "features", "contact", "flippers", "rubbers", "slings", "playfield", "surfaces", "gates", "spinners", "bumpers", "triggers", "plungers", "targets", "tableedge", "glass", "magnets" };
+      static const char *const plain[] = { "features", "contact", "flippers", "rubbers", "slings", "playfield", "surfaces", "gates", "spinners", "bumpers", "triggers", "plungers", "targets", "tableedge", "glass", "magnets", "materials" };
       static const char *const kinds[] = { "flipper:", "rubber:", "sling:", "wall:", "primitive:", "magnet:", "turntable:", "playfieldcut:", "gate:", "spinner:", "ramp:", "bumper:", "kicker:", "trigger:", "plunger:", "target:" };
       for (const char *p : plain)
          if (lowerName == p)

@@ -19,6 +19,7 @@
 #include "physics/contactsurfacehost.h"
 #include "physics/physicsini.h"
 #include "physics/PhysicsEngine.h"
+#include "physics/materials.h"
 
 namespace
 {
@@ -158,7 +159,7 @@ namespace
          std::string key = eq == std::string::npos ? std::string() : Lower(Trim(line.substr(0, eq)));
          if (*keyPrefix != 0 && key.rfind("sling_", 0) != 0)   // in a [Slings] / [Sling:<name>] section the keys are written without sling_
             key = keyPrefix + key;
-         if (eq != std::string::npos)   // a key it does not know, or a line with no =, is ignored
+         if (eq != std::string::npos && !Materials::IsRowKey(want, key))   // a key it does not know, or a line with no =, is ignored; a material key of [Rubbers] / [Playfield] is its row's (materials.h)
             ApplyKey(s, key, Trim(line.substr(eq + 1)));
       }
       return true;
@@ -275,7 +276,7 @@ bool ContactHost::LoadHardSurfaceSettings(RubberObjectSettings &s, const std::fi
    s = RubberObjectSettings();
    static const bool veDefault = []() { const char *const e = getenv("VPX_VISCOELASTIC"); return !(e != nullptr && atoi(e) == 0); }();
    s.viscoelastic = veDefault;
-   s.eMpa = eMpa;   // default 7875, as the playfield: E* = 10.5 GPa
+   s.eMpa = eMpa;   // default: the hard_surface row's (materials.h)
    s.betaLayer = 0.0;
    s.alphaSPerM = std::min(2.0, std::max(0.02, 1.1 * (1.0 - elasticity)));   // rebound ratio ~ 1 - alpha v at about 1 m/s: the part's restitution (the stock falloff with speed is not modelled)
    s.tanDelta = tanDelta;   // default 0.05; the coil body's nylon 0.03
@@ -283,7 +284,7 @@ bool ContactHost::LoadHardSurfaceSettings(RubberObjectSettings &s, const std::fi
    s.shearTan = 0.4;      // (rubbercontact.h RubberParams: not rubber, value unchanged)
    s.normalLoss = true;   // (the rubber default is off; the right law for hard materials is not measured, to-do 1.21)
    s.mu = friction;
-   s.rollingMu = ContactSettings::Get().enable ? ContactSettings::Get().rollingResistance : 0.0;
+   s.rollingMu = ContactSettings::Get().enable ? Materials::Get(Materials::HardSurface).rolling : 0.0;   // (the hard_surface row's for every hard surface)
    s.surfaceRubber = true;
    if (section.empty())   // (a part with its own section, the table edge and glass: their material is not the walls', so [Surfaces] does not apply)
       ApplySection(s, file, "surfaces");
@@ -321,15 +322,16 @@ bool ContactHost::LoadPlayfieldSettings(RubberObjectSettings &s, const std::file
    if (!ContactSystem::Unified())   // stock engine: the stock plane
       return false;
    s = RubberObjectSettings();
-   s.eMpa = 7875.0;
+   const Materials::Row &w = Materials::Get(Materials::LacqueredWood);   // the lacquered_wood row (old keys [Playfield] e_mpa / alpha_s_per_m / tan_delta, [Contact] rolling_resistance)
+   s.eMpa = Materials::LawEMpa(Materials::LacqueredWood);
    s.betaLayer = 0.0;
-   s.alphaSPerM = 0.5;
-   s.tanDelta = 0.05;
+   s.alphaSPerM = w.alpha;
+   s.tanDelta = w.tanDelta;
    s.shearScale = 1.0;    // a thick solid body: Mindlin as it stands
    s.shearTan = 0.4;      // (rubbercontact.h RubberParams: not rubber, value unchanged)
    s.normalLoss = true;   // (the rubber default is off; wood is not measured, to-do 1.21)
-   s.mu = tableMu;
-   s.rollingMu = ContactSettings::Get().enable ? ContactSettings::Get().rollingResistance : 0.0;   // a ball rolling on hard wood: the measured coefficient of [Contact], not the rubber hysteresis law
+   s.mu = tableMu;        // (the table's friction: the stock per-object value, MaterialDesign 7 M2)
+   s.rollingMu = ContactSettings::Get().enable ? w.rolling : 0.0;   // a ball rolling on hard wood: the measured coefficient, not the rubber hysteresis law
    ApplySection(s, file, "playfield");
    Clamp(s, "playfield", 1.0e6);
    s.surfaceRubber = true;
@@ -340,18 +342,28 @@ bool ContactHost::LoadPlayfieldSettings(RubberObjectSettings &s, const std::file
 RubberObjectSettings ContactHost::TurntableSettings(const double mu, const double rollingResistance)
 {
    RubberObjectSettings s;
-   s.eMpa = 7875.0;
+   const Materials::Row &t = Materials::Get(Materials::Turntable);   // the turntable row (mu and rolling: the disc's own section, turntable.cpp)
+   s.eMpa = Materials::LawEMpa(Materials::Turntable);
    s.betaLayer = 0.0;
-   s.alphaSPerM = 0.5;
-   s.tanDelta = 0.05;
+   s.alphaSPerM = t.alpha;
+   s.tanDelta = t.tanDelta;
    s.shearScale = 1.0;
    s.shearTan = 0.4;
    s.normalLoss = true;   // (as the playfield)
    s.mu = mu;
-   s.rollingMu = rollingResistance >= 0.0 ? rollingResistance : (ContactSettings::Get().enable ? ContactSettings::Get().rollingResistance : 0.0);
+   s.rollingMu = rollingResistance >= 0.0 ? rollingResistance : (ContactSettings::Get().enable ? Materials::Get(Materials::LacqueredWood).rolling : 0.0);
    s.surfaceRubber = true;
    s.contact = true;
    return s;
+}
+
+// VPX_MATERIAL_DUMP (materials.h): this host's law inputs, kind = its surface kind and own section
+void ContactHost::MaterialDump() const
+{
+   if (m_placeholderSet)   // (a moving part's placeholder set: no ball law reads it, contacthost.h)
+      return;
+   const std::string kind = "host " + m_surfaceKind + (m_partSection.empty() ? std::string() : " [" + m_partSection + "]") + (m_hardSurface ? " hard" : "") + (m_set.band ? " band" : "");
+   Materials::Dump(kind.c_str(), m_name.c_str(), "ball", m_set.ToParams());
 }
 
 bool ContactHost::ContactOwns(const BallS &ball) const

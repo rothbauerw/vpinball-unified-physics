@@ -190,8 +190,8 @@ void Kicker::PhysicalSetup(PhysicsEngine *const physics)
    auto faces = std::make_shared<RubberSurface>();
    for (unsigned int t = 0; t < kickerCupSys7NumTriangles; t++)
       faces->Add(v[kickerCupSys7Indices[t][0]], v[kickerCupSys7Indices[t][1]], v[kickerCupSys7Indices[t][2]]);
-   // the material: a hard surface as a wall's, [Surfaces] then [Kicker:<name>] over the stock wall defaults (elasticity 0.3, friction 0.3: a kicker has no physics material; NOT measured)
-   constexpr double kE = 0.3, kMu = 0.3;
+   // the material: a hard surface as a wall's, [Surfaces] then [Kicker:<name>] over the kicker_cup row (materials.h: the stock wall defaults; a kicker has no physics material)
+   const double kE = Materials::Get(Materials::KickerCup).e, kMu = Materials::Get(Materials::KickerCup).mu;
    RubberObjectSettings rs;
    ContactHost::LoadHardSurfaceSettings(rs, ini, "kicker", name, kE, kMu);
    ContactSurfaceHost *const host = new ContactSurfaceHost(this, faces, rs, ini, name, "kicker");

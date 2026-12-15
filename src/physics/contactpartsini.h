@@ -47,6 +47,8 @@ namespace PartsIni
                continue;
             const std::string key = PhysicsIni::Lower(PhysicsIni::Trim(line.substr(0, eq)));
             const std::string val = PhysicsIni::Trim(line.substr(eq + 1));
+            if (pass == 0 && Materials::IsRowKey(want, key))   // a material key of the plain section is its row's (materials.h); the object's own section overrides it
+               continue;
             f(key, atof(val.c_str()), PhysicsIni::Lower(val));
          }
       }

@@ -45,6 +45,7 @@
 
 #include "physics/contactlaw.h"
 #include "physics/rubbercontact.h"
+#include "physics/materials.h"
 #include "physics/contactlist.h"
 #include "physics/pairform.h"
 #include "physics/partrecords.h"
@@ -1214,8 +1215,6 @@ namespace GroupStep
    };
 
    // What a part says about its step: facts in its own numbers. The factors are the group's (Settings), in this one place. Kept as the shortest so far, so nothing is stored; why: the part's own number, for the trace.
-   // Steel on steel (E 200 GPa, nu 0.3, both bodies): E* = E / (2 (1 - nu^2))
-   constexpr double kSteelEstar = 200e9 / (2.0 * (1.0 - 0.3 * 0.3));
 
    // touch_predict: the smallest root of gap - d/2 = v t + a t^2 / 2, taken closing (the stable form 2 s / (v + sqrt(v^2 + 2 a s)), or (sqrt(v^2 + 2 a s) - v) / a where that has
    // no positive denominator). inf: none, or within d at the start (gap <= d: not an event)
@@ -1258,7 +1257,7 @@ namespace GroupStep
    // their d only (not their law). Real data replaces it: docs/unified-physics/PartData.txt (no stop stiffness there for these parts yet)
    constexpr double kAssumedStopR = 5e-3;
    // that stop's k at a lever of l m, as the coordinate takes it (l = 1: a sliding body, N/m^1.5; a turning one: N m / rad^1.5, the contact's squash l x angle and its force at l)
-   inline double AssumedStopK(const double l) { return (4.0 / 3.0) * kSteelEstar * std::sqrt(kAssumedStopR) * std::pow(l, 2.5); }
+   inline double AssumedStopK(const double l) { return (4.0 / 3.0) * Materials::EstarPa(Materials::StopSteel) * std::sqrt(kAssumedStopR) * std::pow(l, 2.5); }
    // d per stop (design 3.3): the larger of the arrival squash (5 m va^2 / (4 k))^(2/5), va = sqrt(v^2 + 2 a gap) when closing, and the resting squash (F / k)^(2/3) under
    // F = m a (a > 0 only). 0: not arriving (no event)
    inline double StopD(const double m, const double k, const double gap, const double v, const double a)

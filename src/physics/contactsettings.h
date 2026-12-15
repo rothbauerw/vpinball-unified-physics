@@ -4,6 +4,7 @@
 #include <cmath>
 #include <filesystem>
 #include <string>
+#include "physics/materials.h"
 
 namespace GroupStep { struct Settings; }
 
@@ -16,16 +17,17 @@ struct ContactSettings
    bool enable = true;               // false = plain Coulomb friction with one mu (the object's friction), no rolling resistance, no twist
    double muDynamicRatio = 0.85;     // dynamic (sliding) mu = ratio * the object's friction, which is the static mu (typically 0.7 - 0.95 for hard dry surfaces)
    bool pinMemory = true;            // pin_memory (default 1 since 2026-11-21, on while tested; to-do 1.42): 1 = a moving part's pivot pin (gate, spinner, wire switch, disc, plunger rod; bodypart.h PinStep) remembers whether it held at the end of the last step: that step's friction limit is the static one if it held, else the sliding one (mu_dynamic_ratio times it), the same for every Newton guess; within the step the pin's spring holds while its torque is within that limit, else slides at it (no jump in the friction between guesses). A part at rest at the table's start, or let go from a stop, starts holding (runs/2026-11-21-halvings/pin_design.md v2); 0 = hold within the static limit or slide at the sliding one, chosen afresh at each guess from its trial torque
-   double rollingResistance = 0.003; // rolling resistance coefficient (dimensionless, not a friction mu): torque = rollingResistance * R * N (steel ball on hard wood / plastic is ~0.002 - 0.005)
+   double rollingResistance = Materials::Get(Materials::LacqueredWood).rolling;   // rolling resistance coefficient (dimensionless, not a friction mu): torque = rollingResistance * R * N: the lacquered_wood row (materials.h; old key [Contact] rolling_resistance)
    bool twist = true;                // drilling friction: spin about the contact normal is resisted
    double twistPatchMm = 0.5;        // contact patch radius used for the twist torque (3 pi / 16) * mu * a * N; steel on hard wood ~ 0.3 - 0.6 mm
    // Ball-to-ball contact in the force model (two contact-held balls are stepped together; the stock impulse and position push are skipped for the pair)
-   double ballEMpa = 200000.0;       // ball_e_mpa: Young's modulus of the ball steel (the pair's effective modulus is half of it)
-   double ballNu = 0.3;              // ball_nu
-   double ballAlpha = 0.05;          // ball_alpha: Hunt-Crossley damping, s/m (rebound ratio about 1 - alpha * v)
-   double ballTanDelta = 0.0;        // ball_tan_delta: loss tangent of the steel pair (0 = elastic; a damping ratio tan_delta / 2 at the contact's own frequency, so a slow bounce loses energy too)
-   double ballRollingResistance = 0.003; // ball_rolling_resistance: one ball rolling on another, torque = coefficient * reff * N (steel on steel, same class as rolling_resistance)
-   double ballMu = 0.15;             // ball_mu: steel on steel friction
+   // the steel_ball row (materials.h; old keys [Contact] ball_*), taken when the settings are built (after the rows are loaded)
+   double ballEMpa = Materials::Get(Materials::SteelBall).stiff;     // Young's modulus of the ball steel (the pair's effective modulus is half of it)
+   double ballNu = Materials::Get(Materials::SteelBall).nu;
+   double ballAlpha = Materials::Get(Materials::SteelBall).alpha;    // Hunt-Crossley damping, s/m (rebound ratio about 1 - alpha * v)
+   double ballTanDelta = Materials::Get(Materials::SteelBall).tanDelta;   // loss tangent of the steel pair (0 = elastic; a damping ratio tan_delta / 2 at the contact's own frequency)
+   double ballRollingResistance = Materials::Get(Materials::SteelBall).rolling;   // one ball rolling on another, torque = coefficient * reff * N
+   double ballMu = Materials::Get(Materials::SteelBall).mu;          // steel on steel friction
    bool sleep = false;               // sleep: 1 = a group of touching balls at rest sleeps (not stepped) until something can change it (runs/2026-11-03-pile-sleep/design.md)
    double sleepSpeedMmS = 0.1;       // sleep_speed_mm_s: every ball of the group under this speed and surface speed of spin (requirement 4.1, 'still')
    double sleepHoldMs = 100.0;       // sleep_hold_ms: for this long without a break (a ball only passing through zero speed does not sleep)

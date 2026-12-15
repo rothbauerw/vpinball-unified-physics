@@ -1006,8 +1006,8 @@ void Trigger::PhysicSetup(PhysicsEngine* physics, const bool isUI)
       // model's (GenerateMesh), its top already there. Both: no offset at rest
       const double drawRest = 0.0;
       RubberObjectSettings hs;
-      const JetBumper::Params pp;
-      ContactHost::LoadHardSurfaceSettings(hs, ini, "trigger", GetName(), pp.plasticE, pp.plasticMu);
+      const Materials::Row &pp = Materials::Get(Materials::CapPlastic);   // the cap_plastic row (materials.h): restitution and friction of the host
+      ContactHost::LoadHardSurfaceSettings(hs, ini, "trigger", GetName(), pp.e, pp.mu);
       const double reach = model->Reach();
       const float lo[3] = { (float)((axis.x - reach) / U), (float)((axis.y - reach) / U), (float)((axis.z - reach) / U) };
       const float hi[3] = { (float)((axis.x + reach) / U), (float)((axis.y + reach) / U), (float)((axis.z + reach) / U) };
@@ -1017,7 +1017,7 @@ void Trigger::PhysicSetup(PhysicsEngine* physics, const bool isUI)
       for (const std::string &n : notices)
          PLOGW << n;
       adapterRaw->m_notices = std::move(notices);
-      m_partHost->SetHardSurface(pp.plasticE, pp.plasticMu);
+      m_partHost->SetHardSurface(pp.e, pp.mu);
       physics->AddCollider(m_partHost, isUI);
       m_partAngle = (float)drawRest;
       const ButtonCap::Part &c = model->part;

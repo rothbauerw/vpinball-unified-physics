@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include "physics/materials.h"
 
 // The coil / plunger / link mechanics, shared by the model flipper (hitflipper.cpp) and the sling plate (hitsling.cpp): the settings, the
 // quantities derived from them, and the kinematics and force laws of the slider-crank link, the link's slop and stops, the return spring and the
@@ -36,14 +37,15 @@ struct FlipperSettings
    double rigidMaxRelSpeedMmS = 50.0;   // two-body -> rigid only when the link is taut and slower than this
    // ball / rubber contact: the shared rubber law in the group step. All values are unverified defaults meant to be edited; see MakeRubberParams / ClampRubberSettings.
    bool rubberContact = true;           // rubber_contact: read so a table that sets it to 0 is told it is ignored (a bat has no impulse path, MakePart)
-   double rubberEMpa = 12.0;            // effective Young's modulus
+   // material values: the bat_rubber row (materials.h; old keys [Flippers] rubber_*), taken when the settings are built; [Flipper:<name>] rubber_* override them per flipper
+   double rubberEMpa = Materials::LawEMpa(Materials::BatRubber);   // effective Young's modulus (at nu 0.5)
    double rubberThicknessMm = 3.2;      // rubber layer thickness
-   double rubberAlphaSPerM = 0.05;      // normal damping; rebound ratio ~ 1 - alpha*v
+   double rubberAlphaSPerM = Materials::Get(Materials::BatRubber).alpha;   // normal damping; rebound ratio ~ 1 - alpha*v
    double rubberBetaLayer = 0.33;       // thin-layer stiffening coefficient
-   double rubberMu = 0.8;               // rubber / steel friction (black / white rubber; user, 2026-10-30)
+   double rubberMu = Materials::Get(Materials::BatRubber).mu;   // rubber / steel friction
    double rubberShearScale = 0.33;      // rubber_sideways_stiffness: multiplier on Mindlin's 8 G* a. rubber_e_mpa 12 is the normal stiffness of a thin confined strip; shear is not stiffened by that confinement, so G is the plain rubber's (E about 4, as the rings): 4 / 12. The strip lies on the bat, so nothing softer is in series (a backed layer is at least as stiff as a half-space). Cross-check G pi (a + h/2)^2 / h, a = 2.3 - 3.7 mm: 0.33 - 0.46. Calculated, not measured (runs/2026-10-30-rubber-review/notes.md)
    bool rubberTwist = true;             // resistance to spin about the contact normal
-   double rubberTanDelta = 0.05;        // rubber loss tangent for the rolling resistance, 0 = off. PROVISIONAL: starts low on purpose (typical elastomer 0.1-0.3), to be tuned
+   double rubberTanDelta = Materials::Get(Materials::BatRubber).tanDelta;   // rubber loss tangent for the rolling resistance, 0 = off
    double rubberZLoMm = 9.144;          // rubber bottom above the playfield surface (0.36 in)
    double rubberHeightMm = 11.176;      // rubber height (0.44 in)
    // flipper nudge: when this flipper's plunger hits the coil stop, the named flipper's pivot is displaced along x, away from this one, by a
