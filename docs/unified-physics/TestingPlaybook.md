@@ -120,6 +120,7 @@ VPX_HIT_TRACE=<csv>        hit_event: a row per event.     VPX_HIT_FROZEN_CHECK=
 VPX_LOCALHIT_LOG=<csv>     local_hit: a row per part and contact struck: time, end (1 separation, 2 hold, 3 carried or cut, 4 failed, 0 handed back), surface.
 VPX_FEATURE_NEAREST_CHECK=1 nearest-feature reads vs all faces, per object and kind (d diff, band, angle, misses).
 VPX_MESH_SHAPE_LOG=1       author shapes at load: each fit, reject, kept end, end ring, join.
+VPX_MATERIAL_DUMP=<file>   every contact's material law inputs, sorted, at the first cycle with a ball.
 ```
 
 **Change the result** (test only; each is removed or made an ini key: to-do 1.32)
