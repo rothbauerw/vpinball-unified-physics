@@ -44,6 +44,9 @@ namespace CoreSurf
    // static object's held surfaces and every mesh's features (regions, edges, corners, their box tree) are built and counted in the log (nothing in the engine reads them);
    // 2 = also the geometry and feature checks (diagnostics only): sample points over each object, today's face distance against the held surface's and the features'
    inline int g_on = 1;
+   // [Contact] rim_cells (ContactSettings::rimCells, set by ToStep): a ring contact's friction by fixed rim cells (FeatCurvedAt, FeaturePressed, HeldSetReach's links); false: per span
+   inline bool g_rimCells = true;
+   constexpr int kRimCells = 12;   // rim_cells: cells per circle (30 deg each by turning angle, fixed in the object: cell k = [k, k + 1) 2 pi / 12 from the circle's e1 toward e2)
    inline bool g_built = false;   // the load's build ran (profiles noted after it are ignored)
    // the engine reads each static mesh by its features (ContactSurfaceHost ProbeList, PushPieces, StepPieces), its curved features (the cuts' rims, the mesh shapes) among them
    // author shapes P1a (runs/2026-12-09-author-curves/brief_p1a.md): [Contact] mesh_curves as the table loaded: each static mesh's cylinders and cones built and logged (FindMeshShapes);
@@ -3864,8 +3867,20 @@ namespace CoreSurf
          int node = -1, feat = -1, span = 0, n0 = 0, nn = 0;
          double reffRef = 0.0;
          std::array<double, 9> dn {};
+         bool celled = false;   // rim_cells: its feature's friction is by cells (every span of it: no patch, no pressed node of its own)
+         int c0 = 0, cn = 0;    // rim_cells: on its feature's first span only, the feature's cells [c0, c0 + cn) in cells
       };
       std::vector<Ring> rings;
+      // rim_cells (brief_rimcells; ringA Q1-3): one touched fixed rim cell of a curved feature: its overlap with the feature's spans W (m) and the line law's load over it F (kH 1, as
+      // ringDk: its patch depth dk = F^(2/3)), its normal n at the load centroid and its slope dn ([3 i + j] = d n_i / d c_j), dk's slope dkg, its grip ktW = LineKt W and slope ktWg
+      struct Cell
+      {
+         int feat = -1, cell = 0;
+         double dk = 0.0, ktW = 0.0;
+         V3 n, dkg, ktWg;
+         std::array<double, 9> dn {};
+      };
+      std::vector<Cell> cells;
       std::vector<double> ringDk, ringKtW;
       std::vector<V3> ringKtWg, ringDkg;
    };
@@ -4075,6 +4090,7 @@ namespace CoreSurf
       out.ringKtW.clear();
       out.ringKtWg.clear();
       out.ringDkg.clear();
+      out.cells.clear();
       RubberContact::OwnTerms().clear();
    }
    // soft_cut (ContactIdentityDesign 5.2 LAW, P3a; lead ruling L3, 2026-12-13): a region whose foot lies beyond a crease it shares with a region holding its foot counts too while
@@ -4432,6 +4448,117 @@ namespace CoreSurf
    // groove or curved feature i's nodes at c (FeatureRead's per-kind code for these kinds, the one copy, beside FeatTakeAt; P2a): a groove where it holds c (piece 5a); a curve's
    // ring spans where CurveRingAt (each touching span one node with its own term, its out.rings entry and its per-node ringDk / ringKtW / ringKtWg / ringDkg), else its node where
    // c's foot is on it and c inside its normal cone. Appended to the read's nodes and nodeFeat (the full read calls it for its grooves, then for its curves: the read's order)
+   // rim_cells (brief_rimcells; ringA Q1-3, Q1-4): curved feature i's touched fixed rim cells at c (a circle or cone: its angle th from e1 toward e2; cell k = [k, k + 1) w,
+   // w = 2 pi / kRimCells), each one friction patch (FeaturePressed). A cell's overlap with each span [lo, hi] (a closed span: every cell whole, its edges fixed) by 3-point Gauss
+   // in the cell's own angle range: per Gauss node th_g = al a + be b (a, b the overlap's ends: a span end moves with c by its own slope, the node's dA / dB from RingSpansOf; a
+   // cell edge is fixed), W_g = hw w_g J, F_g = LineF(cL, W_g, delta_g), delta_g = R - sqrt(h(th_g, c)), each with its exact slope on c (as the span's ringDkg: d delta = -(h_c +
+   // h_th dth) / 2f, dW = w_g (dhw J + hw (J_c + J_th dth))). The cell: W = sum W_g, F = sum F_g, its load centroid th_c = sum F_g th_g / F, its normal n = h_c / 2f at th_c
+   // (the unit vector from the rim point, or a cone's generator, to c), dn = (h_cc + h_cth dth_c^T) / 2f - h_c (h_c + h_th dth_c)^T / 4f^3; dk = F^(2/3), ktW = LineKt W
+   inline void RimCellsAt(const RubberContact::CurveShape &cs, const int i, const V3 &c, const double R, const double cL, const RubberContact::RingSpan *sp, const int ns,
+                          const std::vector<RubberContact::RingNode> &rn, const double *gtq, const double *gwq, FeatAnswer &out, const size_t ring0)
+   {
+      constexpr double kTwoPi = 6.283185307179586, w = kTwoPi / kRimCells;
+      struct Acc
+      {
+         double W = 0.0, F = 0.0, Fth = 0.0;
+         V3 dW, dF, dFth;
+      };
+      Acc acc[kRimCells];
+      const auto add = [&](Acc &A, const double a, const double b, const double off, const V3 &da, const V3 &db) {   // (off: the 2 pi multiple taking th into the cell's range)
+         const double hw = 0.5 * (b - a), mid = 0.5 * (a + b);
+         const V3 dhw = (db - da) * 0.5;
+         for (int g = 0; g < 3; g++)
+         {
+            const double al = 0.5 * (1.0 - gtq[g]), be = 0.5 * (1.0 + gtq[g]), th = mid + hw * gtq[g] - off;
+            const V3 dth = da * al + db * be;
+            RubberContact::RingLoc Lc;
+            RubberContact::RingLocAt(cs, -1, th, c, Lc);
+            const double f = std::sqrt(Lc.h), dl = R - f;
+            if (!(dl > 0.0) || !(f > 1e-12))
+               continue;
+            const double Wg = hw * gwq[g] * Lc.J, Fg = ContactLaw::LineF(cL, Wg, dl);
+            const V3 dWg = (dhw * Lc.J + (Lc.JC + dth * Lc.JT) * hw) * gwq[g], dDl = (Lc.hC + dth * Lc.hT) * (-0.5 / f);
+            const V3 dFg = (dWg * dl + dDl * Wg) * (2.0 * cL);
+            A.W += Wg;
+            A.dW = A.dW + dWg;
+            A.F += Fg;
+            A.dF = A.dF + dFg;
+            A.Fth += Fg * th;
+            A.dFth = A.dFth + dFg * th + dth * Fg;
+         }
+      };
+      for (int j = 0; j < ns; j++)
+      {
+         const RubberContact::RingSpan &S = sp[j];
+         if (S.closed)   // (the whole circle: every cell whole, fixed in the object)
+         {
+            for (int k = 0; k < kRimCells; k++)
+               add(acc[k], k * w, (k + 1) * w, 0.0, V3(), V3());
+            continue;
+         }
+         double lo = 0.0, hi = 0.0;   // (its ends and their slopes: its nodes' first interval start and last interval end, RingNode th = (A + B) / 2 + hw g)
+         V3 dLo, dHi;
+         bool any = false;
+         for (int k = 0; k < S.nn; k++)
+         {
+            const RubberContact::RingNode &nd = rn[(size_t)(S.n0 + k)];
+            const double m = nd.th - nd.hw * gtq[nd.gq], A = m - nd.hw, B = m + nd.hw;
+            if (!any || A < lo)
+            {
+               lo = A;
+               dLo = nd.dA;
+            }
+            if (!any || B > hi)
+            {
+               hi = B;
+               dHi = nd.dB;
+            }
+            any = true;
+         }
+         if (!any || !(hi > lo))
+            continue;
+         const int m0 = (int)std::floor(lo / kTwoPi) - 1, m1 = (int)std::floor(hi / kTwoPi) + 1;
+         for (int m = m0; m <= m1; m++)
+            for (int k = 0; k < kRimCells; k++)
+            {
+               const double cA = k * w + m * kTwoPi, cB = cA + w, a = std::max(lo, cA), b = std::min(hi, cB);
+               if (b > a)
+                  add(acc[k], a, b, m * kTwoPi, lo > cA ? dLo : V3(), hi < cB ? dHi : V3());
+            }
+      }
+      const double kt1 = ContactLaw::LineKt(1.0, R, R);
+      FeatAnswer::Ring &r0 = out.rings[ring0];
+      r0.c0 = (int)out.cells.size();
+      for (size_t x = ring0; x < out.rings.size(); x++)
+         out.rings[x].celled = true;
+      for (int k = 0; k < kRimCells; k++)
+      {
+         const Acc &A = acc[k];
+         if (!(A.F > 0.0) || !(A.W > 0.0))
+            continue;
+         const double thc = A.Fth / A.F;
+         const V3 dthc = (A.dFth - A.dF * thc) / A.F;
+         RubberContact::RingLoc Lc;
+         RubberContact::RingLocAt(cs, -1, thc, c, Lc);
+         const double f = std::sqrt(Lc.h);
+         if (!(f > 1e-12))
+            continue;
+         FeatAnswer::Cell C;
+         C.feat = i;
+         C.cell = k;
+         C.n = Lc.hC * (0.5 / f);
+         const V3 df = (Lc.hC + dthc * Lc.hT) * (0.5 / f);   // (d f / dc)
+         for (int p = 0; p < 3; p++)
+            for (int q = 0; q < 3; q++)
+               C.dn[(size_t)(3 * p + q)] = (Lc.hCC[3 * p + q] + RubberContact::V3c(Lc.hCT, p) * RubberContact::V3c(dthc, q)) * (0.5 / f) - RubberContact::V3c(Lc.hC, p) * RubberContact::V3c(df, q) * (0.5 / (f * f));
+         C.dk = std::cbrt(A.F * A.F);
+         C.dkg = A.dF * ((2.0 / 3.0) * C.dk / A.F);
+         C.ktW = kt1 * A.W;
+         C.ktWg = A.dW * kt1;
+         out.cells.push_back(C);
+      }
+      r0.cn = (int)out.cells.size() - r0.c0;
+   }
    inline void FeatCurvedAt(const Object &o, const int i, const V3 &c, const double R, const double rho, FeatAnswer &out, std::vector<RubberContact::BarNode> &nodes,
                             std::vector<int> &nodeFeat)
    {
@@ -4471,6 +4598,7 @@ namespace CoreSurf
          // surface's held radius, the energy then 0.4 kH(reff) s25); no per-node live fade. Force = -kH grad(0.4 s25), its gradient exact: each node's motion through its span's
          // ends (RingEnd: a free end by its implicit form, a cut end fixed) enters by the chain rule; m = Hess(0.4 s25) = 0.4 d(grad s25)/dc, symmetric
          const double reffRef = R, cL = ContactLaw::LineC(1.0, R);
+         const size_t ring0 = out.rings.size();   // (rim_cells: this feature's first span entry)
          static const double gtq[3] = { -0.7745966692414834, 0.0, 0.7745966692414834 }, gwq[3] = { 5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0 };
          // the span's fade radius: today's edge blend across against its nearer side's face (FeatReff's rule for a sharp curved edge) at node nd; a cone: none (reff R)
          const auto nodeReff = [&](const RubberContact::RingNode &nd) { return RingNodeReff(cs, nd, c, R, rho); };
@@ -4643,6 +4771,8 @@ namespace CoreSurf
             nodeFeat.push_back(i);
             out.rings.push_back(rg);
          }
+         if (g_rimCells && cs.kind != 4 && out.rings.size() > ring0)
+            RimCellsAt(cs, i, c, R, cL, sp, ns, rn, gtq, gwq, out, ring0);
          return;
       }
       RubberContact::CurveFoot cf;
@@ -5244,6 +5374,28 @@ namespace CoreSurf
                      links->push_back({ kFeatPiece + ft.links.cEdge[(size_t)y], kFeatPiece + i });
             }
          }
+         if (g_rimCells)   // rim_cells: a held circle or cone's cells (FeatCurvedAt's RimCellsAt), each with its two neighbour cells and with each held region whose outline it decides (Region::over)
+            for (int x = 0; x < nOwn; x++)
+            {
+               const int i = held[(size_t)x] >> 2;
+               if (i < CB || ft.curves[(size_t)(i - CB)].kind == 4)
+                  continue;
+               const RubberContact::CurveShape *const cp = &ft.curves[(size_t)(i - CB)];
+               for (int k = 0; k < kRimCells; k++)
+               {
+                  const int a = RingPieceId(ft, i, k), b = RingPieceId(ft, i, (k + 1) % kRimCells);
+                  links->push_back({ std::min(a, b), std::max(a, b) });
+               }
+               for (int y = 0; y < nOwn; y++)
+                  if ((held[(size_t)y] & 3) == kHeldRegion)
+                  {
+                     const int r = held[(size_t)y] >> 2;
+                     const std::vector<const RubberContact::CurveShape *> &ov = ft.regions[(size_t)r].over;
+                     if (std::find(ov.begin(), ov.end(), cp) != ov.end())
+                        for (int k = 0; k < kRimCells; k++)
+                           links->push_back({ kFeatPiece + r, RingPieceId(ft, i, k) });
+                  }
+            }
          std::sort(links->begin(), links->end());
          links->erase(std::unique(links->begin(), links->end()), links->end());
       }

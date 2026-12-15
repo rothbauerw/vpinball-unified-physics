@@ -762,6 +762,38 @@ namespace
                pn.nodes[(size_t)r.node].id = CoreSurf::RingPieceId(ft, r.feat, r.span);
                pn.nodes[(size_t)r.node].kind = ContactList::kRing;
             }
+         if (!fa.cells.empty())   // rim_cells: a celled feature's spans press no node of their own; each touched cell is one (its own contact: no pressed link), its id RingPieceId(feature, cell)
+         {
+            thread_local std::vector<int> keep;
+            keep.assign(pn.nodes.size(), 0);
+            for (const CoreSurf::FeatAnswer::Ring &r : fa.rings)
+               if (r.node >= 0 && r.celled)
+                  keep[(size_t)r.node] = -1;
+            int nk = 0;
+            for (size_t x = 0; x < pn.nodes.size(); x++)
+               if (keep[x] == 0)
+               {
+                  keep[x] = nk;
+                  pn.nodes[(size_t)nk++] = pn.nodes[x];
+               }
+            pn.nodes.resize((size_t)nk);
+            size_t nl = 0;
+            for (size_t j = 0; j < pn.links.size(); j++)   // (a ring joins nothing: no link holds a span's node)
+               if (keep[(size_t)pn.links[j].a] >= 0 && keep[(size_t)pn.links[j].b] >= 0)
+                  pn.links[nl++] = ContactList::Link { keep[(size_t)pn.links[j].a], keep[(size_t)pn.links[j].b] };
+            pn.links.resize(nl);
+            for (const CoreSurf::FeatAnswer::Cell &C : fa.cells)
+            {
+               ContactList::Node q;
+               q.id = CoreSurf::RingPieceId(ft, C.feat, C.cell);
+               q.kind = ContactList::kRing;
+               q.d = C.dk;
+               q.n = C.n;
+               q.g = 1.0;
+               q.p = c - C.n * (bs.R - C.dk);
+               pn.nodes.push_back(q);
+            }
+         }
       }
       if (out == nullptr)
          return pr;
@@ -784,6 +816,49 @@ namespace
                rg = &r;
                break;
             }
+         if (rg != nullptr && rg->celled)   // rim_cells: the feature's cells, each one friction patch (on its first span's patch; its other spans none)
+         {
+            double ktS = 0.0;   // (the feature's total grip, the cells' shared damper ShearC(Gs ktS) by share ktW / ktS, as the span's (lead F-a))
+            V3 ktSg;
+            for (int x = rg->c0; x < rg->c0 + rg->cn; x++)
+            {
+               ktS += fa.cells[(size_t)x].ktW;
+               ktSg = ktSg + fa.cells[(size_t)x].ktWg;
+            }
+            for (int x = rg->c0; x < rg->c0 + rg->cn; x++)
+            {
+               const CoreSurf::FeatAnswer::Cell &C = fa.cells[(size_t)x];
+               const V3 sq = c - C.n * (bs.R - C.dk);   // (its point: on its normal at its depth, the span's rule)
+               RubberContact::PieceGeo g;
+               g.kind = 2;
+               g.a = sq;
+               RubberContact::PieceData d;
+               d.d = C.dk;
+               d.n = C.n;
+               d.g = g;
+               d.nbA = d.nbB = PatchPieceList::kNoPiece;
+               pl.id.push_back(CoreSurf::RingPieceId(ft, C.feat, C.cell));   // (grip memory per cell)
+               pl.pd.push_back(d);
+               pl.off.push_back((int)pl.id.size());
+               pl.geo.push_back(g);
+               TubeProbe q;
+               q.overlap = true;
+               q.delta = C.dk;
+               q.normal = C.n;
+               q.grad = 1.0;
+               q.reff = rg->reffRef;
+               q.dist = bs.R - C.dk;
+               q.point = sq;
+               q.seg = FeatPc(C.feat);
+               q.ktW = C.ktW;
+               q.ktS = ktS;
+               q.ktG = (int)RubberContact::KtGrads().size();
+               RubberContact::KtGrads().push_back({ C.ktWg.x, C.ktWg.y, C.ktWg.z, ktSg.x, ktSg.y, ktSg.z, C.dkg.x, C.dkg.y, C.dkg.z });
+               RubberContact::KtGrads().push_back(C.dn);
+               out->push_back(q);
+            }
+            continue;
+         }
          if (rg != nullptr)
          {
             // brief_span: the span's load F_s = sum_k F_k (the capacity mu sum_k F_k, 10.2), its depth d_s = (F_s / kH)^(2/3) (F_k = d_k^1.5) with the exact slope
