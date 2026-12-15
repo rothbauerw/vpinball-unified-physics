@@ -417,18 +417,16 @@ void PhysicsEngine::BuildTableBounds(PinTable *const table)
    const float L = table->m_left, R = table->m_right, T = table->m_top, B = table->m_bottom;
    const float gT = table->m_glassTopHeight, gB = table->m_glassBottomHeight, z0 = -kEdgeBelowU;
    auto addHost = [&](std::shared_ptr<RubberSurface> faces, const char *kind, const char *name, const char *section, const int row) {   // row: its material (materials.h)
-      const Materials::Row &m = Materials::Get(row);
-      const double e = m.e, mu = m.mu, eMpa = Materials::LawEMpa(row);
       RubberObjectSettings s;
-      ContactSurfaceHost::LoadHardSurfaceSettings(s, ini, kind, name, e, mu, eMpa, section, m.tanDelta);
+      ContactSurfaceHost::LoadHardSurfaceSettings(s, ini, kind, name, row, section);
       ContactSurfaceHost *const host = new ContactSurfaceHost(table, faces, s, ini, name, kind);
-      host->SetHardSurface(e, mu, eMpa, section, m.tanDelta);
+      host->SetHardSurface(row, section);
       host->CalcHitBBox();
       m_ownedHosts.push_back(host);
       if (MoverObject *const pmo = host->GetMoverObject(); pmo != nullptr && pmo->AddToList())   // as the playfield host: no hit objects of its own to bring the mover
          m_vmover.push_back(pmo);
       PLOGI << "Table bounds: " << name << " on the contact model (" << faces->tris.size() << " faces, box x " << faces->lo[0] << ".." << faces->hi[0] << " y " << faces->lo[1] << ".."
-            << faces->hi[1] << " z " << faces->lo[2] << ".." << faces->hi[2] << "; e_mpa " << s.eMpa << ", restitution " << (s.restitution > 0.0 ? s.restitution : e) << ", mu " << s.mu
+            << faces->hi[1] << " z " << faces->lo[2] << ".." << faces->hi[2] << "; e_mpa " << s.eMpa << ", restitution " << (s.restitution > 0.0 ? s.restitution : Materials::Get(row).e) << ", mu " << s.mu
             << "; ESTIMATED material, [" << section << "])";
    };
    // the outline walls: left (normal +x), right (-x), top (+y), bottom (-y); each wall's top edge on the glass plane
@@ -473,11 +471,8 @@ void PhysicsEngine::BuildCoilBodies(PinTable *const table)
    if (bodies.empty())
       return;
    const std::filesystem::path ini = ContactSurfaceHost::IniPathFor(table->m_filename);
-   // Nylon body (user 2026-11-21), every term overridable in the coil's own [Magnet:<name>] section ([Surfaces] does not apply): e_mpa 2900 = E* of nylon (E 2.5 GPa, nu 0.39)
-   // on steel, ESTIMATED; mu 0.3 (steel on nylon, handbook 0.25-0.4), ESTIMATED; tan_delta 0.03 (nylon's loss tangent, as the drop target), ESTIMATED; sideways_stiffness 1.0
-   // (Mindlin from the material, a thick body) and twist on (drilling friction): the hard-surface defaults; restitution 0.5 at 1 m/s, ASSUMED (no data).
-   const Materials::Row &nylon = Materials::Get(Materials::Nylon);   // the nylon row (materials.h, values and sources there)
-   const double kE = nylon.e, kMu = nylon.mu, kEMpa = Materials::LawEMpa(Materials::Nylon), kTanDelta = nylon.tanDelta;
+   // The coil body: the plastic row (materials.h; nylon folded into plastic, MaterialDesign 3 Review, user 2026-12-14), every term overridable in the coil's own [Magnet:<name>]
+   // section ([Surfaces] does not apply); sideways_stiffness 1.0 (Mindlin from the material, a thick body) and twist on (drilling friction): the hard-surface defaults
    for (const auto &b : bodies)
    {
       const Magnets::GuideMesh &g = b.second;
@@ -487,15 +482,15 @@ void PhysicsEngine::BuildCoilBodies(PinTable *const table)
          faces->Add(vtx(g.idx[k]), vtx(g.idx[k + 1]), vtx(g.idx[k + 2]));
       const std::string section = "magnet:" + b.first;
       RubberObjectSettings s;
-      ContactSurfaceHost::LoadHardSurfaceSettings(s, ini, "coil", b.first, kE, kMu, kEMpa, section, kTanDelta);
+      ContactSurfaceHost::LoadHardSurfaceSettings(s, ini, "coil", b.first, Materials::Plastic, section);
       ContactSurfaceHost *const host = new ContactSurfaceHost(table, faces, s, ini, b.first, "coil");
-      host->SetHardSurface(kE, kMu, kEMpa, section, kTanDelta);
+      host->SetHardSurface(Materials::Plastic, section);
       host->CalcHitBBox();
       m_ownedHosts.push_back(host);
       if (MoverObject *const pmo = host->GetMoverObject(); pmo != nullptr && pmo->AddToList())   // as the playfield host: no hit objects of its own to bring the mover
          m_vmover.push_back(pmo);
       PLOGI << "Coil body: magnet " << b.first << " on the contact model (" << faces->tris.size() << " faces, box x " << faces->lo[0] << ".." << faces->hi[0] << " y " << faces->lo[1] << ".."
-            << faces->hi[1] << " z " << faces->lo[2] << ".." << faces->hi[2] << "; e_mpa " << s.eMpa << ", restitution " << (s.restitution > 0.0 ? s.restitution : kE) << ", mu " << s.mu
+            << faces->hi[1] << " z " << faces->lo[2] << ".." << faces->hi[2] << "; e_mpa " << s.eMpa << ", restitution " << (s.restitution > 0.0 ? s.restitution : Materials::Get(Materials::Plastic).e) << ", mu " << s.mu
             << ", tan_delta " << s.tanDelta << "; ESTIMATED nylon, [Magnet:" << b.first << "])";
    }
 }

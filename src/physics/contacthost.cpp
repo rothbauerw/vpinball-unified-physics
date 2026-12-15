@@ -205,6 +205,7 @@ RubberContact::RubberParams RubberObjectSettings::ToParams() const
 {
    RubberContact::RubberParams p;
    p.eMpa = eMpa;
+   p.nu = nu;
    p.alphaSPerM = alphaSPerM;
    p.gammaKK = viscoelastic ? gammaKK : 0.0;
    p.betaLayer = betaLayer;
@@ -259,32 +260,30 @@ bool ContactHost::LoadSurfaceSettings(RubberObjectSettings &s, const std::filesy
    return s.surfaceRubber;
 }
 
-double ContactHost::HardSurfaceE(const HitObject *first)
-{
-   return first != nullptr ? (double)ElasticityWithFalloff(first->m_elasticity, first->m_elasticityFalloff, (float)ContactSystem::kVelocityScale > 0.f ? (float)(1.0 / ContactSystem::kVelocityScale) : 18.53f) : 0.3;
-}
-
 bool ContactHost::IsSurfaceKey(const std::string &key)
 {
    RubberObjectSettings scratch;
    return ApplyKey(scratch, key, "0");
 }
 
-bool ContactHost::LoadHardSurfaceSettings(RubberObjectSettings &s, const std::filesystem::path &file, const char *kind, const std::string &name, const double elasticity, const double friction,
-                                          const double eMpa, const std::string &section, const double tanDelta)
+bool ContactHost::LoadHardSurfaceSettings(RubberObjectSettings &s, const std::filesystem::path &file, const char *kind, const std::string &name, const int row, const std::string &section)
 {
    s = RubberObjectSettings();
    static const bool veDefault = []() { const char *const e = getenv("VPX_VISCOELASTIC"); return !(e != nullptr && atoi(e) == 0); }();
+   const Materials::Row &m = Materials::Get(row);   // the part's material row (materials.h)
+   const double elasticity = m.e;   // its restitution at its test speed
    s.viscoelastic = veDefault;
-   s.eMpa = eMpa;   // default: the hard_surface row's (materials.h)
+   s.eMpa = Materials::LawEMpa(row);
+   s.nu = Materials::LawNu(row);
+   s.restitutionRefMs = m.vRef;
    s.betaLayer = 0.0;
-   s.alphaSPerM = std::min(2.0, std::max(0.02, 1.1 * (1.0 - elasticity)));   // rebound ratio ~ 1 - alpha v at about 1 m/s: the part's restitution (the stock falloff with speed is not modelled)
-   s.tanDelta = tanDelta;   // default 0.05; the coil body's nylon 0.03
+   s.alphaSPerM = std::min(2.0, std::max(0.02, 1.1 * (1.0 - elasticity)));   // rebound ratio ~ 1 - alpha v at about 1 m/s: the row's restitution (VPX_VISCOELASTIC=0 only)
+   s.tanDelta = m.tanDelta;
    s.shearScale = 1.0;    // a thick solid body: Mindlin as it stands
    s.shearTan = 0.4;      // (rubbercontact.h RubberParams: not rubber, value unchanged)
    s.normalLoss = true;   // (the rubber default is off; the right law for hard materials is not measured, to-do 1.21)
-   s.mu = friction;
-   s.rollingMu = ContactSettings::Get().enable ? Materials::Get(Materials::HardSurface).rolling : 0.0;   // (the hard_surface row's for every hard surface)
+   s.mu = m.mu;
+   s.rollingMu = ContactSettings::Get().enable ? Materials::Get(Materials::Plastic).rolling : 0.0;   // (the plastic row's for every hard surface, as the hard_surface row's before M2)
    s.surfaceRubber = true;
    if (section.empty())   // (a part with its own section, the table edge and glass: their material is not the walls', so [Surfaces] does not apply)
       ApplySection(s, file, "surfaces");
@@ -295,7 +294,7 @@ bool ContactHost::LoadHardSurfaceSettings(RubberObjectSettings &s, const std::fi
    Clamp(s, name, 1.0e6);
    s.contact = s.surfaceRubber;
    // Viscoelastic normal damping (the default for hard surfaces; VPX_VISCOELASTIC=0 or viscoelastic_damping = 0 restores the alpha law): gamma is calibrated so that a ball of the default
-   // size and mass rebounds with the part's restitution (its elasticity with the stock falloff at the reference speed) at the reference speed; at other speeds the law gives
+   // size and mass rebounds with the row's restitution (or the section's restitution key) at the reference speed; at other speeds the law gives
    // e ~ v^(-1/5) relative to that, not the alpha law's fall to zero.
    if (s.viscoelastic && s.surfaceRubber)
    {

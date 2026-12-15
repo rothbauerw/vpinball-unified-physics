@@ -28,6 +28,19 @@ runs/2026-12-14-lead32/trace_mat.md and mat_values.csv (read at 471909d36). [cod
   free-text names, tuned for stock physics); the spinner its elasticity; the playfield the table's friction.
 - Agreed: each object kind has a default material row; the physics ini can override it per object. The stock VPX material values are no longer read (play changes where an
   author set their own values).
+- CHANGED (user 2026-12-14, after the literature search found no measured elasticity for wood, plastic or glass, runs/2026-12-14-lead32/lit.md): for now every hard
+  surface (walls, primitives, ramps, targets, ...) defaults to plastic ('for testing purposes the difference is small'); triggers steel wire; rubbers rubber; no notice,
+  no mapping by VPX material name. Values from handbooks, each reviewed with the user and marked UNVERIFIED.
+- Review (user 2026-12-14): plastic elasticity 0.5 at 1 m/s, as the nylon row, UNVERIFIED (literature: steel on 8 mm PVC 0.87-0.92, Meyer 2022, a thick block; a
+  thin mounted panel loses more, not measured). Steel and wood kept as they are, UNVERIFIED (user 2026-12-14): ring / guide steel 0.85 at 0.5 m/s (literature
+  0.82-0.95), mu 0.35 (handbook kinetic 0.42); wire steel 0.3 at 1 m/s, mu 0.3; playfield wood friction from the table (literature steel ball on wood 0.13), its
+  bounce by the alpha law until M3; table edge wood 0.5 / 0.4. Plastic stiffness 2500 MPa (handbook 1400-3400 over PC / PMMA / ABS), nu 0.35, friction 0.3
+  (handbook 0.30-0.50), UNVERIFIED; ONE plastic row for hard surfaces, bumper skirt and body, rollover cap, targets and the bat top (skirt 0.9 -> 0.5).
+  Glass kept, UNVERIFIED: stiffness 55000 MPa at nu 0.5 (handbook soda-lime 72-74 GPa, nu 0.23: E / (1 - nu^2) 77 GPa vs 73), elasticity 0.85 at 1 m/s (assumed),
+  friction 0.5 (handbook glass-metal 0.5-0.7; Cross 2018 steel cylinders on glass 0.09-0.12, abstract only).
+  Rubber default stiffness 12 -> 2 MPa (ring and flipper rubber rows), UNVERIFIED (user's white rubber 2 MPa, black 4, PartData 173; tables' inis set their own).
+  Kicker cup: plastic (its own 0.3 / 0.3 row had no source), UNVERIFIED; the real Sys7 cup is metal. Nylon (magnet body) folded into plastic (user 2026-12-14).
+  Turntable kept, UNVERIFIED: friction 0.6 (textured), rolling 0.03, bounce by the playfield's alpha law; no source.
 
 ## 4. Pairs (AGREED by the user 2026-12-14)
 - Friction and damping belong to a pair. Rows store theirs against the steel ball (nearly every contact); a few explicit pair rows hold the part-on-stop contacts (ring
@@ -45,6 +58,15 @@ runs/2026-12-14-lead32/trace_mat.md and mat_values.csv (read at 471909d36). [cod
 
 ## 7. Build order [prop]
 - M1: the table and its conversions; every part reads its row; the stock per-object values still applied as today: play byte-equal (Gorgar, stress, cup).
+  DONE 55688a022 + 9e241a579 (lead 32, 2026-12-14, user OK): per-contact dumps identical on Gorgar, stress, Monster Bash; last-digit drift from the steel stop constant
+  read at run time (accepted). Left in part code: band stretch alpha 0.09, plunger tip beta 0.33 / sideways 0.1, the part hosts' placeholder set; struct initialisers
+  (m_partE / m_partMu, m_tableMu, cord EA / tanD, RubberParams defaults) are overwritten before use, to clean with M2. The user's 19 physics inis in tables/ converted
+  to [Materials] (2026-12-14, 207 keys; backups/2026-12-14-inis; Gorgar: dumps and balls identical, old-key notice gone; runs/2026-12-14-lead32/iniconv.md). Next: M2.
 - M2: stock VPX material values no longer read (section 3): play change, judged on physics.
+  DONE (lead 34, 2026-12-15, user OK; committed on 39f6ad2d2): every hard surface on the one plastic row; steel wire friction 0.3 for gate, spinner and switch wire
+  rows, UNVERIFIED (user 2026-12-15: handbook dry steel 0.42, lubricated 0.05-0.11; playfields are waxed); old [Bumpers] plastic_* keys retired (ignored, notice).
+  On the head: Gorgar, Monster Bash 0 failed / halvings / energy steps; dumps equal to the build tested before the head moved; stress 8 halvings, 0 energy steps
+  (runs/2026-12-15-lead34/m2h.md). The 19 inis' hard_surface.rolling_resistance renamed to plastic.rolling_resistance (backups/2026-12-14-inis-m2).
+  The stress table's halvings are friction work (to-dos 79-82, user 2026-12-15).
 - M3: the playfield on the hard-surface law (section 2; needs a playfield restitution, to-do 9.7); VPX_VISCOELASTIC removed (to-do 32).
 - M4: the user picks values for section 5's conflicts. Then the flipper bat's plastic top reads 'plastic' (bat step 2).

@@ -340,14 +340,11 @@ void Primitive::PhysicSetup(PhysicsEngine* physics, const bool isUI)
 
    if (rubberFaces && !rubberFaces->tris.empty())
    {
-      if (hardSurface)
-      {
-         const HitObject *const first = collidersBefore < m_vhoCollidable.size() ? m_vhoCollidable[collidersBefore] : nullptr;
-         ContactSurfaceHost::LoadHardSurfaceSettings(rubberSettings, rubberIni, "primitive", GetName(), ContactSurfaceHost::HardSurfaceE(first), first != nullptr ? first->m_friction : 0.3);
-      }
+      if (hardSurface)   // the plastic row (materials.h; the stock VPX material is not read, MaterialDesign 3)
+         ContactSurfaceHost::LoadHardSurfaceSettings(rubberSettings, rubberIni, "primitive", GetName());
       ContactSurfaceHost *const host = new ContactSurfaceHost(this, rubberFaces, rubberSettings, rubberIni, GetName(), playfieldModel ? "playfield" : "primitive");
       if (hardSurface && collidersBefore < m_vhoCollidable.size())
-         host->SetHardSurface(ContactSurfaceHost::HardSurfaceE(m_vhoCollidable[collidersBefore]), m_vhoCollidable[collidersBefore]->m_friction);
+         host->SetHardSurface();
       if (playfieldModel)
          host->m_tableMu = m_ptable->m_overridePhysics ? m_ptable->m_fOverrideContactFriction : m_ptable->m_friction;
       if (collidersBefore < m_vhoCollidable.size())

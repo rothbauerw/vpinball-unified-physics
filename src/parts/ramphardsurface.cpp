@@ -50,10 +50,10 @@ void Ramp::AddHardSurface(PhysicsEngine* physics, const bool isUI, const Vertex2
       if (!rubberFaces->tris.empty())
       {
          const HitObject *const first = collidersBefore < m_vhoCollidable.size() ? m_vhoCollidable[collidersBefore] : nullptr;
-         ContactSurfaceHost::LoadHardSurfaceSettings(rubberSettings, rubberIni, "ramp", GetName(), ContactSurfaceHost::HardSurfaceE(first), first != nullptr ? first->m_friction : 0.3);
+         ContactSurfaceHost::LoadHardSurfaceSettings(rubberSettings, rubberIni, "ramp", GetName());   // the plastic row (materials.h; the stock VPX material is not read)
          ContactSurfaceHost *const host = new ContactSurfaceHost(this, rubberFaces, rubberSettings, rubberIni, GetName(), "ramp");
          if (first != nullptr)
-            host->SetHardSurface(ContactSurfaceHost::HardSurfaceE(first), first->m_friction);
+            host->SetHardSurface();
          host->SetEventCarrier(collidersBefore < m_vhoCollidable.size() ? m_vhoCollidable[collidersBefore] : nullptr);
          SetupHitObject(physics, host, isUI);           // the host is enabled and disabled with them (Collidable)
          PLOGI << "Ramp " << GetName() << ": hard surface on (" << rubberFaces->tris.size() << " faces, mu " << rubberSettings.mu << ", alpha " << rubberSettings.alphaSPerM << ")";

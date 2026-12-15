@@ -92,7 +92,7 @@ void ContactPartHost::Reload() const
       return;   // (the part reloaded its own keys, or kept them; a host with no ini of its own has nothing to read)
    RubberObjectSettings s;
    if (m_hardSurface)
-      LoadHardSurfaceSettings(s, m_ini, m_surfaceKind.c_str(), m_name, m_partE, m_partMu);
+      LoadHardSurfaceSettings(s, m_ini, m_surfaceKind.c_str(), m_name, m_partRow, m_partSection);
    else
       LoadSurfaceSettings(s, m_ini, m_surfaceKind.c_str(), m_name);
    m_set = s;

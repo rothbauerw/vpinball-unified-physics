@@ -190,12 +190,12 @@ void Kicker::PhysicalSetup(PhysicsEngine *const physics)
    auto faces = std::make_shared<RubberSurface>();
    for (unsigned int t = 0; t < kickerCupSys7NumTriangles; t++)
       faces->Add(v[kickerCupSys7Indices[t][0]], v[kickerCupSys7Indices[t][1]], v[kickerCupSys7Indices[t][2]]);
-   // the material: a hard surface as a wall's, [Surfaces] then [Kicker:<name>] over the kicker_cup row (materials.h: the stock wall defaults; a kicker has no physics material)
-   const double kE = Materials::Get(Materials::KickerCup).e, kMu = Materials::Get(Materials::KickerCup).mu;
+   // the material: a hard surface as a wall's, [Surfaces] then [Kicker:<name>] over the plastic row (materials.h, MaterialDesign 3; the real Sys7 cup is metal, UNVERIFIED)
+   const double kE = Materials::Get(Materials::Plastic).e, kMu = Materials::Get(Materials::Plastic).mu;
    RubberObjectSettings rs;
-   ContactHost::LoadHardSurfaceSettings(rs, ini, "kicker", name, kE, kMu);
+   ContactHost::LoadHardSurfaceSettings(rs, ini, "kicker", name);
    ContactSurfaceHost *const host = new ContactSurfaceHost(this, faces, rs, ini, name, "kicker");
-   host->SetHardSurface(kE, kMu);
+   host->SetHardSurface();
    host->m_elasticity = (float)kE;
    host->SetFriction((float)kMu);
    host->m_enabled = true;   // the cup is always there (a physical kicker has no Enabled, F 9)

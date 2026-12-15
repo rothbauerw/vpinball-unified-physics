@@ -1966,7 +1966,7 @@ void ContactSurfaceHost::Reload() const
    if (m_surface != nullptr)
    {
       if (m_hardSurface)
-         LoadHardSurfaceSettings(s, m_ini, m_surfaceKind.c_str(), m_name, m_partE, m_partMu, m_partEMpa, m_partSection, m_partTanDelta);
+         LoadHardSurfaceSettings(s, m_ini, m_surfaceKind.c_str(), m_name, m_partRow, m_partSection);
       else
          LoadSurfaceSettings(s, m_ini, m_surfaceKind.c_str(), m_name);   // contact follows the object's  rubber  flag, so it can be switched off while running
       m_set = s;

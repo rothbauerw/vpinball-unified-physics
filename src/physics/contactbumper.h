@@ -62,9 +62,9 @@ namespace JetBumper
       double pulseMs = 40.0;              // [user 2026-11-02: 20 was too short in play; the ring doesn't reach its stop on slow hits] (was 20 ms [user 2026-10-26: 15 ms first, 20 ms after the first play test])
       CoilSettings coil;                   // AE-23-800 defaults; vSupply 28 V [user], x0 0.3 [user accepted]
       double plungerClosedFrac = 0.0;      // plunger position fraction when the ring is fully down (0 = plunger fully in) [guess]
-      // contact materials: the skirt_plastic and ring_steel rows (materials.h; old keys [Bumpers] plastic_* / steel_*), taken when the settings are built; [Bumper:<name>] overrides them
-      double plasticEMpa = Materials::LawEMpa(Materials::SkirtPlastic), plasticNu = Materials::LawNu(Materials::SkirtPlastic), plasticE = Materials::Get(Materials::SkirtPlastic).e,
-             plasticMu = Materials::Get(Materials::SkirtPlastic).mu;
+      // contact materials: the plastic and ring_steel rows (materials.h; old keys [Bumpers] steel_*; [Bumpers] plastic_* retired, M2b), taken when the settings are built; [Bumper:<name>] overrides them
+      double plasticEMpa = Materials::LawEMpa(Materials::Plastic), plasticNu = Materials::LawNu(Materials::Plastic), plasticE = Materials::Get(Materials::Plastic).e,
+             plasticMu = Materials::Get(Materials::Plastic).mu;
       double steelRingE = Materials::Get(Materials::RingSteel).e, steelMu = Materials::Get(Materials::RingSteel).mu;
       double ballRadiusM = 0.5 * 1.0625 * 0.0254, ballMassKg = 0.080;
       double edgeMinMm = 0.2;              // smallest rounding radius of a profile vertex
@@ -227,7 +227,7 @@ namespace JetBumper
          {
             RubberParams rp;
             rp.eMpa = p.plasticEMpa; rp.nu = p.plasticNu; rp.thicknessMm = 100.0; rp.betaLayer = 0.0; rp.mu = p.plasticMu; rp.twist = true; rp.normalLoss = false;
-            rp.gammaKK = RubberContact::CalibrateKK(rp, R, p.ballMassKg, Materials::Get(Materials::SkirtPlastic).vRef, p.plasticE);
+            rp.gammaKK = RubberContact::CalibrateKK(rp, R, p.ballMassKg, Materials::Get(Materials::Plastic).vRef, p.plasticE);
             skirtMat = rp;
             Materials::Dump("bumper", "", "skirt", rp);   // VPX_MATERIAL_DUMP (diagnostic, load only)
          }

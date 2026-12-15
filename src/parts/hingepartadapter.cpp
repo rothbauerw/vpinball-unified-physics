@@ -94,18 +94,18 @@ void HingePartAdapter::Fire(const std::vector<ContactMovingPart::Event> &events)
 }
 
 ContactPartHost *HingePartAdapter::MakeHost(IEditable *part, const char *kind, const std::string &name, const std::filesystem::path &ini, std::shared_ptr<HingeModel::Engine> model, Gate *gate,
-                                            Spinner *spinner, float *angle, float *angleSpeed, const double elasticity, const double friction)
+                                            Spinner *spinner, float *angle, float *angleSpeed, const int row)
 {
    constexpr double U = ContactSystem::kMetresPerUnit;
    RubberObjectSettings s;
-   ContactHost::LoadHardSurfaceSettings(s, ini, kind, name, elasticity, friction);
+   ContactHost::LoadHardSurfaceSettings(s, ini, kind, name, row);
    // the box the part can sweep (its reach about the axis), VPX units: the proximity engagement and the stock tree see it
    const RubberContact::V3 &A = model->gp.A;
    const double r = model->Reach();
    const float lo[3] = { (float)((A.x - r) / U), (float)((A.y - r) / U), (float)((A.z - r) / U) };
    const float hi[3] = { (float)((A.x + r) / U), (float)((A.y + r) / U), (float)((A.z + r) / U) };
    ContactPartHost *const host = new ContactPartHost(part, model, std::make_unique<HingePartAdapter>(model, gate, spinner, angle, angleSpeed, name), s, ini, name, kind, lo, hi);
-   host->SetHardSurface(elasticity, friction);
+   host->SetHardSurface(row);
    // (the gravity it feels is set at every advance: the physics engine is still being built here)
    PLOGI << (gate != nullptr ? "Gate " : "Spinner ") << name << ": unified part on the group step (mass " << model->gp.mp.m * 1e3 << " g, inertia " << model->gp.mp.I << " kg m^2, centre of mass "
          << model->gp.PendulumArm() * 1e3 << " mm from the axis, reach " << r * 1e3 << " mm)";

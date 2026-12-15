@@ -252,14 +252,11 @@ void Surface::PhysicSetup(PhysicsEngine* physics, const bool isUI)
          for (size_t i = 0; i + 2 < tri.size(); i += 3)
             rubberFaces->Add(Vertex3Ds(rgv3Dt[tri[i]].x, rgv3Dt[tri[i]].y, bottom), Vertex3Ds(rgv3Dt[tri[i + 2]].x, rgv3Dt[tri[i + 2]].y, bottom),
                              Vertex3Ds(rgv3Dt[tri[i + 1]].x, rgv3Dt[tri[i + 1]].y, bottom));
-      if (hardSurface)   // the settings need the elasticity and friction the colliders were given (the material, the table override)
-      {
-         const HitObject *const first = collidersBefore < m_vhoCollidable.size() ? m_vhoCollidable[collidersBefore] : nullptr;
-         ContactSurfaceHost::LoadHardSurfaceSettings(rubberSettings, rubberIni, "wall", GetName(), ContactSurfaceHost::HardSurfaceE(first), first != nullptr ? first->m_friction : 0.3);
-      }
+      if (hardSurface)   // the plastic row (materials.h; the stock VPX material is not read, MaterialDesign 3)
+         ContactSurfaceHost::LoadHardSurfaceSettings(rubberSettings, rubberIni, "wall", GetName());
       ContactSurfaceHost *const host = new ContactSurfaceHost(this, rubberFaces, rubberSettings, rubberIni, GetName(), "wall");
       if (hardSurface && collidersBefore < m_vhoCollidable.size())
-         host->SetHardSurface(ContactSurfaceHost::HardSurfaceE(m_vhoCollidable[collidersBefore]), m_vhoCollidable[collidersBefore]->m_friction);
+         host->SetHardSurface();
       if (collidersBefore < m_vhoCollidable.size())
          host->SetEventCarrier(m_vhoCollidable[collidersBefore]);
       SetupHitObject(physics, host, isUI);           // the host is enabled and disabled with them (Collidable)

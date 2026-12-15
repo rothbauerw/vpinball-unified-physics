@@ -54,11 +54,11 @@ namespace Materials
 
    constexpr double kSteelEstarMpa = 200e9 / (2.0 * (1.0 - 0.3 * 0.3)) * 1e-6;   // steel on steel E* (the steel rows below; groupstep.h AssumedStopK reads it as stop_steel's EstarPa): literature constant
 
-   enum RowId { SteelBall, RingSteel, ForkSteel, WireSteel, StopSteel, SpringStopSteel, CoilStopSteel, RingStopRubber, CapStopPlastic, BatRubber, RingRubber, SkirtPlastic, BodyPlastic,
-                LacqueredWood, WoodEdge, Glass, Nylon, Turntable, HardSurface, CapPlastic, KickerCup, SwitchWire, GateWire, SpinnerWire, PivotSteel, SpinnerPivot,
-                PlungerBore, kRows };
+   enum RowId { SteelBall, RingSteel, ForkSteel, WireSteel, StopSteel, SpringStopSteel, CoilStopSteel, RingStopRubber, CapStopPlastic, BatRubber, RingRubber, Plastic,
+                LacqueredWood, WoodEdge, Glass, Turntable, SwitchWire, GateWire, SpinnerWire, PivotSteel, SpinnerPivot, PlungerBore, kRows };
 
-   // Defaults = the values the parts held in their code before the table (M1b); the per-object stock VPX values still apply on top (MaterialDesign 7: dropped in M2)
+   // Defaults = the values the parts held in their code before the table (M1b), except the rows reviewed with the user in M2 (MaterialDesign 3 Review: plastic, the rubbers'
+   // stiffness). The stock per-object VPX material values are no longer read (M2); per-object physics-ini sections still override
    inline Row g_rows[kRows] = {
       // ball pair: contactsettings.h:23-28 ball_e_mpa / ball_nu / ball_alpha / ball_tan_delta / ball_mu / ball_rolling_resistance [Contact]: literature (E, nu), none (alpha, mu)
       { "steel_ball", 200000.0, Stiff::PairHalfE, 0.3, Damp::Alpha, 0.05, 0.0, 0.0, 0.0, 0.15, 0.003, "steel ball", "contactsettings.h:23-28: literature E / nu; alpha, mu none stated" },
@@ -79,43 +79,36 @@ namespace Materials
       { "ring_stop_rubber", 30.0, Stiff::E_Nu05, 0.5, Damp::Constant, 0.0, 0.4, 0.0, 0.0, 0.0, 0.0, "bumper ring (part on stop)", "contactbumper.h:54: guess" },
       // part on stop: the rollover cap's stops, plastic on plastic (buttoncap.h:41, 193-202): the skirt's E 2500 / nu 0.35 as a pair (E* = E / (2 (1 - nu^2))), e 0.2 at every speed, ESTIMATED from video
       { "cap_stop_plastic", 2500.0, Stiff::PairHalfE, 0.35, Damp::Constant, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, "plastic cap (part on stop)", "buttoncap.h:41: ESTIMATED from the user's video" },
-      // flipper bat rubber: coilmodel.h:39-46 rubber_* [Flippers]: E 12 at nu 0.5 none stated (PartData 6: white 2 / black 4), alpha 0.05 none stated, mu 0.8 user 2026-10-30,
-      // tan delta 0.05 PROVISIONAL. CONFLICT with ring_rubber (alpha 0.18 vs 0.05)
-      { "bat_rubber", 12.0, Stiff::E_Nu05, 0.5, Damp::Alpha, 0.05, 0.0, 0.0, 0.05, 0.8, 0.0, "steel ball", "coilmodel.h:39-46: E none stated; mu user 2026-10-30; tan PROVISIONAL" },
-      // rings, bands, wall / primitive rubbers, plunger tip: contacthost.h:28-43 [Rubbers]: E 12 at nu 0.5 none stated, alpha 0.18 fits user rebound targets, mu 0.8 user 2026-10-30,
-      // tan delta 0.05 none. The plunger tip copies these by hand (plungerrod.h:75-76)
-      { "ring_rubber", 12.0, Stiff::E_Nu05, 0.5, Damp::Alpha, 0.18, 0.0, 0.0, 0.05, 0.8, 0.0, "steel ball", "contacthost.h:28-43: alpha fits user rebound targets; mu user 2026-10-30" },
-      // bumper skirt, rollover cap: contactbumper.h:63 (JetBumper::Params): polycarbonate E 2500 nu 0.35 guess, e 0.9 at 0.5 m/s literature PartData 3, mu 0.3 guess, tan delta 0.
-      // CONFLICT with body_plastic (7875)
-      { "skirt_plastic", 2500.0, Stiff::E_RealNu, 0.35, Damp::Restitution, 0.0, 0.9, 0.5, 0.0, 0.3, 0.0, "steel ball", "contactbumper.h:63: E guess; e PartData 3; mu guess" },
-      // bumper base and cap meshes: bumper.cpp:246,275-277: the hard-surface default E 7875 at nu 0.5, e 0.5 at 1 m/s, mu 0.3 (none stated). CONFLICT with skirt_plastic
-      { "body_plastic", 7875.0, Stiff::E_Nu05, 0.5, Damp::Restitution, 0.0, 0.5, 1.0, 0.05, 0.3, 0.003, "steel ball", "bumper.cpp:275-277: none stated" },
-      // playfield (wood + lacquer) and the hard-surface default: contacthost.cpp:278-285 / 324-331: E 7875 at nu 0.5 (E* 10.5 GPa) UNVERIFIED published figures, alpha 0.5 (drop
+      // flipper bat rubber: coilmodel.h:39-46 rubber_* [Flippers]: E 2 at nu 0.5 UNVERIFIED (MaterialDesign 3 Review, user 2026-12-14: the user's white rubber 2 MPa, black 4,
+      // PartData 173; was 12, none stated), alpha 0.05 none stated, mu 0.8 user 2026-10-30, tan delta 0.05 PROVISIONAL. CONFLICT with ring_rubber (alpha 0.18 vs 0.05)
+      { "bat_rubber", 2.0, Stiff::E_Nu05, 0.5, Damp::Alpha, 0.05, 0.0, 0.0, 0.05, 0.8, 0.0, "steel ball", "E UNVERIFIED MaterialDesign 3 Review (PartData 173 white 2 MPa); mu user 2026-10-30; tan PROVISIONAL" },
+      // rings, bands, wall / primitive rubbers, plunger tip: contacthost.h:28-43 [Rubbers]: E 2 at nu 0.5 UNVERIFIED (MaterialDesign 3 Review, user 2026-12-14: PartData 173 white
+      // 2 MPa, black 4; was 12, none stated), alpha 0.18 fits user rebound targets, mu 0.8 user 2026-10-30, tan delta 0.05 none. The plunger tip reads this row (plungerrod.h:76-77)
+      { "ring_rubber", 2.0, Stiff::E_Nu05, 0.5, Damp::Alpha, 0.18, 0.0, 0.0, 0.05, 0.8, 0.0, "steel ball", "E UNVERIFIED MaterialDesign 3 Review (PartData 173 white 2 MPa); alpha fits user rebound targets; mu user 2026-10-30" },
+      // plastic: every hard surface (walls, primitives, ramps, stand-up and drop targets, kicker cups, bumper skirt / base / cap meshes, rollover cap, trigger host, magnet coil
+      // body), all UNVERIFIED, MaterialDesign 3 Review (user 2026-12-14): E 2500 MPa with nu 0.35 (handbook 1400-3400 MPa over PC / PMMA / ABS); restitution 0.5 at 1 m/s
+      // (as the old nylon row; literature steel on 8 mm PVC 0.87-0.92, Meyer 2022, a thick block: a thin mounted panel loses more, not measured), viscoelastic law (CalibrateKK);
+      // mu 0.3 (handbook 0.30-0.50); tan delta 0.05 and rolling 0.003 as the hard-surface defaults before M2. Replaces skirt_plastic, body_plastic, cap_plastic, nylon,
+      // hard_surface, kicker_cup (M2). [Surfaces] stays a kind-wide override of the hard surfaces, [<Kind>:<name>] a per-object one
+      { "plastic", 2500.0, Stiff::E_RealNu, 0.35, Damp::Restitution, 0.0, 0.5, 1.0, 0.05, 0.3, 0.003, "steel ball", "UNVERIFIED MaterialDesign 3 Review (user 2026-12-14): E handbook, e as nylon, mu handbook" },
+      // playfield (wood + lacquer): contacthost.cpp:324-331: E 7875 at nu 0.5 (E* 10.5 GPa) UNVERIFIED published figures, alpha 0.5 (drop
       // tests e 0.55-0.65, published), tan delta 0.05 UNVERIFIED, mu the table's friction, rolling [Contact] rolling_resistance 0.003 (steel on wood 0.002-0.005)
       { "lacquered_wood", 7875.0, Stiff::E_Nu05, 0.5, Damp::Alpha, 0.5, 0.0, 1.0, 0.05, 0.3, 0.003, "steel ball", "contacthost.cpp:324-331: UNVERIFIED published figures" },
       // table edge: PhysicsEngine.cpp:442-444 [TableEdge]: E* about 1 GPa ESTIMATED (plywood across its plies), e 0.5 at 1 m/s ASSUMED, mu 0.4 ESTIMATED (handbook)
       { "wood_edge", 1000.0, Stiff::E_Nu05, 0.5, Damp::Restitution, 0.0, 0.5, 1.0, 0.05, 0.4, 0.003, "steel ball", "PhysicsEngine.cpp:442-444: ESTIMATED / ASSUMED" },
       // top glass: PhysicsEngine.cpp:449-451 [Glass]: E* 55 GPa handbook, e 0.85 at 1 m/s ASSUMED, mu 0.5 ESTIMATED
       { "glass", 55000.0, Stiff::E_Nu05, 0.5, Damp::Restitution, 0.0, 0.85, 1.0, 0.05, 0.5, 0.003, "steel ball", "PhysicsEngine.cpp:449-451: handbook E*; e ASSUMED" },
-      // magnet coil body: PhysicsEngine.cpp:476-479 [Magnet:<name>]: nylon E* 2900 ESTIMATED, e 0.5 at 1 m/s ASSUMED, mu 0.3 ESTIMATED, tan delta 0.03 ESTIMATED
-      { "nylon", 2900.0, Stiff::E_Nu05, 0.5, Damp::Restitution, 0.0, 0.5, 1.0, 0.03, 0.3, 0.003, "steel ball", "PhysicsEngine.cpp:476-479: ESTIMATED / ASSUMED" },
       // turntable disc: contacthost.cpp:343-349 (the playfield's block), turntable.cpp:51-52 mu 0.6 / rolling 0.03 [Turntable]: none stated
       { "turntable", 7875.0, Stiff::E_Nu05, 0.5, Damp::Alpha, 0.5, 0.0, 1.0, 0.05, 0.6, 0.03, "steel ball", "contacthost.cpp:343-349, turntable.cpp:51-52: none stated" },
-      // the hard-surface default (walls, primitives, kicker cup, trigger host): today's copy of the playfield values (contacthost.h LoadHardSurfaceSettings / SetHardSurface defaults,
-      // contacthost.cpp:287): E 7875 at nu 0.5, tan delta 0.05, rolling [Contact] rolling_resistance; restitution and friction per object (stock wall / part values). [Playfield] keys
-      // do not reach it; [Surfaces] stays its kind-wide override (contacthost.cpp ApplySection). The damping and mu fields are not read (per object)
-      { "hard_surface", 7875.0, Stiff::E_Nu05, 0.5, Damp::Alpha, 0.5, 0.0, 1.0, 0.05, 0.3, 0.003, "steel ball", "contacthost.cpp:278-287: the playfield's UNVERIFIED published figures" },
-      // rollover cap and trigger host plastic: the bumper's built-in plastic defaults (buttoncap.h, trigger.cpp: JetBumper::Params default-built, no [Bumpers] keys, as before the
-      // table): polycarbonate E 2500 nu 0.35 guess, e 0.9 at 0.5 m/s literature PartData 3, mu 0.3 guess, tan delta 0
-      { "cap_plastic", 2500.0, Stiff::E_RealNu, 0.35, Damp::Restitution, 0.0, 0.9, 0.5, 0.0, 0.3, 0.0, "steel ball", "contactbumper.h:63 defaults: E guess; e PartData 3; mu guess" },
-      // kicker cup: kicker.cpp:193-194 the stock wall defaults elasticity 0.3, friction 0.3 (a kicker has no physics material; NOT measured); stiffness: hard_surface's
-      { "kicker_cup", 7875.0, Stiff::E_Nu05, 0.5, Damp::Restitution, 0.0, 0.3, 1.0, 0.05, 0.3, 0.003, "steel ball", "kicker.cpp:193-194: stock wall defaults, NOT measured" },
-      // wire switch wire: wireswitchgroup.h:48 elasticity 0.3 at 1 m/s, friction 0.02 (none stated); stiffness and tan delta: wire_steel's (hingegroup.h SetContactLaw)
-      { "switch_wire", kSteelEstarMpa * (1.0 - 0.3 * 0.3), Stiff::E_RealNu, 0.3, Damp::Restitution, 0.0, 0.3, 1.0, 0.0, 0.02, 0.0, "steel ball", "wireswitchgroup.h:48: none stated" },
-      // gate wire: gategroup.h:51 defaults elasticity 0.3 at 1 m/s, friction 0.02; the stock per-object gate material still overrides them (MaterialDesign 7); stiffness: wire_steel's
-      { "gate_wire", kSteelEstarMpa * (1.0 - 0.3 * 0.3), Stiff::E_RealNu, 0.3, Damp::Restitution, 0.0, 0.3, 1.0, 0.0, 0.02, 0.0, "steel ball", "gategroup.h:51: none stated" },
-      // spinner wire: spinnergroup.h:53 defaults elasticity 0.3 at 1 m/s, friction 0.02; the stock per-object spinner material still overrides them; stiffness: wire_steel's
-      { "spinner_wire", kSteelEstarMpa * (1.0 - 0.3 * 0.3), Stiff::E_RealNu, 0.3, Damp::Restitution, 0.0, 0.3, 1.0, 0.0, 0.02, 0.0, "steel ball", "spinnergroup.h:53: none stated" },
+      // wire switch wire: wireswitchgroup.h:48 elasticity 0.3 at 1 m/s; friction 0.3 steel on steel, UNVERIFIED, user 2026-12-15: handbook dry steel 0.42, lubricated
+      // 0.05-0.11, waxed playfields (was 0.02, none stated); stiffness and tan delta: wire_steel's (hingegroup.h SetContactLaw)
+      { "switch_wire", kSteelEstarMpa * (1.0 - 0.3 * 0.3), Stiff::E_RealNu, 0.3, Damp::Restitution, 0.0, 0.3, 1.0, 0.0, 0.3, 0.0, "steel ball", "wireswitchgroup.h:48; mu UNVERIFIED, user 2026-12-15: handbook dry steel 0.42, lubricated 0.05-0.11, waxed playfields" },
+      // gate wire: gategroup.h:51 defaults elasticity 0.3 at 1 m/s (the stock per-object gate material no longer read, M2); friction 0.3 steel on steel, UNVERIFIED, user
+      // 2026-12-15: handbook dry steel 0.42, lubricated 0.05-0.11, waxed playfields (was 0.02, none stated); stiffness: wire_steel's
+      { "gate_wire", kSteelEstarMpa * (1.0 - 0.3 * 0.3), Stiff::E_RealNu, 0.3, Damp::Restitution, 0.0, 0.3, 1.0, 0.0, 0.3, 0.0, "steel ball", "gategroup.h:51; mu UNVERIFIED, user 2026-12-15: handbook dry steel 0.42, lubricated 0.05-0.11, waxed playfields" },
+      // spinner wire: spinnergroup.h:53 defaults elasticity 0.3 at 1 m/s (the stock per-object spinner material no longer read, M2); friction 0.3 steel on steel, UNVERIFIED,
+      // user 2026-12-15: handbook dry steel 0.42, lubricated 0.05-0.11, waxed playfields (was 0.02, none stated); stiffness: wire_steel's
+      { "spinner_wire", kSteelEstarMpa * (1.0 - 0.3 * 0.3), Stiff::E_RealNu, 0.3, Damp::Restitution, 0.0, 0.3, 1.0, 0.0, 0.3, 0.0, "steel ball", "spinnergroup.h:53; mu UNVERIFIED, user 2026-12-15: handbook dry steel 0.42, lubricated 0.05-0.11, waxed playfields" },
       // part on part (MaterialDesign 4 pair rows; only mu is read, the stiffness and damping fields are unset: no contact law): the pin wire in its bracket hole, steel on steel,
       // mu 0.3 (gategroup.h, wireswitchgroup.h muPivot; spinnergroup.h muPivotSpring): none stated. [Gate:] / [Switch:] / [Spinner:] mu_pivot still override it per kind / object
       { "pivot_steel", 0.0, Stiff::EstarBall, 0.0, Damp::Constant, 0.0, 0.0, 0.0, 0.0, 0.3, 0.0, "steel bracket hole (part on part)", "gategroup.h:44, wireswitchgroup.h:45, spinnergroup.h:37: none stated" },
@@ -200,7 +193,8 @@ namespace Materials
    // overrides of that object (MaterialDesign 3). A key that fed several rows with one value feeds them all (targets separated by ','). lo, hi: the key's clamp in today's loader
    // (contactbatini.cpp ClampRubberSettings, contacthost.cpp Clamp: [Rubbers] e_mpa up to 1000 MPa, [Playfield] up to 1e6; contactsettings.cpp [Contact]); the [Bumpers] loader
    // clamps none of its material keys (lo > hi: no clamp)
-   struct OldKey { const char *section, *key, *targets; double lo, hi; };
+   // retired: a key no longer applied to any row (targets ""); the loaders still skip it in its plain section and the notice names it with this text (M2b, user 2026-12-15)
+   struct OldKey { const char *section, *key, *targets; double lo, hi; const char *retired = nullptr; };
    inline constexpr double kNoClamp = 1.0, kNoClampHi = -1.0;
    inline constexpr OldKey kOldKeys[] = {
       { "flippers", "rubber_e_mpa", "bat_rubber.e_mpa", 0.1, 1000.0 },
@@ -214,16 +208,17 @@ namespace Materials
       { "playfield", "e_mpa", "lacquered_wood.e_mpa", 0.1, 1.0e6 },
       { "playfield", "alpha_s_per_m", "lacquered_wood.alpha_s_per_m", 0.0, 2.0 },
       { "playfield", "tan_delta", "lacquered_wood.tan_delta", 0.0, 2.0 },
-      { "contact", "rolling_resistance", "lacquered_wood.rolling_resistance,hard_surface.rolling_resistance", 0.0, 0.1 },
+      { "contact", "rolling_resistance", "lacquered_wood.rolling_resistance,plastic.rolling_resistance", 0.0, 0.1 },
       { "contact", "ball_e_mpa", "steel_ball.e_mpa", 1000.0, 1.0e6 },
       { "contact", "ball_nu", "steel_ball.nu", 0.0, 0.49 },
       { "contact", "ball_alpha", "steel_ball.alpha_s_per_m", 0.0, 1.0 },
       { "contact", "ball_tan_delta", "steel_ball.tan_delta", 0.0, 0.5 },
       { "contact", "ball_mu", "steel_ball.mu", 0.0, 1.5 },
       { "contact", "ball_rolling_resistance", "steel_ball.rolling_resistance", 0.0, 0.1 },
-      { "bumpers", "plastic_e_mpa", "skirt_plastic.e_mpa", kNoClamp, kNoClampHi },
-      { "bumpers", "plastic_restitution", "skirt_plastic.restitution", kNoClamp, kNoClampHi },
-      { "bumpers", "plastic_mu", "skirt_plastic.mu", kNoClamp, kNoClampHi },
+      // retired (M2b, user 2026-12-15): the one plastic row serves every hard surface, so a [Bumpers] value would reach them all; [Bumper:<name>] plastic_* still override
+      { "bumpers", "plastic_e_mpa", "", kNoClamp, kNoClampHi, "the bumper skirt uses the shared plastic row: [Materials] plastic.*" },
+      { "bumpers", "plastic_restitution", "", kNoClamp, kNoClampHi, "the bumper skirt uses the shared plastic row: [Materials] plastic.*" },
+      { "bumpers", "plastic_mu", "", kNoClamp, kNoClampHi, "the bumper skirt uses the shared plastic row: [Materials] plastic.*" },
       { "bumpers", "steel_restitution", "ring_steel.restitution", kNoClamp, kNoClampHi },
       { "bumpers", "steel_mu", "ring_steel.mu", kNoClamp, kNoClampHi },
       { "bumpers", "ring_rest_stop_e", "ring_stop_rubber.restitution", kNoClamp, kNoClampHi },

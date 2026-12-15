@@ -23,9 +23,9 @@ public:
    void Fire(const std::vector<ContactMovingPart::Event> &events) override;
 
    // The host of a gate or spinner of the unified engine: the part model is the surface and the body; the host engages the balls near it and its mover advances
-   // the part when no ball is near. kind: "gate" or "spinner" (the ini section prefix).
+   // the part when no ball is near. kind: "gate" or "spinner" (the ini section prefix). row: the host's material row (materials.h: gate_wire, spinner_wire).
    static ContactPartHost *MakeHost(IEditable *part, const char *kind, const std::string &name, const std::filesystem::path &ini, std::shared_ptr<HingeModel::Engine> model, Gate *gate,
-                                    Spinner *spinner, float *angle, float *angleSpeed, double elasticity, double friction);
+                                    Spinner *spinner, float *angle, float *angleSpeed, int row);
 
 private:
    std::shared_ptr<HingeModel::Engine> m_model;

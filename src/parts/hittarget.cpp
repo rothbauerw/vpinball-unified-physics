@@ -389,12 +389,9 @@ void HitTarget::PhysicSetup(PhysicsEngine* physics, const bool isUI)
          }
          if (!faces->tris.empty())
          {
-            // material: the target's own physics material through the shared hard-surface law (as a stand-up, piece 1); falloff and scatter unused, as every hard surface
-            HitPoint matObj(this, Vertex3Ds(0.f, 0.f, 0.f));
-            ApplyPhysicsMaterial(&matObj);
-            const double E = ContactSurfaceHost::HardSurfaceE(&matObj), mu = matObj.m_friction;
+            // material: the plastic row through the shared hard-surface law (as a stand-up; the stock VPX material is not read, MaterialDesign 3)
             RubberObjectSettings dropSettings;
-            ContactSurfaceHost::LoadHardSurfaceSettings(dropSettings, dropIni, "target", GetName(), E, mu);
+            ContactSurfaceHost::LoadHardSurfaceSettings(dropSettings, dropIni, "target", GetName());
             constexpr double U = ContactSystem::kMetresPerUnit;
             const double rz = ANGTORAD(m_d.m_rotZ);
             const RubberContact::V3 back(std::sin(rz), -std::cos(rz), 0.0);   // away from the ball's side (the front at rotZ + 90 deg, stock's hit plane; drop-axis's test)
@@ -424,12 +421,12 @@ void HitTarget::PhysicSetup(PhysicsEngine* physics, const bool isUI)
             const float lo[3] = { (float)((o.x - r) / U), (float)((o.y - r) / U), (float)((o.z - r) / U) };
             const float hi[3] = { (float)((o.x + r) / U), (float)((o.y + r) / U), (float)((o.z + r) / U) };
             ContactPartHost *const ph = new ContactPartHost(this, model, std::make_unique<DropTargetSimpleAdapter>(this, model, hidden), dropSettings, dropIni, GetName(), "target", lo, hi);
-            ph->SetHardSurface(E, mu);
+            ph->SetHardSurface();
             m_dropModel = model;
             const eObjType hostType = ph->m_ObjType;
             SetupHitObject(physics, ph, false, isUI);   // enabled and disabled with the target (Collidable); the part fires Hit, not the host
             ph->m_ObjType = hostType;   // (stock's skip of a dropped target, collide.cpp DoHitTest, is the stock path only: the part decides what is solid)
-            PLOGI << "Target " << GetName() << ": drop model 1, simple (" << faces->tris.size() << " faces, mu " << mu << ", E " << E << ", drop speed " << m_d.m_dropSpeed << " U/ms, raise delay "
+            PLOGI << "Target " << GetName() << ": drop model 1, simple (" << faces->tris.size() << " faces, mu " << dropSettings.mu << ", e_mpa " << dropSettings.eMpa << ", drop speed " << m_d.m_dropSpeed << " U/ms, raise delay "
                   << m_d.m_raiseDelay << " ms, threshold " << m_d.m_threshold << ", hit event " << m_d.m_hitEvent << ", visible " << m_d.m_visible << ", starts " << (m_d.m_isDropped ? "down" : "up")
                   << "; travel " << topU << " U, top flush with its base when down, fall " << (m_d.m_dropSpeed > 0.f ? topU / m_d.m_dropSpeed : 0.f) << " ms; stock's 52 U would leave "
                   << (model->gp.boxHi.z / U - m_d.m_vPosition.z - DROP_TARGET_LIMIT) << " U; reach " << r * 1e3 << " mm)";
@@ -560,10 +557,10 @@ void HitTarget::PhysicSetup(PhysicsEngine* physics, const bool isUI)
 
       if (rubberFaces && !rubberFaces->tris.empty())
       {
-         // material from the target's own physics material (stock values, not measured); its first collider carries the table's Hit event
+         // material: the plastic row (materials.h; the stock VPX material is not read, MaterialDesign 3); its first collider carries the table's Hit event
          const HitObject *const first = collidersBefore < m_vhoCollidable.size() ? m_vhoCollidable[collidersBefore] : nullptr;
          RubberObjectSettings rubberSettings;
-         ContactSurfaceHost::LoadHardSurfaceSettings(rubberSettings, rubberIni, "target", GetName(), ContactSurfaceHost::HardSurfaceE(first), first != nullptr ? first->m_friction : 0.2);
+         ContactSurfaceHost::LoadHardSurfaceSettings(rubberSettings, rubberIni, "target", GetName());
          HitObject *const carrier = collidersBefore < m_vhoCollidable.size() ? m_vhoCollidable[collidersBefore] : nullptr;
          StandupFace::Settings faceSet;
          PartsIni::LoadTarget(faceSet, rubberIni, GetName());
@@ -585,7 +582,7 @@ void HitTarget::PhysicSetup(PhysicsEngine* physics, const bool isUI)
             const float hi[3] = { (float)((o.x + r) / U), (float)((o.y + r) / U), (float)((o.z + r) / U) };
             ContactPartHost *const ph = new ContactPartHost(this, model, std::make_unique<StandupFaceAdapter>(this, model, carrier), rubberSettings, rubberIni, GetName(), "target", lo, hi);
             if (first != nullptr)
-               ph->SetHardSurface(ContactSurfaceHost::HardSurfaceE(first), first->m_friction);
+               ph->SetHardSurface();
             host = ph;
             PLOGI << "Target " << GetName() << ": face on its blade (" << rubberFaces->tris.size() << " faces, mu " << rubberSettings.mu << ", blade " << faceSet.bladeThicknessIn << " in thick, "
                   << faceSet.bladeLeverIn << " in lever, k " << kBlade << " N/m, travel (" << travel.x << " " << travel.y << "), reach " << r * 1e3 << " mm)";
@@ -594,7 +591,7 @@ void HitTarget::PhysicSetup(PhysicsEngine* physics, const bool isUI)
          {
             ContactSurfaceHost *const sh = new ContactSurfaceHost(this, rubberFaces, rubberSettings, rubberIni, GetName(), "target");
             if (first != nullptr)
-               sh->SetHardSurface(ContactSurfaceHost::HardSurfaceE(first), first->m_friction);
+               sh->SetHardSurface();
             sh->SetEventCarrier(carrier);
             host = sh;
             PLOGI << "Target " << GetName() << ": hard surface on (" << rubberFaces->tris.size() << " faces, mu " << rubberSettings.mu << ")";

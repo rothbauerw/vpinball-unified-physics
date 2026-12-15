@@ -876,7 +876,7 @@ void Trigger::PhysicSetup(PhysicsEngine* physics, const bool isUI)
                   << (cl.hasKnee ? ", knee " + std::to_string(mmAbove(wb.knee.z)) : std::string()) << "; pivot at (" << wb.pivot.x << ", " << wb.pivot.y << ") VPU, the wire toward (" << wb.lane.x << ", " << wb.lane.y << ")";
          }
          RubberObjectSettings hs;
-         ContactHost::LoadHardSurfaceSettings(hs, ini, "trigger", GetName(), s.elasticity, s.friction);
+         ContactHost::LoadHardSurfaceSettings(hs, ini, "trigger", GetName(), Materials::SwitchWire);   // the host's set: the switch_wire row (the wire's ball law is its own, wireswitchgroup.h)
          const RubberContact::V3 &A = m_partModel->gp.A;
          const double reach = m_partModel->Reach();
          const float lo[3] = { (float)((A.x - reach) / U), (float)((A.y - reach) / U), (float)((A.z - reach) / U) };
@@ -891,7 +891,7 @@ void Trigger::PhysicSetup(PhysicsEngine* physics, const bool isUI)
          for (const std::string &n : notices)
             PLOGW << n;
          adapterRaw->m_notices = std::move(notices);
-         m_partHost->SetHardSurface(s.elasticity, s.friction);
+         m_partHost->SetHardSurface(Materials::SwitchWire);
          physics->AddCollider(m_partHost, isUI);
          const WireSwitchGroup::Part &w = m_partModel->part;
          PLOGI << "Trigger " << GetName() << ": wire switch part on the group step (shape Wire" << "ABCDE"[(int)shape] << ", " << wm.caps.size() << " capsules, at most " << cl.sagittaMm * 1e3 << " um off the true bends, wire " << 2e3 * wm.r << " mm: hinge body with its mass)";
@@ -1006,8 +1006,7 @@ void Trigger::PhysicSetup(PhysicsEngine* physics, const bool isUI)
       // model's (GenerateMesh), its top already there. Both: no offset at rest
       const double drawRest = 0.0;
       RubberObjectSettings hs;
-      const Materials::Row &pp = Materials::Get(Materials::CapPlastic);   // the cap_plastic row (materials.h): restitution and friction of the host
-      ContactHost::LoadHardSurfaceSettings(hs, ini, "trigger", GetName(), pp.e, pp.mu);
+      ContactHost::LoadHardSurfaceSettings(hs, ini, "trigger", GetName());   // the plastic row (materials.h)
       const double reach = model->Reach();
       const float lo[3] = { (float)((axis.x - reach) / U), (float)((axis.y - reach) / U), (float)((axis.z - reach) / U) };
       const float hi[3] = { (float)((axis.x + reach) / U), (float)((axis.y + reach) / U), (float)((axis.z + reach) / U) };
@@ -1017,7 +1016,7 @@ void Trigger::PhysicSetup(PhysicsEngine* physics, const bool isUI)
       for (const std::string &n : notices)
          PLOGW << n;
       adapterRaw->m_notices = std::move(notices);
-      m_partHost->SetHardSurface(pp.e, pp.mu);
+      m_partHost->SetHardSurface();
       physics->AddCollider(m_partHost, isUI);
       m_partAngle = (float)drawRest;
       const ButtonCap::Part &c = model->part;

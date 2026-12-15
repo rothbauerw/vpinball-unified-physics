@@ -264,7 +264,7 @@ namespace
    {
       Materials::Reset();
       std::ifstream in(file);
-      std::string line, cur, told;
+      std::string line, cur, told, retired, retiredWhy;
       std::vector<std::pair<std::string, std::string>> rowKeys;
       while (in && std::getline(in, line))
       {
@@ -285,6 +285,13 @@ namespace
          const std::string key = PhysicsIni::Lower(PhysicsIni::Trim(line.substr(0, eq))), v = PhysicsIni::Lower(PhysicsIni::Trim(line.substr(eq + 1)));
          if (cur == "materials")
             rowKeys.emplace_back(key, v);
+         else if (const Materials::OldKey *const o = Materials::FindOldKey(cur, key); o != nullptr && o->retired != nullptr)
+         {
+            // a retired key: applied to no row (materials.h kOldKeys)
+            PLOGW << "Materials: [" << cur << "] " << key << " = " << v << " is retired and ignored: " << o->retired;
+            retired += (retired.empty() ? "" : ", ") + std::string("[") + cur + "] " + key;
+            retiredWhy = o->retired;
+         }
          else
          {
             Materials::KeyResult r;
@@ -314,6 +321,8 @@ namespace
       }
       if (!told.empty())
          ContactSystem::NoticeRetired("Material keys in part sections are read as [Materials] row.field: " + told);
+      if (!retired.empty())
+         ContactSystem::NoticeRetired("Retired material keys, ignored: " + retired + " (" + retiredWhy + ")");
       for (const Materials::Row &r : Materials::g_rows)
          PLOGI << "Material " << r.name << ": stiffness " << r.stiff << " MPa form " << (int)r.sform << " nu " << r.nu << ", damping form " << (int)r.dform << " alpha " << r.alpha << " e " << r.e
                << " at " << r.vRef << " m/s, tan_delta " << r.tanDelta << ", mu " << r.mu << ", rolling " << r.rolling << " (against " << r.partner << "; " << r.source << ")";

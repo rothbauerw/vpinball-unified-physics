@@ -179,10 +179,10 @@ namespace ButtonCap
          else
             prof.v = { { 0.0, travel - rc, rc }, { R - rc, travel - rc, rc }, { R - rc, travel - s.capHMm * mm + rc, rc } };
          CoreSurf::NoteProfile(top == Top::Star ? "rollover star" : "rollover button", prof.v);   // core piece 2: the load-time convexity check (core_surfaces on only)
-         const Materials::Row &pp = Materials::Get(Materials::CapPlastic);   // the cap_plastic row (materials.h): E, nu, restitution at its speed, friction
+         const Materials::Row &pp = Materials::Get(Materials::Plastic);   // the plastic row (materials.h): E, nu, restitution at its speed, friction
          rp = RubberContact::RubberParams();
-         rp.eMpa = Materials::LawEMpa(Materials::CapPlastic);
-         rp.nu = Materials::LawNu(Materials::CapPlastic);
+         rp.eMpa = Materials::LawEMpa(Materials::Plastic);
+         rp.nu = Materials::LawNu(Materials::Plastic);
          rp.thicknessMm = 100.0;
          rp.betaLayer = 0.0;
          rp.mu = pp.mu;

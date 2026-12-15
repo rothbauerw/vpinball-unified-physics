@@ -247,9 +247,7 @@ void Gate::PhysicSetup(PhysicsEngine* physics, const bool isUI)
          s.widthMm = (double)m_d.m_length * U * 1e3;
          s.oneWay = !m_d.m_twoWay;
          s.openStopDeg = m_d.m_angleMax > ANGTORAD(1.f) ? (double)RADTOANG(m_d.m_angleMax) : 90.0;
-         s.elasticity = m_d.m_elasticity;
-         s.friction = m_d.m_friction;
-         PartsIni::LoadGate(s, hingeIni, GetName());
+         PartsIni::LoadGate(s, hingeIni, GetName());   // (elasticity, friction: the gate_wire row; the stock gate material is not read, MaterialDesign 3)
          m_partModel = std::make_shared<GateModel::Gate>();
          const double rot = ANGTORAD(m_d.m_rotation);
          m_partModel->Build(s, RubberContact::V3((double)m_d.m_vCenter.x * U, (double)m_d.m_vCenter.y * U, (double)height * U), RubberContact::V3(std::sin(rot), -std::cos(rot), 0.0), RubberContact::BallSI());
@@ -260,7 +258,7 @@ void Gate::PhysicSetup(PhysicsEngine* physics, const bool isUI)
          m_phitgate->m_obj = (IFireEvents *)this;
          m_phitgate->m_enabled = m_d.m_collidable;
          m_phitgate->m_gateMover.m_angle = (float)m_partModel->part.q;
-         m_partHost = HingePartAdapter::MakeHost(this, "gate", GetName(), hingeIni, m_partModel, this, nullptr, &m_phitgate->m_gateMover.m_angle, &m_phitgate->m_gateMover.m_anglespeed, m_d.m_elasticity, m_d.m_friction);
+         m_partHost = HingePartAdapter::MakeHost(this, "gate", GetName(), hingeIni, m_partModel, this, nullptr, &m_phitgate->m_gateMover.m_angle, &m_phitgate->m_gateMover.m_anglespeed, Materials::GateWire);
          m_partModel->SetCollidable(m_d.m_collidable);
          m_partHost->m_enabled = m_d.m_collidable;
          physics->AddCollider(m_partHost, isUI);
