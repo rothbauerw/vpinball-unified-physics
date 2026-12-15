@@ -78,6 +78,15 @@ namespace BatGroup
       bool solenoid = false;  // the table's coil command (between cycles)
       double reach = 0.1;     // m, the lever that turns the bat's rate into a speed
       static constexpr int kPhi = 0, kX = 1, kPivot = 2;   // the coordinates
+      // bat step 2a (brief_bat2a, bat_table 1): the angle and pivot at the cycle's start (CycleTurn), the body frame of the cycle's per-ball lists (BatPart::Part GroupCycleNear).
+      // Not state, as a slide's sCyc (droptargetsimple.h): set at every group cycle's start
+      double phiCyc = 0.0;
+      V3 pivotCyc;
+      void CycleTurn(double, double) override
+      {
+         phiCyc = phi;
+         pivotCyc = geo.pivot;
+      }
 
       // the settings (a change while running keeps the state; the rubber is the caller's: FlipperModel::MakeRubberParams)
       void Configure(const FlipperSettings &st, const RubberContact::RubberParams &rubber)

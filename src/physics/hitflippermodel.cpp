@@ -220,6 +220,9 @@ ContactPartHost *FlipperMoverObject::MakePart(HitFlipper *const owner, const flo
    part->gp.geo.dirSign = dirSign;
    part->Configure();
    part->gp.Reset(dirSign * (double)(m_angleCur - m_angleStart), m_solState);
+   static const bool batTableCheck = [] { const char *e = std::getenv("VPX_BAT_TABLE_CHECK"); return e != nullptr && e[0] == '1'; }();   // (P3 step 1, diagnostic only: read once)
+   if (batTableCheck)   // the bat's shape table (BuildTable, built in Configure) against today's read, and both reads' cost (the bat's angle is put back; play never reads the table)
+      part->TableCheck(m_pflipper->GetName());
    m_part = part;
    // the box the bat can sweep: the circle of its reach about the pivot (VPX units)
    const float reachU = (float)(part->TipReach() / U) + 1.f;

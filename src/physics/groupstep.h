@@ -5992,7 +5992,9 @@ namespace GroupStep
          // brief_heldC: a slide mesh read by its features (Shape::HeldSlide) as a fixed surface, in its rest frame (HeldC): its one column (n . a) is its read's, unchanged
          // brief_wireB: a hinge side's table (HeldSlide; Shape::HeldWire: its turning frame) the same, in its body frame (HeldC); its one column (the angle's) is its read's, unchanged
          const bool slide = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->HeldSlide();
-         const bool src = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && (shape[it.s]->part < 0 || slide) && h0.nc == (slide ? 1 : 0);   // (a hinge side's table: slide too)
+         // (bat step 2a, brief_bat2a: a part's table read writes every column its full read writes (GroupHeldColumns: a slide's one, a hinge side's turn, a bat's turn and pivot), so a
+         // slide takes one column or more; a fixed surface none)
+         const bool src = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && (shape[it.s]->part < 0 || slide) && (slide ? h0.nc >= 1 : h0.nc == 0);   // (a hinge side's table: slide too)
          if (src && !it.touching && h0.delta < 0.0 && h0.delta > -1.0 && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on))
          {
             bool tp = false;

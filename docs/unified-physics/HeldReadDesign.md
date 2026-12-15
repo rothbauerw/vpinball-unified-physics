@@ -146,9 +146,51 @@ play identical, trap 112 digits only; snapshot 0; cost not above today's.
   read by FeatCurvedAt (id-range dispatch), edge-groove links, check classes per kind with a ring's own Hessian and ktGrads compared. Check:
   stress 2.1 M curve pieces + 4096 ring spans, 0 misses; Hole1 groove's records 65,536 reads, 0 misses; full reads -20 % (stress), -53 % (groove
   lane). UNCHECKED: a groove's floor node (no test ball reaches a floor: the lane wall keeps it 8.13 U off the axis). User accepted 12-14:
-  held_curves and the refusal deleted, play byte-equal. Next: P2c (the cup's declared shapes from cupB.patch, the rounded rim as a curve's
-  rounding size, the landing fault's mechanism: cupB 134 halvings, 30 re-looks); P1d with the contact identity lead; then P3 (bat).
-- P3 flipper bat.  P4 jet skirt and ring, button cap, plunger and autoplunger tips (the star-tip check first).  P5 disc and turntable, cord
+  held_curves and the refusal deleted, play byte-equal.
+- P2c (user 2026-12-14): the physical kicker cup is the one hole built backwards: parts/kicker.cpp:184-192 turns the cup data (meshes/kickerCupSys7.h)
+  into triangles, and the engine fits curves back from them (the crease of to-do 77). Declare the cup straight from its data as the shared pieces
+  (cylinder, cone, rim with its rounding size: the shared S = R + rounding rule), as playfield cuts declare their rims (coresurfaces.h:346), and
+  delete the triangle build. cupB.patch (runs/2026-12-11-cup-cost) started this; its landing fault (134 halvings, 30 re-looks) is judged on the
+  shared path after. Then P1d with the contact identity lead; then P3 (bat).
+  Trace (lead 30, runs/2026-12-13-lead30/trace_cup.md): today's cup file holds only triangles (151 vertices, 245 faces) that fit no shape, so the
+  cup is read as faceted faces / edges / corners (a polygon rim: ModelStandards trap). Declared pieces enter by CurveIn / CircleIn + PutCurve
+  (CS:1115-1148), the cut rims' path. cupB = cupA + cupA2 less temporaries: declare (cup file, BuildSys7Cup, kicker.cpp, host shape list), rounding
+  ('tube', circle edges only), plus a check fix (leave out); applies to 8b995c2b6 except 2 coresurfaces.h hunks P2a moved. The landing fault shows
+  with the declared cup in every run and never with the triangle cup. Open: the arm tip is still a 32-sided polygon (declare it as a cylinder with
+  two end circles?); rest depth 10.790 (cupB) vs 10.774 (KickerDesign:146), open depth 7.15 vs 7.29.
+  Figure: figures/kicker_cup_sys7_section.svg (lead 30, drawn at the user's request 12-14): the declared pieces in section, ball at rest. From
+  cupB's numbers. The cup's shapes, what is read and the build pieces A-D are AGREED in KickerDesign 'Sys7 cup as drawn' (12-13): seat and
+  shelf not read (the seat joins only past a 31.6 um press), lip R + 0.55, arm tip a fixed cylinder, key [Contact] cup_shapes. The P2c build
+  follows that plan.
+  DECIDED (user 2026-12-14): the arm tip is declared as a cylinder (with its end circles) for now; no to-do for the arm as a moving part.
+  Seat (user 2026-12-14): stays unread as agreed 12-13: the ball (13.494) is larger than the seat (13.4725), so it can only meet the seat at the
+  seat's top edge, where the lip already holds it; no bowl kind.
+  STATUS (lead 31, 2026-12-14; runs/2026-12-14-lead31/log.md, p2c.md): built on 707775d22 behind [Contact] cup_shapes (uncommitted, wt-bench, p2c_fix3.patch 42b7c0b9):
+  one shared rounding (Features::round on curves, S = R + rounding), declared pieces by the cut rims' entry, lip and hole rim as whole circles (user 12-14), no over-lip
+  slot edges. Rest 10.788 mm: right. Fails at rest: 2676 halvings vs 0 (triangle cup); 8 with friction fully off. Cause [code + paper, ringfric.md]: a ring span's friction
+  is one group at one point under the ball with the whole ring's grip (229x a face), ringing at 1 ms. Sent to the contact identity lead (ContactIdentityDesign 21-22,
+  user 12-14). PARKED (user 12-14): ring friction is on hold (to-do 84: needs the two-stage step, core F4); play keeps the triangle cup. To resume: apply
+  runs/2026-12-14-lead31/p2c_fix3.patch (42b7c0b9) on 707775d22, then rerun brief_p2c_fix3's runs 1-6. Partial rims read with the ball on their axis split at a random azimuth
+  (0.04-14 % sideways error, paper): not fixed (user: full rings for the cup).
+- P3 flipper bat. STATUS (lead 31, 2026-12-14; runs/2026-12-14-lead31: trace_p3.md, p3s1.md, p3prof.md): step 1 built, uncommitted in wt-bench-2 (707775d22 +
+  p3s1.patch 84184c93): the bat as a table in its body frame (2 flat side regions, base / tip cylinder arcs kind 5, top / bottom straight edges and circle edges kind 0, sharp),
+  load check VPX_BAT_TABLE_CHECK: distance exact at 142k samples, play byte-equal. Cost per call: shared read 416 ns vs ProbeRubber 116 (3.6x); the curves' angle work is
+  210 ns (atan2 x2, cos, sin: CurveFootOf / CurveInArc). Proposed shared speed-up (ii): no angle in the curve read (about -35 ns per curve piece per read everywhere; bat ->
+  about 205 ns, 1.8x), last-bit changes: DECIDED (user 2026-12-14): build (ii) as its own shared piece (CurveFootOf / CurveInArc: er = (dx e1 + dy e2) / rho, the arc test by
+  the ends' half-planes, cos / sin of an end only off the arc), on 707775d22 in its own tree or before bat step 2; gate: rings and curves on the per-contact check, the
+  1e-12 m nearest check, Gorgar / stress / cup drives last-digit only, ns per call re-measured (p3prof's buckets). Step 2 adds the plastic body and top face (PartData R1b: bat 0.4-24.5 mm, rubber 9.14-20.32 mm) and the turn +
+  pivot columns; today's bat has no top face and reads a ball over its middle from inside (contactbatpart.h 91-102).
+  DONE (ii) 166a644ed (lead 32, 2026-12-14, user OK): arc ends as unit vectors set in PutCurve, arc test by half-planes, no angle per read; bat read 412 -> 224 ns (ProbeRubber
+  115); distances identical; Gorgar, cup byte-equal; stress 8th digit from 11960 ms (runs/2026-12-14-lead32/noang.md). Next: bat step 2.
+  DONE 471909d36 (lead 32, 2026-12-14, user OK): nearest read with the region test uncached and the curve foot stopping after q, f, n; byte-equal. With the bat table's
+  bottom rims dropped (user 12-14: a ball centre below the rubber's bottom is in the playfield; in the uncommitted bat step): bat read 224 -> 136 ns (runs/2026-12-14-lead32/cuts.md).
+  DONE step 1 + 2a (lead 34, 2026-12-15, user OK; runs/2026-12-15-lead34: bat2a.md, bat2a3.md, dcdiag.md): the bat's table (8 pieces, bottom rims dropped) read by play on
+  the held path ([Contact] bat_table, default 1; 0 = ProbeRubber), turn column with the turning Hessian (nh = 3 + nc), pivot column slope only (a given coordinate).
+  Per-contact check 0 overs on the bat (today's read failed it: no turning term); compact and snapshot checks 0; bat drive 0 failed / halvings / energy steps; 10 of 12
+  shots within 0.6 % of the old read, drop catches 2.4 % (splits at the solve's tolerance, amplified by the catch [inf]). Open: the 4 rubber top edges are sharp (user
+  12-15: rounded ~0.5 mm, PartData R1c) until the shared curve rounding exists (lead 31's P2c piece); bat contacts off the per-contact friction path (one friction group,
+  as before); step 2b the plastic top (face + 4 top edges, 'plastic' row); then delete ProbeRubber and bat_table 0 (S3).
+  P4 jet skirt and ring, button cap, plunger and autoplunger tips (the star-tip check first).  P5 disc and turntable, cord
   posts, plate tube.  P6 the remaining refusals (event mode, the record rules of section 1).
 
 ## 6. Open questions for the user

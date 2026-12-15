@@ -15,11 +15,14 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <vector>
 
 #include "physics/contactmovingpart.h"
 #include "physics/contactbat.h"
 #include "physics/batgroup.h"
+#include "physics/contactsettings.h"
 
 namespace BatPart
 {
@@ -63,6 +66,525 @@ namespace BatPart
          alphaMax = ((p.strengthP + p.strengthH) * leverMax + springMax) / std::max(p.iFlipper, 1e-9);
          gp.geo.pivotRest = pivot;
          gp.MovePivot();
+         BuildTable();
+      }
+
+      // P3 step 1 (runs/2026-12-14-lead31/brief_p3s1.md; HeldReadDesign 2, 3): the bat's shared pieces as a shape table in its body frame (the pivot at the origin, the bat along +x:
+      // today's outline frame at angle 0; z from the playfield), from today's outline (rb, re, Lc: hitflippermodel.cpp MakePart) and the rubber's heights (zLo, zLo + height), at every
+      // Configure. Ids: regions 0, 1 the two flat sides (vertical quads tangent to both circles: side +1, then -1; normal nu u +- nv v, today's faces); edges 2-5 their bottom and top
+      // lines (side +1 bottom, top, side -1 bottom, top; the region's normal as na, t into the quad); no corners (every join is tangent); curves 6-11: the base and tip cylinder arcs
+      // (kind 5 about +z from zLo, height zHi - zLo; base over the azimuths whose outward normal m has m.u <= nu, tip m.u >= nu, nu = (rb - re) / Lc: today's split), then the base
+      // arc's bottom and top circle edges, the tip arc's bottom and top (kind 0, the arcs' spans). SHARP: no rounding (today's geometry; the edge shape is the user's decision before
+      // step 2). Play never reads it in step 1; VPX_BAT_TABLE_CHECK=1 compares it with today's read at load (TableCheck)
+      CoreSurf::Object table;
+      std::vector<int> tableIds;   // every feature id in order: the list the nearest read takes (FeatureNearest, listOnly: no tree query, no allocation)
+      double tableMs = 0.0;        // the table's build cost at the last Configure, ms
+      void BuildTable()
+      {
+         const auto t0 = std::chrono::steady_clock::now();
+         const RubberContact::Outline &ol = gp.geo.ol;
+         const double zLo = gp.rp.zLoMm * 1e-3, zHi = (gp.rp.zLoMm + gp.rp.heightMm) * 1e-3;
+         const double nu = (ol.rb - ol.re) / ol.Lc, nv = std::sqrt(std::max(0.0, 1.0 - nu * nu));   // (Outline::NearestPoint's)
+         const double aJ = std::acos(std::min(1.0, std::max(-1.0, nu)));   // the joins' azimuth from +x: m.u = nu
+         constexpr double k2Pi = 6.283185307179586, kBand = 1e-4;          // (kBand: the curves' box margin, as MarkCurveFaces')
+         table = CoreSurf::Object();
+         CoreSurf::Object &o = table;
+         CoreSurf::Features &ft = o.feat;
+         o.name = "flipper bat";
+         o.kind = "bat part";
+         o.mesh = false;
+         const V3 tip(ol.Lc, 0.0, 0.0), ez(0.0, 0.0, 1.0), ex(1.0, 0.0, 0.0), ey(0.0, 1.0, 0.0);
+         ft.regions.resize(2);
+         // brief_cuts 1 (user 12-14): no bottom edges, straight or circle: a ball's centre below the rubber's bottom (zLo) is z < zLo < R, into the playfield: unreachable
+         ft.edges.assign(2, CoreSurf::EdgeFeat());
+         for (int k = 0; k < 2; k++)   // the flat sides: base tangent point a, tip tangent point b; vertices a lo, b lo, b hi, a hi
+         {
+            const V3 n(nu, k == 0 ? nv : -nv, 0.0), a = n * ol.rb, b = tip + n * ol.re;
+            const int v = (int)o.vtx.size();
+            o.vtx.push_back(V3(a.x, a.y, zLo));
+            o.vtx.push_back(V3(b.x, b.y, zLo));
+            o.vtx.push_back(V3(b.x, b.y, zHi));
+            o.vtx.push_back(V3(a.x, a.y, zHi));
+            CoreSurf::Region &rg = ft.regions[(size_t)k];
+            rg.n = n;
+            rg.d = n.Dot(o.vtx[(size_t)v]);
+            CoreSurf::Basis(rg.n, rg.e1, rg.e2);
+            rg.loops.assign(1, std::vector<int> { v, v + 1, v + 2, v + 3 });
+            rg.lo = V3(std::min(a.x, b.x), std::min(a.y, b.y), zLo);
+            rg.hi = V3(std::max(a.x, b.x), std::max(a.y, b.y), zHi);
+            CoreSurf::EdgeFeat &et = ft.edges[(size_t)k];   // (the top edge; the vertices keep the quad's bottom for the region's outline)
+            et.v0 = v + 3;
+            et.v1 = v + 2;
+            et.ra = k;
+            et.na = n;
+         }
+         const int NR = 2, NE = 2;
+         CoreSurf::FeatLinks &L = ft.links;   // (no corners: vertices map to none; t of each edge in its side's plane into the quad: up from the bottom, down from the top)
+         L.cOff.assign(1, 0);
+         L.cEdge.clear();
+         L.vCorner.assign(o.vtx.size(), -1);
+         L.vEdge.assign(o.vtx.size(), -1);
+         L.tA.assign((size_t)NE, V3());
+         L.tB.assign((size_t)NE, V3());
+         L.tG.assign((size_t)NE, V3());
+         L.gEdge.assign((size_t)NE, -1);
+         L.gCorner.clear();
+         for (int k = 0; k < 2; k++)
+            L.tA[(size_t)k] = ez * -1.0;
+         L.built = true;
+         struct Arc { V3 c; double a, a0, da; };
+         const Arc arcs[2] = { { V3(0.0, 0.0, zLo), ol.rb, aJ, k2Pi - 2.0 * aJ }, { V3(ol.Lc, 0.0, zLo), ol.re, -aJ, 2.0 * aJ } };
+         for (const Arc &ar : arcs)   // the cylinder arcs (an author cylinder's read, coresurfaces.h FindMeshShapes' build)
+         {
+            RubberContact::CurveShape w = CoreSurf::CurveIn(5, ar.c, ez, ex, ey, ar.a, ar.a0, ar.da);
+            w.z0 = 0.0;
+            w.z1 = zHi - zLo;
+            w.lo = ar.c - V3(ar.a + kBand, ar.a + kBand, kBand);
+            w.hi = ar.c + V3(ar.a + kBand, ar.a + kBand, zHi - zLo + kBand);
+            CoreSurf::PutCurve(ft, w, -1);
+         }
+         for (const Arc &ar : arcs)   // their top circle edges (along -z into the wall; no bottom: brief_cuts 1); the wall's normal e_rho; no cap face (today: no top or bottom face)
+            {
+               const V3 c(ar.c.x, ar.c.y, zHi);
+               RubberContact::CurveShape e = CoreSurf::CircleIn(c, ez, ex, ey, ar.a, ar.a, ar.a0, ar.da, { { 0.0, -1.0, 1.0, 0.0 } });
+               e.regionOut = 0;
+               const V3 me(ar.a + kBand, ar.a + kBand, kBand);
+               e.lo = c - me;
+               e.hi = c + me;
+               CoreSurf::PutCurve(ft, e, -1);
+            }
+         const int N = ft.Count();
+         ft.partTable = true;
+         ft.order.resize((size_t)N);
+         tableIds.resize((size_t)N);
+         for (int i = 0; i < N; i++)
+            ft.order[(size_t)i] = tableIds[(size_t)i] = i;
+         for (int k = 0; k < NR; k++)
+            CoreSurf::BuildOutline2D(ft.regions[(size_t)k], o.vtx);
+         ft.shapes.resize((size_t)NR);   // (bat step 2a: each region's plain geometry for the full read's pieces, FeatPieceGeo; as the hinge's BuildTables)
+         for (int k = 0; k < NR; k++)
+         {
+            CoreSurf::Region &rg = ft.regions[(size_t)k];
+            RubberContact::RegionShape &sh = ft.shapes[(size_t)k];
+            sh.n = rg.n;
+            sh.e1 = rg.e1;
+            sh.e2 = rg.e2;
+            sh.d = rg.d;
+            sh.out = &rg.out2;
+            sh.over = &rg.over;
+         }
+         RubberContact::BuildTree(ft.nodes, ft.order, [&o](const int i, V3 &lo, V3 &hi) { CoreSurf::FeatureBox(o, i, lo, hi); }, 0, N, 4);
+         CoreSurf::FeatEpoch()++;   // (a region test kept from before this build is not reused: the table is rebuilt in place)
+         tableMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      }
+      // the table's nearest point to a centre cRel (pivot-relative, world axes) with the bat's outline at angle phiM (PhiMath's): cRel into the body frame (a turn by -phiM about
+      // z), the shared nearest read over every piece (CoreSurf::FeatureNearest, the push-out's NearestOne), the normal (surface -> c) back to world axes. False: no piece answers
+      bool TableNearest(const V3 &cRel, const double phiM, double &dist, V3 &n, int &id) const
+      {
+         const double cs = std::cos(phiM), sn = std::sin(phiM);
+         const V3 cb(cs * cRel.x + sn * cRel.y, -sn * cRel.x + cs * cRel.y, cRel.z);
+         V3 q, nb;
+         bool fellBack;
+         CoreSurf::FeatureNearest(table, cb, INFINITY, &tableIds, V3(), 0.0, dist, q, nb, id, fellBack, true);
+         n = V3(cs * nb.x - sn * nb.y, sn * nb.x + cs * nb.y, nb.z);
+         return id >= 0;
+      }
+      // ---- bat step 2a (runs/2026-12-15-lead34/brief_bat2a.md; HeldReadDesign 5 P3; [Contact] bat_table): with bat_table 1 the bat is read through its table on the one held path,
+      // a hinge side's pattern (contacthingepart.h, HingeGroup::Part TableHit): the body frame cb = Rz(-a) (c - P), a = angleStart + dirSign (phi + dphi) - pi / 2 and P the pivot at
+      // the trial (pivotEndX - (pivotMoveX - s)): ProbeRubber's angle and pivot; the shared reads (FeatureProbeShared over the ball's cycle list, HeldMeshRead, the push-out's
+      // FeaturePieces) then the bat's columns (TableHit). 0: today's read (ProbeRubber, ProbeNearest) ----
+      static bool TableOn() { return ContactSettings::Get().batTable; }
+      double TrialAngle(const double *const trial) const { return gp.geo.angleStart + gp.geo.dirSign * (gp.phi + (trial != nullptr ? trial[BatGroup::Part::kPhi] : 0.0)) - FlipperModel::PI / 2.0; }
+      V3 TrialPivot(const double *const trial) const { return V3(trial != nullptr ? gp.pivotEndX - (gp.pivotMoveX - trial[BatGroup::Part::kPivot]) : gp.geo.pivot.x, gp.geo.pivot.y, gp.geo.pivot.z); }
+      static V3 IntoBody(const V3 &rel, const double phiM)   // (a world vector into the body frame at outline angle phiM: a turn by -phiM about z)
+      {
+         const double cs = std::cos(phiM), sn = std::sin(phiM);
+         return V3(cs * rel.x + sn * rel.y, -sn * rel.x + cs * rel.y, rel.z);
+      }
+      static V3 ToWorldAt(const V3 &v, const double phiM)   // (a body-frame vector back to world)
+      {
+         const double cs = std::cos(phiM), sn = std::sin(phiM);
+         return V3(cs * v.x - sn * v.y, sn * v.x + cs * v.y, v.z);
+      }
+      // the full read at c, the bat's coordinates moved by trial: FeatureProbeShared over this attempt's cycle list (gp.nearNow: its features, body-frame centre and room; none:
+      // the table's tree), then the columns (TableHit). The thread's read state cleared first, as the hinge's ProbeTable
+      void TableProbe(const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, const bool startPressed) const
+      {
+         const double phiM = TrialAngle(trial);
+         const V3 cb = IntoBody(c - TrialPivot(trial), phiM);
+         RubberContact::BallSI b;
+         b.R = R;
+         RubberContact::PeakTerms().clear();
+         RubberContact::OnePeak().s = 0.0;
+         RubberContact::OwnTerms().clear();
+         RubberContact::PatchPieces().Clear();
+         ContactList::PressedNodes().nodes.clear();
+         ContactList::PressedNodes().links.clear();
+         thread_local std::vector<RubberContact::TubeProbe> plist;   // (scratch kept per thread: capacity reused)
+         const GroupStep::NearList *const nl = gp.nearNow;
+         const std::vector<int> *const list = nl != nullptr ? &nl->ids : nullptr;
+         const RubberContact::TubeProbe pr = CoreSurf::FeatureProbeShared(table, b, cb, 0.0, &plist, startPressed, list, list != nullptr ? nl->c0 : V3(), list != nullptr ? nl->r : 0.0);
+         TableHit(cb, phiM, pr, plist, R, h, list, false);
+         h.gapFloor = pr.gapFloor;   // (the read's 'not there': its gap's floor, as the static tail's)
+      }
+      // the bat's columns after the one read (the hinge's TableHit, the bat's frame): from the read pr (body frame; pressed: the merged answer, its peaks in PeakTerms / OnePeak, own
+      // Hessians in OwnTerms; open: the nearest feature, seg -1 none) the world normal; the contact point pb = cb - n (R - D+ / 2) (body), r = its world image (p - P); the turn column
+      // n . (w x r), w = (0, 0, dirSign), point speed w x r, spin w (ProbeRubber's slope: n . (w x r) does not change along n); the pivot column n . ex, point speed ex, no spin (a given
+      // coordinate: no Hessian rows, brief_bat2a item 4); the read's frame as data (Hit::fOn: body axes, fp = pb) and its pressed nodes (HitNodes); the depth's Hessian on the centre Hw
+      // (pressed: PeakHessian over the peaks turned to world, a ring peak's own M turned F M F^T; open: an edge's -(I - n n^T - t t^T) / r, its axis where the foot is inside it; a
+      // region or a curve 0, as the hinge's region), the turning Hessian about z through P (TurnHess), NormalSlope, the turn column's tv (tw 0); no patches (today's bat writes none:
+      // one friction group per contact); the step-start entries over ids (PartStepEntries: column 0 the turn about body z)
+      void TableHit(const V3 &cb, const double phiM, const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &plist, const double R, GroupStep::Hit &h,
+                    const std::vector<int> *const ids, const bool heldIds) const
+      {
+         const CoreSurf::Features &ft = table.feat;
+         const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
+         const double cs = std::cos(phiM), sn = std::sin(phiM);
+         const auto toW = [cs, sn](const V3 &v) { return V3(cs * v.x - sn * v.y, sn * v.x + cs * v.y, v.z); };
+         const auto featOf = [](const int pc) { return pc >= CoreSurf::kFeatPiece && pc != RubberContact::PatchPieceList::kNoPiece ? pc - CoreSurf::kFeatPiece : -1; };
+         h.np = 0;
+         h.one.s = 0.0;
+         h.ne = 0;
+         h.off = false;
+         const bool pressed = pr.overlap;
+         const int deep = featOf(pr.seg);
+         const V3 nb = pressed || deep >= 0 ? pr.normal : V3(0.0, 1.0, 0.0);
+         h.delta = pr.delta;
+         h.n = toW(nb);
+         h.reff = pr.reff > 0.0 ? pr.reff : R;
+         h.curvDist = 0.0;
+         h.grad = pressed ? pr.grad : 1.0;
+         h.kb = 0.0;   // (a rigid bat: no bend in series, as ProbeRubber)
+         h.ktb = 0.0;
+         const double lev = R - 0.5 * std::max(h.delta, 0.0);
+         const V3 pb = cb - nb * lev, rW = toW(pb), wq(0.0, 0.0, gp.geo.dirSign), vq = wq.Cross(rW);
+         h.nc = 2;
+         h.c[0].Set(BatGroup::Part::kPhi, h.n.Dot(vq), vq, wq);
+         h.c[1].Set(BatGroup::Part::kPivot, h.n.x, V3(1.0, 0.0, 0.0), V3());
+         h.fOn = true;
+         h.fx = V3(cs, sn, 0.0);
+         h.fy = V3(-sn, cs, 0.0);
+         h.fz = V3(0.0, 0.0, 1.0);
+         h.fp = pb;
+         h.nn = h.nl = 0;
+         if (pressed)
+            HitNodes(h);
+         double Hw[3][3] = {};
+         bool hOn = false;
+         if (pressed)
+         {
+            const std::vector<RubberContact::PeakTerm> &pt = RubberContact::PeakTerms();
+            const RubberContact::PeakTerm &one = RubberContact::OnePeak();
+            const std::vector<RubberContact::OwnTerm> &ot = RubberContact::OwnTerms();
+            thread_local GroupStep::HitPeaks pkW;   // (scratch kept per thread: capacity reused)
+            int npk = (int)pt.size();
+            pkW.Fit(std::max(npk, 1));
+            pkW.nOwn = 0;
+            for (int j = 0; j < npk; j++)
+               pkW[j] = pt[(size_t)j];
+            if (npk == 0 && one.s != 0.0)
+               pkW[npk++] = one;
+            const double F[3][3] = { { cs, -sn, 0.0 }, { sn, cs, 0.0 }, { 0.0, 0.0, 1.0 } };   // (body -> world)
+            for (int j = 0; j < npk; j++)
+            {
+               RubberContact::PeakTerm &t = pkW[j];
+               t.n = toW(t.n);
+               t.t = toW(t.t);
+               if (t.own >= 0 && t.own < (int)ot.size())   // a ring peak (a circle edge's span): its own M = Hess(d^2.5) / 2.5 on the body-frame centre, to world F M F^T
+               {
+                  if ((int)pkW.own.size() <= pkW.nOwn)
+                     pkW.own.resize((size_t)pkW.nOwn + 1);
+                  std::array<double, 9> &mw = pkW.own[(size_t)pkW.nOwn];
+                  const double *const m = ot[(size_t)t.own].m;
+                  for (int p = 0; p < 3; p++)
+                     for (int q = 0; q < 3; q++)
+                     {
+                        double a = 0.0;
+                        for (int k = 0; k < 3; k++)
+                           for (int l = 0; l < 3; l++)
+                              a += F[p][k] * m[3 * k + l] * F[q][l];
+                        mw[(size_t)(3 * p + q)] = a;
+                     }
+                  t.own = pkW.nOwn++;
+               }
+               else
+                  t.own = -1;
+            }
+            const double gm[3] = { -h.n.x * h.grad, -h.n.y * h.grad, -h.n.z * h.grad };
+            hOn = npk > 0 && h.grad > 0.0 && GroupStep::PeakHessian(pkW, npk, gm, Hw);
+         }
+         else
+         {
+            V3 t;   // (body frame)
+            double r = 0.0;
+            if (deep >= NR && deep < NR + NE)   // an edge: its axis where the foot is inside it, else its end (a point)
+            {
+               const CoreSurf::EdgeFeat &ef = ft.edges[(size_t)(deep - NR)];
+               const V3 &a = table.vtx[(size_t)ef.v0], ab = table.vtx[(size_t)ef.v1] - a;
+               const double L2 = ab.Dot(ab), sf = L2 > 0.0 ? (cb - a).Dot(ab) / L2 : 0.0;
+               r = (cb - RubberContact::SegNearest(a, table.vtx[(size_t)ef.v1], cb)).Length();
+               if (sf > 0.0 && sf < 1.0)
+                  t = ab * (1.0 / std::sqrt(L2));
+            }
+            if (r > 1e-12)
+            {
+               const V3 tw = toW(t);
+               const double n[3] = { h.n.x, h.n.y, h.n.z }, a[3] = { tw.x, tw.y, tw.z };
+               for (int p = 0; p < 3; p++)
+                  for (int q = 0; q < 3; q++)
+                     Hw[p][q] = -((p == q ? 1.0 : 0.0) - n[p] * n[q] - a[p] * a[q]) / r;
+            }
+            hOn = true;
+         }
+         h.nh = 0;
+         if (hOn)
+         {
+            GroupStep::TurnHess(Hw, h.n, h.grad, wq, V3(), toW(cb), h.hs);   // (c - P in world: the body-frame centre turned)
+            for (int p = 0; p < 5; p++)   // the pivot (column 1, entry 4): a given coordinate, no Hessian row or column; written so nh = 3 + nc and the solver takes the block (groupstep nhOn)
+               h.hs[p][4] = h.hs[4][p] = 0.0;
+            GroupStep::NormalSlope(h, 5);
+            const double gq = h.c[0].slope * h.grad;
+            for (int p = 0; p < 5; p++)
+            {
+               if (p == 4)   // (the pivot's entry: zero, as its Hessian row)
+               {
+                  for (int k = 0; k < 2; k++)
+                     for (int i = 0; i < 3; i++)
+                        h.tv[k][i][p] = h.tw[k][i][p] = 0.0;
+                  continue;
+               }
+               V3 dp = V3(h.tn[0][p], h.tn[1][p], h.tn[2][p]) * -lev;
+               if (p < 3)
+                  dp = dp + V3(p == 0 ? 1.0 : 0.0, p == 1 ? 1.0 : 0.0, p == 2 ? 1.0 : 0.0);
+               if (h.delta > 0.0)
+                  dp = dp + h.n * (0.5 * (p == 0 ? -h.n.x * h.grad : p == 1 ? -h.n.y * h.grad : p == 2 ? -h.n.z * h.grad : gq));
+               const V3 dV = wq.Cross(dp);
+               h.tv[0][0][p] = dV.x;
+               h.tv[0][1][p] = dV.y;
+               h.tv[0][2][p] = dV.z;
+               h.tw[0][0][p] = h.tw[0][1][p] = h.tw[0][2][p] = 0.0;
+               h.tv[1][0][p] = h.tv[1][1][p] = h.tv[1][2][p] = 0.0;   // (the pivot column: its point speed and spin fixed)
+               h.tw[1][0][p] = h.tw[1][1][p] = h.tw[1][2][p] = 0.0;
+            }
+            h.nh = 5;
+         }
+         h.npat = 0;
+         h.npc = 0;
+         thread_local RubberContact::RidgeStart rs;
+         rs.pieces.Clear();
+         rs.passes.clear();
+         const RubberContact::PatchPieceList &pl = RubberContact::PatchPieces();
+         if (pressed && pl.off.size() == plist.size() + 1)
+         {
+            rs.pieces.off.assign(pl.off.begin(), pl.off.end());
+            rs.pieces.id.assign(pl.id.begin(), pl.id.end());
+            rs.passes.assign(RubberContact::PeakTerms().begin(), RubberContact::PeakTerms().end());
+         }
+         PartStepEntries(table, R, cb, pr.seg, rs, ids, heldIds, PartFrame { h.fx, h.fy, h.fz, V3(), V3(0.0, 0.0, gp.geo.dirSign) }, h);
+      }
+      // the finder's gap (Probe(c)): the table's nearest piece where the bat is now (FeatureNearest over every piece, the push-out's NearestOne), its law's radius (FeatReff)
+      RubberContact::TubeProbe TableNear(const V3 &c, const double R) const
+      {
+         const double phiM = TrialAngle(nullptr);
+         const V3 cb = IntoBody(c - gp.geo.pivot, phiM);
+         double d = INFINITY;
+         V3 q, nb;
+         int id = -1;
+         bool fellBack = false;
+         CoreSurf::FeatureNearest(table, cb, INFINITY, &tableIds, V3(), 0.0, d, q, nb, id, fellBack, true);
+         RubberContact::TubeProbe pr;
+         pr.rho = 0.0;
+         pr.seg = 0;
+         if (id < 0)
+         {
+            pr.dist = INFINITY;
+            pr.delta = -INFINITY;
+            return pr;
+         }
+         double reffFar = 0.0;
+         pr.dist = d;
+         pr.normal = ToWorldAt(nb, phiM);
+         pr.point = c - pr.normal * d;
+         pr.delta = R - d;
+         pr.overlap = pr.delta > 0.0;
+         pr.reff = CoreSurf::FeatReff(table, id, cb, q, nb, R, 0.0, reffFar);
+         return pr;
+      }
+      // VPX_BAT_TABLE_CHECK=1 (diagnostic only, at load, hitflippermodel.cpp MakePart): body-frame ball centres around the bat (a grid over the outline's box grown by R + 2 mm in
+      // plan and height, centres inside the solid a class of their own; the four side / arc joins at 1e-9 and 1e-3 rad either side, at the rubber's heights and its rims; the arcs'
+      // rims at 8 azimuths each) at 6 bat angles (phi -0.05, 0, stop / 4, stop / 2, stop, 1.3 rad from rest): the table's nearest (TableNearest) against today's read
+      // (ProbeSurface: distance, normal (c - point) / dist): the worst differences and where, misses; then the cost of each read over the same samples in the same order (ns per
+      // call): today's ProbeRubber (the group's read: with its two columns), ProbeSurface + its normal (geometry only), the table's. The bat's angle is put back
+      void TableCheck(const std::string &name)
+      {
+         const RubberContact::Outline &ol = gp.geo.ol;
+         const double zLo = gp.rp.zLoMm * 1e-3, zHi = (gp.rp.zLoMm + gp.rp.heightMm) * 1e-3;
+         const RubberContact::BallSI b;   // (R enters today's delta only: the distances do not depend on it)
+         const double R = b.R, nu = (ol.rb - ol.re) / ol.Lc, nv = std::sqrt(std::max(0.0, 1.0 - nu * nu)), aJ = std::acos(std::min(1.0, std::max(-1.0, nu)));
+         std::vector<V3> pts;   // body frame (check only: its allocation is at load)
+         {
+            const double g = R + 2e-3, x0 = -ol.rb - g, x1 = ol.Lc + ol.re + g, y1 = std::max(ol.rb, ol.re) + g, z0 = zLo - g, z1 = zHi + g;
+            constexpr int nx = 48, ny = 30, nz = 14;
+            for (int i = 0; i <= nx; i++)
+               for (int j = 0; j <= ny; j++)
+                  for (int k = 0; k <= nz; k++)
+                     pts.push_back(V3(x0 + (x1 - x0) * i / nx, -y1 + 2.0 * y1 * j / ny, z0 + (z1 - z0) * k / nz));
+            const double zs[7] = { zLo - R, zLo - 1e-3, zLo, 0.5 * (zLo + zHi), zHi, zHi + 1e-3, zHi + R };
+            const double offs[4] = { 1e-4, 1e-3, 0.5 * R, R };
+            const double dAz[5] = { -1e-3, -1e-9, 0.0, 1e-9, 1e-3 };
+            for (int arc = 0; arc < 2; arc++)   // the joins: on each circle at the join azimuths +-aJ, along the outward normal there
+               for (int s = 0; s < 2; s++)
+                  for (const double da : dAz)
+                  {
+                     const double az = (s == 0 ? aJ : -aJ) + da, cx = arc == 0 ? 0.0 : ol.Lc, r = arc == 0 ? ol.rb : ol.re;
+                     for (const double off : offs)
+                        for (const double z : zs)
+                           pts.push_back(V3(cx + (r + off) * std::cos(az), (r + off) * std::sin(az), z));
+                  }
+            for (int arc = 0; arc < 2; arc++)   // the arcs' rims: 8 azimuths over each arc, radius a - 1 mm, a, a + 1 mm, just above / below and R above / below
+            {
+               const double cx = arc == 0 ? 0.0 : ol.Lc, r = arc == 0 ? ol.rb : ol.re, a0 = arc == 0 ? aJ : -aJ, da = arc == 0 ? 6.283185307179586 - 2.0 * aJ : 2.0 * aJ;
+               for (int m = 0; m < 8; m++)
+               {
+                  const double az = a0 + da * (m + 0.5) / 8.0;
+                  for (const double dr : { -1e-3, 0.0, 1e-3 })
+                     for (const double z : { zLo - R, zLo - 1e-4, zHi + 1e-4, zHi + R })
+                        pts.push_back(V3(cx + (r + dr) * std::cos(az), (r + dr) * std::sin(az), z));
+               }
+            }
+            for (int s = 0; s < 2; s++)   // the side faces' rims: 8 places along each, just off the face, at the rims' heights
+               for (int m = 0; m < 8; m++)
+               {
+                  const V3 n(nu, s == 0 ? nv : -nv, 0.0), a = n * ol.rb, bb = V3(ol.Lc, 0.0, 0.0) + n * ol.re, p = a + (bb - a) * ((m + 0.5) / 8.0);
+                  for (const double off : { -1e-3, 0.0, 1e-3 })
+                     for (const double z : { zLo - R, zLo - 1e-4, zHi + 1e-4, zHi + R })
+                        pts.push_back(V3(p.x + n.x * off, p.y + n.y * off, z));
+               }
+         }
+         const double phis[6] = { -0.05, 0.0, 0.25 * gp.PhiStop(), 0.5 * gp.PhiStop(), gp.PhiStop(), 1.3 };
+         struct Worst { double dd = 0.0, dn = 0.0; long n = 0, miss = 0, nDiff = 0, nTie = 0; V3 pd, pn; double phd = 0.0, phn = 0.0; int idd = -1, idn = -1; };
+         Worst wOut, wIn, wLow;   // centres outside the solid / inside it (the rubber's band and inside the outline in plan); z < R (the ball into the playfield: brief_cuts 1, apart)
+         const double phiKeep = gp.phi;
+         for (const double ph : phis)
+         {
+            const double phiM = gp.geo.angleStart + gp.geo.dirSign * ph - M_PI / 2.0, cs = std::cos(phiM), sn = std::sin(phiM);
+            for (const V3 &pb : pts)
+            {
+               const V3 cRel(cs * pb.x - sn * pb.y, sn * pb.x + cs * pb.y, pb.z);
+               const RubberContact::Probe pr = RubberContact::ProbeSurface(gp.rp, b, ol, phiM, cRel);
+               const RubberContact::Outline::Nearest nn = ol.NearestPoint(cRel.x, cRel.y, phiM);
+               const bool inside = (cRel.x - nn.px) * nn.nx + (cRel.y - nn.py) * nn.ny < 0.0 && cRel.z >= zLo && cRel.z <= zHi;
+               Worst &w = pb.z < R ? wLow : inside ? wIn : wOut;
+               w.n++;
+               double d;
+               V3 n;
+               int id;
+               if (!TableNearest(cRel, phiM, d, n, id))
+               {
+                  w.miss++;
+                  continue;
+               }
+               if (const double e = std::fabs(d - pr.dist); e > w.dd || w.idd < 0)
+               {
+                  w.dd = std::max(w.dd, e);
+                  w.pd = pb;
+                  w.phd = ph;
+                  w.idd = id;
+               }
+               if (pr.dist > 1e-9)
+               {
+                  const V3 n0 = (cRel - pr.point) / pr.dist;
+                  double e = (n - n0).Length();
+                  if (e > 1e-9)   // a normal that differs: a tie (two pieces' nearest points apart by > 1e-9 m at the least distance, within 1e-12 m: the nearest point is not unique) or not
+                  {
+                     w.nDiff++;
+                     double dMin = INFINITY;
+                     V3 qs[16];
+                     double ds[16];
+                     const int N = table.feat.Count();
+                     for (int i = 0; i < N && i < 16; i++)
+                     {
+                        V3 qi, ni;
+                        int idi = -1;
+                        ds[i] = INFINITY;
+                        CoreSurf::NearestOne(table, i, pb, ds[i], qi, ni, idi);
+                        qs[i] = qi;
+                        if (idi < 0)
+                           ds[i] = INFINITY;
+                        dMin = std::min(dMin, ds[i]);
+                     }
+                     bool tie = false;
+                     for (int i = 0; i < N && i < 16; i++)
+                        for (int j = i + 1; j < N && j < 16; j++)
+                           tie = tie || (ds[i] <= dMin + 1e-12 && ds[j] <= dMin + 1e-12 && (qs[i] - qs[j]).Length() > 1e-9);
+                     if (tie)
+                     {
+                        w.nTie++;
+                        e = 0.0;   // (the worst below is over unique nearest points)
+                     }
+                  }
+                  if (e > w.dn || w.idn < 0)
+                  {
+                     w.dn = std::max(w.dn, e);
+                     w.pn = pb;
+                     w.phn = ph;
+                     w.idn = id;
+                  }
+               }
+            }
+         }
+         // the cost: each read over every (sample, angle) in the same order, kReps times, interleaved by rep (today's ProbeRubber, ProbeSurface + normal, the table's)
+         constexpr int kReps = 20;
+         double tRub = 0.0, tSurf = 0.0, tTab = 0.0, sink = 0.0;
+         const long calls = (long)pts.size() * 6 * kReps;
+         for (int rep = 0; rep < kReps; rep++)
+            for (int which = 0; which < 3; which++)
+            {
+               const auto t0 = std::chrono::steady_clock::now();
+               for (const double ph : phis)
+               {
+                  gp.phi = ph;
+                  const double phiM = gp.geo.angleStart + gp.geo.dirSign * ph - M_PI / 2.0, cs = std::cos(phiM), sn = std::sin(phiM);
+                  for (const V3 &pb : pts)
+                  {
+                     const V3 cRel(cs * pb.x - sn * pb.y, sn * pb.x + cs * pb.y, pb.z);
+                     if (which == 0)
+                     {
+                        GroupStep::Hit h;
+                        gp.ProbeRubber(cRel + gp.geo.pivot, R, nullptr, h);
+                        sink += h.delta + h.n.x;
+                     }
+                     else if (which == 1)
+                     {
+                        const RubberContact::Probe pr = RubberContact::ProbeSurface(gp.rp, b, ol, phiM, cRel);
+                        const V3 n0 = pr.dist > 1e-12 ? (cRel - pr.point) / pr.dist : V3(0.0, 0.0, 1.0);
+                        sink += pr.delta + n0.x;
+                     }
+                     else
+                     {
+                        double d;
+                        V3 n;
+                        int id;
+                        TableNearest(cRel, phiM, d, n, id);
+                        sink += (R - d) + n.x;
+                     }
+                  }
+               }
+               const double t = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
+               (which == 0 ? tRub : which == 1 ? tSurf : tTab) += t;
+            }
+         gp.phi = phiKeep;
+         PLOGI << "Flipper " << name << ": bat table check (VPX_BAT_TABLE_CHECK): " << table.feat.Count() << " pieces, built in " << tableMs << " ms; " << pts.size() << " centres x 6 angles: outside "
+               << wOut.n << " (misses " << wOut.miss << ") worst |d - today| " << wOut.dd << " m, normals differing > 1e-9 " << wOut.nDiff << " (ties " << wOut.nTie << "), worst |n - today| at a unique nearest point "
+               << wOut.dn << "; inside the solid " << wIn.n << " (misses " << wIn.miss << ") worst |d| " << wIn.dd << " m, normals differing " << wIn.nDiff << " (ties " << wIn.nTie << "), worst |n| unique " << wIn.dn << "; ns per call over " << calls << " calls: ProbeRubber " << tRub / calls << ", ProbeSurface + normal " << tSurf / calls
+               << ", table " << tTab / calls << " (table / ProbeRubber " << tTab / tRub << "; sink " << sink << "); apart, z < R (into the playfield, not a failure): " << wLow.n << " (misses "
+               << wLow.miss << ") worst |d - today| " << wLow.dd << " m";
+         for (int c = 0; c < 2; c++)
+         {
+            const Worst &w = c == 0 ? wOut : wIn;
+            PLOGI << "Flipper " << name << ": bat table check worst " << (c == 0 ? "outside" : "inside") << ": d at body (" << w.pd.x << ", " << w.pd.y << ", " << w.pd.z << ") phi " << w.phd
+                  << " piece " << w.idd << "; n at body (" << w.pn.x << ", " << w.pn.y << ", " << w.pn.z << ") phi " << w.phn << " piece " << w.idn;
+         }
       }
 
       // the bat's angle in the outline's frame (rad from +x, counter-clockwise) and its angular velocity about +z
@@ -86,7 +608,7 @@ namespace BatPart
       V3 Origin() const override { return pivot; }
       double Reach() const override { return TipReach(); }
 
-      RubberContact::TubeProbe Probe(const V3 &c) const override { return ProbeNearest(c, ball.R, -1); }
+      RubberContact::TubeProbe Probe(const V3 &c) const override { return TableOn() ? TableNear(c, ball.R) : ProbeNearest(c, ball.R, -1); }   // (bat_table 1: the table's, TableNear)
       // the push-out's read at any radius: the rubber's outline extruded over [zLo, zHi] (rubbercontact.h ProbeSurface), its nearest point exact at any R (R enters only delta and
       // reff). Above or below the rubber the nearest point is its top or bottom rim (no top or bottom face); a centre inside the outline reads its unsigned distance to the side.
       // One surface (every index its)
@@ -121,7 +643,48 @@ namespace BatPart
 
       // ---- the group's calls ----
       GroupStep::Part *GroupPart() override { return &gp; }
-      void GroupProbe(int, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, bool /*startPressed*/) const override { gp.ProbeRubber(c, R, trial, h); }
+      void GroupProbe(int, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, const bool startPressed) const override
+      {
+         if (TableOn())   // (bat step 2a: the table's full read, TableProbe)
+            TableProbe(c, R, trial, h, startPressed);
+         else
+            gp.ProbeRubber(c, R, trial, h);
+      }
+      // bat step 2a (bat_table 1; the hinge side's held-path hands, contacthingepart.h): the table (rho 0: the rounding is the table's own), its body frame at the trial
+      // (GroupRestCentre), a body direction back to world where the bat is now (GroupRestToWorld), the columns after a held round (GroupHeldColumns: TableHit over the held set),
+      // the turning frame's tag (GroupHeldWire: the held record's plane read is not taken, as a hinge's), the cycle's list (GroupCycleNear). 0: none of them (today)
+      const CoreSurf::Object *GroupHeldMesh(int, bool, double &rho) const override
+      {
+         rho = 0.0;
+         return TableOn() ? &table : nullptr;
+      }
+      bool GroupRestCentre(int, const V3 &c, const double *const move, V3 &out) const override
+      {
+         if (!TableOn())
+            return false;
+         out = IntoBody(c - TrialPivot(move), TrialAngle(move));
+         return true;
+      }
+      V3 GroupRestToWorld(int, const V3 &v) const override { return TableOn() ? ToWorldAt(v, TrialAngle(nullptr)) : v; }
+      void GroupHeldColumns(int, const V3 &cr, const double *const trial, const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &plist, const double R,
+                            GroupStep::Hit &h, const std::vector<int> &held) const override
+      {
+         TableHit(cr, TrialAngle(trial), pr, plist, R, h, &held, true);
+      }
+      bool GroupHeldWire(int) const override { return TableOn(); }
+      // the cycle's list (as a slide's, droptargetsimple.h): the body-frame centre at the cycle's start (the angle and pivot CycleTurn kept, BatGroup::Part phiCyc, pivotCyc), the
+      // radius r = R + reach + move (move: the bat's surface move bound this cycle at c, SurfaceContact::lbMove = EnergyMove: its turn's chord and the pivot's slide), the table's
+      // pieces within r (FeatureList, the one list query)
+      bool GroupCycleNear(int, const V3 &c, const double R, const double reach, const double move, GroupStep::NearList &list, int &n) const override
+      {
+         if (!TableOn())
+            return false;
+         list.c0 = IntoBody(c - gp.pivotCyc, gp.geo.angleStart + gp.geo.dirSign * gp.phiCyc - FlipperModel::PI / 2.0);
+         list.r = R + reach + move;
+         CoreSurf::FeatureList(table, list.c0, list.r, list.ids);
+         n = table.feat.Count();
+         return true;
+      }
       int GroupSurfaceKind(int) const override { return 3; }   // (local_hit build 5 counters: a flipper's rubber)
       double GroupPathMotion(int, const V3 &P, const double dLen, const double R, const double *const trial) const override { return gp.PathMotion(P, dLen, R, trial); }
       double RegionDist(const V3 &c) const override { return gp.RegionDist(c); }   // (group A: its bounding radius about the pivot)

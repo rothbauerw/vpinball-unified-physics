@@ -84,7 +84,7 @@ VPX_CONTACT_TRACE=1|2      contact engage / release / hit lines (1); also per-cy
 VPX_CONTACT_LOG=<csv>      every stock collision and resting contact of the first ball: object type and name (stock engine, unified = 0, only; the playfield plane is named after the table, type 0).
 VPX_CONTACT_NEAR=x,y,r     rubber faces within r of (x, y), U, when the surface is built.
 VPX_CONTACT_TIMING=<csv>   per-cycle cost of the contact system by stage. One file per process.
-VPX_CONTACT_PROFILE=<n>    scoped timers, a log table every n step calls (default 5000).     VPX_CHECK_PROFILE=1   one check's time split ("Check profile"), cut, tube counters ("Finder P4b/P5 totals").
+VPX_CONTACT_PROFILE=<n>    scoped timers, a log table every n step calls (default 5000).     VPX_CHECK_PROFILE=1   one check's time split ("Check profile"), cut, tube counters ("Finder P5 totals").
 VPX_PHYS_TIMING=<csv>      frame and iteration timing rows past a threshold (us): VPX_PHYS_TIMING_FRAME_US, _GAP_US, _ITER_US.
 VPX_RUBBERS_LOG=1          a RubberSolve line when a rubber contact ends: in / out velocity, spin, dwell, peak force.
 VPX_BAND_MESH_LOG=<csv>    band ring centres before and after deformation.
@@ -98,7 +98,7 @@ VPX_PLUNGER_TRACE=<file>   the cabinet plunger sensor per ms while active: raw r
 VPX_GROUP_STATS=<file>     run totals (cycles, us/cycle, steps, rounds, halvings, energy steps, failures) every 200 ms of table time; line 2: steps alone and sleeps per part kind.
 VPX_GROUP_PHASE_TIMING=<csv>  per-step phase timing and counts (attempts, evals, linear solves, halvings, capsules, terms).
 VPX_STEP_RULE=<csv>        one row per group step: what set the step, h, solve rounds.
-VPX_TOUCH_TRACE=<csv>      touch_predict: one row per touch, stop or seat end check (gap, v, a, d, step go-backs so far, h, end gap, outcome past/dip/taken/short/open/engage/net_*, kind).
+VPX_TOUCH_TRACE=<csv>      touch_predict: one row per touch, stop or seat end check (gap, v, a, d, go-backs, h, end gap, outcome, kind).
 VPX_GROUP_CLAMP_TRACE=<file>  every Newton round of steps with a wire contact.
 VPX_GROUP_CONTACT_TRACE=1  per-round depth, force, friction (first 3 energy steps).     VPX_GROUP_HISTORY_TRACE=1   last 50 steps, at the first energy-step warning.
 VPX_GROUP_ROUND_TRACE=1    per-round Newton trace with probe notes (group and hinge solves), printed only with an energy-step warning.
@@ -107,8 +107,8 @@ VPX_GROUP_JAC_MODE=1       also a central-difference Jacobian, logged; changes l
 VPX_GROUP_JAC_FILE=<file>  MODE 1 + WINDOW: each round, parts' rows/cols a/f1/f10/f100; <file>.ring.txt: ring span force vs differences.
 VPX_FINDER_CHECK=1         finder vs the full scan: missed pieces within reach, face-table mismatches, playfield cut lists, static tube readers (log, screen).
 VPX_RELOOK_TRACE=1         energy-reach re-look: each bound term, the move, solver trial point or accepted position; no cap.
-VPX_PATCH_CHECK=1          per-patch checks: patch lists vs merged, cut B faces vs each alone, held friction vs book (HELDCHK, KINDC), B-lin vs probe (LEV1CHK).
-VPX_PATCH_TRACE=t0-t1      engine ms: per Eval each friction group (PTEV), start patches not in memory (PTMISS); 400 lines.
+VPX_PATCH_CHECK=1          per-patch checks: patch lists vs merged, cut B faces vs each alone, held friction vs book (HELDCHK, KINDC).
+VPX_PATCH_TRACE=t0-t1      engine ms: per Eval each friction group (PTEV); 400 lines.
 VPX_PAIR_CHECK=1           ball pairs: the every-pair test beside the sorted list; counts any pair the list missed (log).
 VPX_HINGE_NEAR_ALL=1       every near-piece list takes all pieces (A/B of the short list, same result expected).
 VPX_SNAPSHOT_TEST=1        after each contact step: restore the snapshot, step again, log any difference (=2, =3: see below).
@@ -121,6 +121,7 @@ VPX_LOCALHIT_LOG=<csv>     local_hit: a row per part and contact struck: time, e
 VPX_FEATURE_NEAREST_CHECK=1 nearest-feature reads vs all faces, per object and kind (d diff, band, angle, misses).
 VPX_MESH_SHAPE_LOG=1       author shapes at load: each fit, reject, kept end, end ring, join.
 VPX_MATERIAL_DUMP=<file>   every contact's material law inputs, sorted, at the first cycle with a ball.
+VPX_BAT_TABLE_CHECK=1      at load: bat shape table vs ProbeRubber (distance, normal, ns per call).
 ```
 
 **Change the result** (test only; each is removed or made an ini key: to-do 1.32)
