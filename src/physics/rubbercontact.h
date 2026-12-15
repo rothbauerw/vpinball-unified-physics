@@ -2183,16 +2183,6 @@ namespace RubberContact
       }
       static constexpr int kNoPiece = 0x7fffffff;
    };
-   // patch_friction (plan 2.1): one piece's memory, its patch's shear stretch and rolling and twist angles at the last accepted step's end
-   struct PieceMem
-   {
-      int id;
-      V3 xi;
-      RollAngle ra;
-      double kt = 0.0, kr = 0.0, kw = 0.0;   // plan 2.4's memory rule: its group's end stiffness the stretch and angles were stored at (shear, rolling, twist), 0 none
-      int sg = -1;                           // that group's index at that step (the pieces of one stored group share it)
-      SlipMem sm;                            // friction_edge: that group's grip / slip record at that step (none: default)
-   };
    // patch_friction (plan 3.6): the ridge arrival's input, the item's step-start probe (the group step's Hit, valid while its positions are): its patches' pieces (off, id) and its
    // level form's passes and peaks (PeakTerm); a copy the caller fills (thread-local, capacity reused)
    struct RidgeStart

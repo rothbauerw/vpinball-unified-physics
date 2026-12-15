@@ -478,7 +478,7 @@ public:
       if (o != nullptr && GroupRestCentre(surface, c, trial, cr))
          sm->StartEntries(*o, cr, R, seg, rs, ids, ids != nullptr, h);
    }
-   // brief_wireB: a hinge side (GroupHeldWire) takes the held record in its turning body frame: its rows' column turns with the ball (GroupStep CompactOn's hinge tag)
+   // brief_wireB: a hinge side (GroupHeldWire) takes the held record in its turning body frame: its rows' column turns with the ball
    virtual bool GroupHeldWire(int) const { return false; }
    virtual int GroupCycleMisses(int, const V3 &, double, double, const std::vector<int> &) const { return 0; }                // (GroupStep::Shape::CycleMisses, check mode)
    // the part finder, the overlap check of free balls (ContactSystem CheckOverlaps): a lower bound on the distance from c to the part where it is now; each part its bounding

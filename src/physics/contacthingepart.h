@@ -170,7 +170,7 @@ namespace HingeModel
          gp.CycleNear(surface, c, R, reach, list.ids, n, &list.c0, &list.r);
          return true;
       }
-      // compact_contact (brief_wireB): a hinge side takes the held record in its body frame (RestCentre); its rows' turning frame: CompactRec's hinge tag (GroupStep CompactOn)
+      // compact_contact (brief_wireB): a hinge side takes the held record in its body frame (RestCentre); its rows' turning frame (Shape::HeldWire)
       bool GroupHeldWire(int) const override { return true; }
       int GroupCycleMisses(const int surface, const V3 &c, const double R, const double dq, const std::vector<int> &list) const override { return gp.CycleMisses(surface, c, R, dq, list); }
       double RegionDist(const V3 &c) const override { return gp.RegionDist(c); }   // (its bounding radius about its axis point, built from its pieces)

@@ -58,7 +58,7 @@ struct KeptHeld
 
 // contact identity P1 (ContactIdentityDesign 5.5, AGREED 2026-12-11: THE BALL holds the list; brief_cidp1): one contact's friction memory between cycles, an entry of the ball's
 // contact list (BallContact::mem), tagged by the object it touches. A storage move, nothing behaves differently: the fields below were SurfaceState's (per row and surface: touching
-// .. kReff) and a ball pair's record's (BallPairState: its RubberState st, inContact, used, endDepth, endHeld, kr, which was a global list, g_ballPairs). A ball-ball contact's entry is
+// .. ktb) and a ball pair's record's (BallPairState: its RubberState st, inContact, used, endDepth, endHeld, kr, which was a global list, g_ballPairs). A ball-ball contact's entry is
 // held by the lower-numbered ball (Ball::m_id). An entry exists once a cycle wrote it; an absent one reads as the defaults (BallContact::MemOr). A row's entries go with the row
 // (TableFree, TableTake: a new row starts from no memory, as its SurfaceState did); a pair's entry goes when a cycle did not use it (ApplyReleases, as the record did)
 struct ContactMem
@@ -74,8 +74,6 @@ struct ContactMem
    double reff = 0.0;             // a surface: the effective radius the touch took when it started, held for the life of the touch (ring_model)
    double kb = 0.0;               // the bend in series this touch started with (a part's surface)
    double ktb = 0.0;              // and its bend across the normal, in series with the shear spring (a wire switch's bent wire)
-   bool kStored = false;          // plan 2.4's memory rule: xi, ra stored at kt1, kr1, kw1 (GroupStep::Item::kStored)
-   double kt1 = 0.0, kr1 = 0.0, kw1 = 0.0, kReff = 0.0;
    // a ball pair's entry only (the rest of its record): its balls in the read's order (a < b by address, as before), whether this cycle used it, its depth and stored energy at the
    // last cycle's end, its last written read of the cycle (reads piece 4)
    const HitBall *pa = nullptr, *pb = nullptr;
@@ -91,10 +89,6 @@ struct ContactMem
 // contact identity P1)
 struct SurfaceState
 {
-   // patch_friction (plan 2.1): the memory kept on pieces at the cycle's end (GroupStep::Item::pm) and the ball's centre then
-   // (a ball found elsewhere at the next cycle's start was moved outside a step: the list is cleared)
-   std::vector<RubberContact::PieceMem> pm;
-   RubberContact::V3 pmC;
    KeptRead kr;                     // reads piece 4: this surface's last written read of the cycle, for the next cycle's start
    KeptHeld held;                   // step 3a piece 3: a fixed surface's held record (compact_contact), kept until an event
 };

@@ -3237,15 +3237,12 @@ struct ContactSystemImpl
                   for (SurfaceContact &it : w.e->Rows())
                      for (int s = 0; s < 1 + (int)it.gsMore.size(); s++)
                      {
-                        SurfaceState &st = it.Surf(s);
                         if (ContactMem *const m = w.e->MemFind(it.r, s))   // (the ball's contact list, contact identity P1: no entry is the defaults already)
                         {
                            m->xi = V3();
                            m->sm = RubberContact::SlipMem();
                            m->ra = RubberContact::RollAngle();
-                           m->kStored = false;
                         }
-                        st.pm.clear();
                      }
                w.c = x[(size_t)q];
                moved = moved || dx.Length() > 0.0;
@@ -3640,10 +3637,8 @@ struct ContactSystemImpl
                      m->xi = V3();
                      m->sm = RubberContact::SlipMem();
                      m->ra = RubberContact::RollAngle();
-                     m->kStored = false;
                      m->reff = 0.0;
                   }
-                  it.gs.pm.clear();
                   continue;
                }
                if (it.partOut)   // (island reach: a part out of this ball's reach is solved elsewhere)
@@ -3794,8 +3789,7 @@ struct ContactSystemImpl
          const SurfaceShape *const sh = static_cast<const SurfaceShape *>((const GroupStep::Shape *)g.shape[it.s]);
          const SurfaceState &kept = sh->it->Surf(sh->surface);
          const ContactMem &km = bodyOf[it.a]->e->MemOr(sh->it->r, sh->surface);   // (the touch's friction memory: the ball's contact list, contact identity P1)
-         const GroupStep::V3 &cNow = g.ball[it.a].c;   // patch_friction: a ball moved outside a step since the cycle's end loses its piece memory (plan 2.1)
-         const bool pmKeep = km.touching && !kept.pm.empty() && cNow.x == kept.pmC.x && cNow.y == kept.pmC.y && cNow.z == kept.pmC.z;
+         const GroupStep::V3 &cNow = g.ball[it.a].c;
          const int keptWhy = KeptWhy(kept.kr, cy.cycleNo, balls[it.a], cNow, sh->mp == nullptr, sh->mp != nullptr);   // reads piece 4 (ReadsDesign 2): the last cycle's read, if it stands
          if (keptWhy >= 0)
             GroupStep::readStats.inv[keptWhy]++;
@@ -3816,13 +3810,8 @@ struct ContactSystemImpl
             kh.epoch = g_keptEpoch;
             held = kh.r;
          }
-         g.SetShapeItem(k, km.xi, km.ra, pmKeep ? &kept.pm : nullptr, keptWhy < 0 ? &keptNow : nullptr, held, km.touching ? &km.sm : nullptr);
+         g.SetShapeItem(k, km.xi, km.ra, keptWhy < 0 ? &keptNow : nullptr, held, km.touching ? &km.sm : nullptr);
          it.lasting = it.touching && km.touching && km.lasting;   // (lasting_rule: kept with the stretch)
-         it.kStored = pmKeep && km.kStored;   // (plan 2.4: the stiffness the memory was stored at)
-         it.kt1 = km.kt1;
-         it.kReff = km.kReff;
-         it.kr1 = km.kr1;
-         it.kw1 = km.kw1;
          if (km.touching)   // (contact identity 2b-1: the static surface's contacts, the ball's list's; none while not touching)
             it.cl = km.cl;
          else
@@ -4859,14 +4848,7 @@ struct ContactSystemImpl
          km.sm = gi.sm;
          km.ra = gi.ra;
          km.lasting = gi.touching && gi.lasting;
-         kept.pm = gi.pm;   // patch_friction: the piece memory, and where the ball was (a move outside a step clears it at the next cycle's start)
-         km.kStored = gi.kStored;
-         km.kt1 = gi.kt1;
-         km.kReff = gi.kReff;
-         km.kr1 = gi.kr1;
-         km.kw1 = gi.kw1;
-         km.cl = gi.cl;   // (contact identity 2b-1: its contacts at the last accepted step's end)
-         kept.pmC = g.ball[gi.a].c;
+         km.cl = gi.cl;   // (contact identity 2b-1: its contacts at the last accepted step's end; a compact contact's too, compact_contact)
       }
       for (ContactSurfaceHost *const c : cords)
       {
@@ -6244,7 +6226,7 @@ namespace
    };
    StartSnap g_snap;
    bool g_snapSkipParts = false;   // test control (VPX_SNAPSHOT_TEST=2): the parts are not put back; the test must then see a difference wherever a part moved
-   bool g_snapKeepMemory = false;  // test control (VPX_SNAPSHOT_TEST=3): the step taken again starts from the per-patch memory the step left (SurfaceState pm .. pmC), not the snapshot's; the test must then see a memory difference wherever a step changed it
+   bool g_snapKeepMemory = false;  // test control (VPX_SNAPSHOT_TEST=3): the step taken again starts from the friction memory the step left (SurfMem: the ball's contact list's sm and contacts), not the snapshot's; the test must then see a memory difference wherever a step changed it
    // the self-test's counts (SnapshotTest), for the whole process: logged every 500 compared steps, at a difference, and at each play's end (EndTable)
    long g_stCompared = 0, g_stMismatches = 0, g_stSkipped = 0, g_stWarned = 0, g_stMemMismatch = 0;
    long g_stBalls = 0, g_stContacts = 0, g_stPairs = 0, g_stParts = 0, g_stMemory = 0;   // compared steps different in each
@@ -6492,22 +6474,8 @@ namespace
    }
    uint64_t FnvSurfMemory(uint64_t h, const SurfaceState &s)
    {
-      h = FnvV(h, s.pm.size());
-      for (const RubberContact::PieceMem &m : s.pm)
-      {
-         h = FnvV(h, m.id);
-         h = FnvV(h, m.xi);
-         h = FnvV(h, m.ra.th);
-         h = FnvV(h, m.ra.tw);
-         h = FnvV(h, m.kt);
-         h = FnvV(h, m.kr);
-         h = FnvV(h, m.kw);
-         h = FnvV(h, m.sg);
-         h = FnvSlipMem(h, m.sm);
-      }
-      // (sm, kStored, kt1, kr1, kw1, kReff: the ball's contact list, hashed with it; contact identity P1)
-      h = FnvV(h, s.pmC);
-      return FnvKept(h, s.kr);   // (the kept read, new to the hash: the o8 check, C14)
+      // (the friction memory, sm and the contacts' entries: the ball's contact list, hashed with it; contact identity P1)
+      return FnvKept(h, s.kr);  // (the kept read, new to the hash: the o8 check, C14)
    }
    // step 3a piece 3: a kept held record, field by field (its read's depth, normal and piece only: the rest of it is a copy of a read taken at c0)
    uint64_t FnvHeld(uint64_t h, const KeptHeld &k)
@@ -6518,7 +6486,6 @@ namespace
          return h;
       h = FnvV(h, r->open);
       h = FnvV(h, r->openEnd);
-      h = FnvV(h, r->hinge);   // (brief_wireB: the frame tag)
       h = FnvV(h, r->touch);
       h = FnvV(h, r->c0);
       h = FnvV(h, r->gap2);
@@ -6589,11 +6556,6 @@ namespace
             h = FnvV(h, m.reff);
             h = FnvV(h, m.kb);
             h = FnvV(h, m.ktb);
-            h = FnvV(h, m.kStored);
-            h = FnvV(h, m.kt1);
-            h = FnvV(h, m.kr1);
-            h = FnvV(h, m.kw1);
-            h = FnvV(h, m.kReff);
             h = FnvV(h, m.pa);
             h = FnvV(h, m.pb);
             h = FnvV(h, m.used);
@@ -6696,19 +6658,15 @@ namespace
          }
       return f;
    }
-   // VPX_SNAPSHOT_TEST=3: a surface's memory fields as the step left them (the Fp memory fields that live in SurfaceState), per (entry, item, surface) in order
+   // VPX_SNAPSHOT_TEST=3: a surface's memory fields as the step left them (the Fp memory fields on the ball's contact list), per (entry, item, surface) in order
    struct SurfMem
    {
-      std::vector<RubberContact::PieceMem> pm;
-      bool kStored = false;
-      double kt1 = 0.0, kr1 = 0.0, kw1 = 0.0, kReff = 0.0;
-      RubberContact::V3 pmC;
       RubberContact::SlipMem sm;   // (friction_edge's record)
-      bool had = false;            // contact identity P1: sm, kStored, kt1 .. kReff are the ball's contact list's (BallContact::mem): its entry was there (else they are the defaults),
+      bool had = false;            // contact identity P1: sm and cl are the ball's contact list's (BallContact::mem): its entry was there (else they are the defaults),
       const void *obj = nullptr;   // and its tag (the row's object then; a free slot: none)
       std::vector<ContactList::Entry> cl;   // (contact identity 2b-1: the entry's contacts, as sm)
    };
-   void MemTake(SurfMem &m, const SurfaceState &s, const BallContact &e, const void *const obj, const int surf)
+   void MemTake(SurfMem &m, const BallContact &e, const void *const obj, const int surf)
    {
       const ContactMem *const km = e.MemFind(obj, surf);
       const ContactMem &k = km != nullptr ? *km : e.MemOr(obj, surf);
@@ -6716,20 +6674,15 @@ namespace
       m.obj = obj;
       m.sm = k.sm;
       m.cl = k.cl;
-      m.pm = s.pm; m.kStored = k.kStored; m.kt1 = k.kt1; m.kr1 = k.kr1; m.kw1 = k.kw1; m.kReff = k.kReff;
-      m.pmC = s.pmC;
    }
-   void MemPut(SurfaceState &s, BallContact &e, const int surf, const SurfMem &m)
+   void MemPut(BallContact &e, const int surf, const SurfMem &m)
    {
       ContactMem *const k = m.obj == nullptr ? nullptr : m.had ? &e.Mem(m.obj, surf) : e.MemFind(m.obj, surf);   // (no entry then and none now: the defaults stand)
       if (k != nullptr)
       {
          k->sm = m.sm;
          k->cl = m.cl;
-         k->kStored = m.kStored; k->kt1 = m.kt1; k->kr1 = m.kr1; k->kw1 = m.kw1; k->kReff = m.kReff;
       }
-      s.pm = m.pm;
-      s.pmC = m.pmC;
    }
    struct MemScratch
    {
@@ -6756,7 +6709,7 @@ namespace
             {
                if (n >= sc.surf.size())
                   sc.surf.emplace_back();
-               MemTake(sc.surf[n++], it.Surf((int)s), e, it.r, (int)s);
+               MemTake(sc.surf[n++], e, it.r, (int)s);
             }
          }
       }
@@ -6790,7 +6743,7 @@ namespace
                bad++;
             else
                for (size_t s = 0; s < ns; s++)
-                  MemPut(it.Surf((int)s), e, (int)s, sc.surf[n + s]);
+                  MemPut(e, (int)s, sc.surf[n + s]);
             n += ns;
          }
       }

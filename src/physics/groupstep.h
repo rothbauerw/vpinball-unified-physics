@@ -556,10 +556,10 @@ namespace GroupStep
    // touching changed (touch), a trial outside its reach, the ball placed or the settings reloaded (contactsystem.cpp at the bind); the ball's radius R is an input too
    // the held read for any number of features (heldplan 3a of 2026-12-11; brief_heldA2: taken once per cycle): held, the held set (id * 4 + role in the read's node order,
    // Shape::HeldSet: every listed feature within R + reach of c0; no count limit, its storage reused by the record), c0 and gap2 = reach^2 the ball's query centre and travel
-   // bound that cycle; H an open record's start read; heldNow: this Eval's end and mid reads were both held (CompactOn; not the record's state)
+   // bound that cycle; H an open record's start read; heldNow: this Eval's end and mid reads were both held (counted; not the record's state)
    // links (contact identity 2b-1 matching by adjacency, brief_cidp2b1m): the held set's links (ContactList::HeldLinks, built with held; empty where held is), read by the contacts' matching
-   // hinge (brief_wireB): the frame tag, a hinge side (Shape::HeldWire): c0 and the held set in its body frame (RestCentre), its table's feature ids and roles (CoreSurf::HeldSetReach)
-   struct CompactRec { bool on = false, open = false, openEnd = false, touch = false, heldNow = false, hinge = false; Hit H; V3 c0; double gap2 = 0.0, R = 0.0; std::vector<int> held; std::vector<std::pair<int, int>> links; };
+   // a hinge side (brief_wireB; Shape::HeldWire): c0 and the held set in its body frame (RestCentre), its table's feature ids and roles (CoreSurf::HeldSetReach)
+   struct CompactRec { bool on = false, open = false, openEnd = false, touch = false, heldNow = false; Hit H; V3 c0; double gap2 = 0.0, R = 0.0; std::vector<int> held; std::vector<std::pair<int, int>> links; };
    // peak_slope (plan runs/2026-11-22-per-peak 2.5a): the merged depth's Hessian for a level form of peaks and passes, e = s25^0.4, s25 = sum s_i d_i^2.5:
    // H = (M - 1.5 e^0.5 gm gm^T) / e^1.5, M = sum s_i (1.5 d_i^0.5 n_i n_i^T - d_i^1.5 (I - n_i n_i^T - t_i t_i^T) / r_i) (r_i = 0: n_i does not turn; t_i a line piece's axis), gm the merged depth's gradient on
    // the ball's centre (-n grad). One peak with no turn: M = 1.5 d^0.5 n n^T = 1.5 e^0.5 gm gm^T, H = 0 (to the rounding of e = (d^2.5)^0.4). False: no pressed sum.
@@ -753,7 +753,7 @@ namespace GroupStep
       // brief_heldC (user 2026-12-11): a slide mesh read by its features (HeldSlide) takes the same held read at its rest-frame centre (RestCentre): its query is its cycle list
       // l (c0 the list's rest-frame centre, reach its margin less R: the part's own slide move in the cycle included), HeldRead reads at its part's trial coordinates (trial)
       // brief_heldB (user 2026-12-11): a static rubber (not a cord band) takes the same record over its shape table (HeldTube: the check's source class 'tube')
-      // brief_wireB (user 2026-12-13): a hinge side's table (HeldSlide; HeldWire: its turning frame, CompactOn's hinge tag) takes the same record in its body frame (RestCentre), its query its cycle list l
+      // brief_wireB (user 2026-12-13): a hinge side's table (HeldSlide; HeldWire: its turning frame) takes the same record in its body frame (RestCentre), its query its cycle list l
       // (c0 the list's body-frame centre, reach its room less R: the cycle's travel plus the part's swing), HeldRead at the part's trial angle (trial)
       virtual bool HeldSlide() const { return false; }
       virtual bool HeldTube() const { return false; }
@@ -923,8 +923,8 @@ namespace GroupStep
       bool lastingRule = false;   // default off (user 2026-12-05, until decided)
       // compactContact ([Contact] compact_contact; step 3a piece 1, StaticSurfaceDesign 11, runs/2026-12-08-surface-split/brief_held1.md): with static_features, a ball pressed on
       // static mesh at the attempt's start (CompactBegin) is read over its held set (any number of features, heldplan 3 of 2026-12-11; taken once per cycle, brief_heldA2) within
-      // the cycle's reach (Shape::HeldSet, HeldRead; CompactRead), its step starts too (HeldStart, HeldEntries), one region alone in reach with one friction group and no patch
-      // work (CompactOn); piece 2 (brief_held2.md): a fixed surface pressing nothing at the start
+      // the cycle's reach (Shape::HeldSet, HeldRead; CompactRead), its step starts too (HeldStart, HeldEntries), its contacts on the ball's list as any read's
+      // (ContactListAccept); piece 2 (brief_held2.md): a fixed surface pressing nothing at the start
       // answers open with no read while the trial stays within its start gap (CompactBegin). false = today's reads
       bool compactContact = true;   // default on while tested (step 3a pieces 1, 2, 2b; DevelopmentRules 6)
       // hitEvent ([Contact] hit_event; runs/2026-11-23-long-step/design.md 3.11 F1-F4): a predicted touch ends the group step at gap 0 (ChooseStep, TouchEnd); its hit is stepped
@@ -987,7 +987,7 @@ namespace GroupStep
       bool stickZoneTrial = true;
       // frictionEdge ([Contact] friction_edge; KinkDesign.md section 4): the edge stop inside the step. Each friction group (one group: the item; several: each patch group,
       // EdgeG slot k * kEG + g) is grip or slip for a Newton attempt: it starts in its record's mode (RubberContact::SlipMem::slip, the mode the last accepted step ended in:
-      // Item::sm, PieceMem::sm), with no record from the law at the step's start (slip if mu F(d0) = 0 and the start slip u0 is not 0, else slip if |k0 xs + C u0| > mu F(d0),
+      // Item::sm, a contact's ContactList::Entry::sm), with no record from the law at the step's start (slip if mu F(d0) = 0 and the start slip u0 is not 0, else slip if |k0 xs + C u0| > mu F(d0),
       // xs the stored stretch on the start plane, C = k0 h / 2 + ct(k0)); every Eval takes the attempt's mode. After each round's Newton move is solved, each group's own
       // linear model along the move (written by the round's Eval: EdgeG) gives the fraction s of the move where it reaches its bend: grip, |a + s C du| = mu (N0 + s dN) crossed
       // outward (a its grip force; already over at s = 0: s = 0); slip, (ut + s du) . u^ = 0. The move is cut at the smallest s (exactly at the bend) and that group switches
@@ -1545,12 +1545,8 @@ namespace GroupStep
       // at each step's start; kept between cycles with the stretch (SurfaceState, RubberState); cleared when the contact opens. Its entries (Hit::en) follow it
       mutable bool lasting = false;
       V3 xi;                          // the shear spring's stretch (in the contact plane)
-      RubberContact::SlipMem sm;      // friction_edge: the one-group stretch's grip / slip record of the last accepted step (KinkDesign 4d; the pieces' own in pm); none: default
+      RubberContact::SlipMem sm;      // friction_edge: the one-group stretch's grip / slip record of the last accepted step (KinkDesign 4d; a contact's own on its list entry, cl); none: default
       RubberContact::RollAngle ra;    // the rolling and twist springs' angles (roll_model 1)
-      std::vector<RubberContact::PieceMem> pm;   // patch_friction (plan 2.1): the memory kept on the pieces pressed at the last accepted step's end (each its patch group's)
-      bool kStored = false;                      // plan 2.4's memory rule: xi, ra were stored at kt1, kr1, kw1 (the last accepted step's one friction group's end stiffness)
-      double kt1 = 0.0, kr1 = 0.0, kw1 = 0.0;
-      double kReff = 0.0;                        // (diagnostics: the contact's reff when kt1 .. were stored)
       std::vector<ContactList::Entry> cl;        // contact identity 2b-1: a fixed static surface's contacts at the last accepted step's end (ContactListAccept; ContactMem::cl between cycles)
       // the springs' stored energy the books read (J): contact identity 2b-3, an item with contacts (cl): theirs, each at the stiffness its memory was stored at (ContactList::StoredE)
       double ShearE(const double d) const { return !cl.empty() ? ContactList::StoredE(cl, false) : 0.5 * Kt(d) * xi.Dot(xi); }
@@ -3109,7 +3105,7 @@ namespace GroupStep
          static const char *const nm[epN] = { "ChooseStep", "capStep(owner)", "Step:pre+attempt-loop", "Solve:own", "Step:end-checks(touch/stop/spring)", "Step:stop-search",
             "BeginAttempt", "Accept", "SolveLinear", "Eval:pre-loop", "item:head/out-of-reach", "item:ProbeMove(end+mid)", "item:open-test(probed,not touching)",
             "item:setup(coords)", "item:Elastic(normal law: Hertz,levels,bend,terms)", "item:damping+N", "item:patch-groups(groups,memory)",
-            "item:push F", "item:tangential(Mindlin+Coulomb,F/M)", "item:contact/history trace", "item:rolling+twist", "item:group store", "item:patch post(pmEnd,memory,check,end pieces)",
+            "item:push F", "item:tangential(Mindlin+Coulomb,F/M)", "item:contact/history trace", "item:rolling+twist", "item:group store", "item:patch post(memory,check,end memory)",
             "item:massless cols+clamp trace", "item:Jacobian rows", "Eval:post-loop(massless E,carried)", "Eval:parts' own Eval", "Eval:residual rows+rest",
             "probe:head(Probe(item) wrapper,ProbeSeg clears,part probe)", "probe:near lookup(FinderInside,FinderTable,NearLists)", "probe:face distance loop(ProbeTriangles)",
             "probe:one-face/cutB tests+face pass(bar nodes)", "probe:edge pass(edge nodes,adj)", "probe:merge(MergeBars: union,levels,peaks)",
@@ -3864,8 +3860,6 @@ namespace GroupStep
          it.xi = V3();
          it.sm = RubberContact::SlipMem();
          it.ra = RubberContact::RollAngle();
-         it.pm.clear();
-         it.kStored = false;
          for (ContactList::Entry &c : it.cl)   // (contact identity 2b-3: the contacts' springs, booked above, let go)
             ContactList::Release(c);
          lSt[k] = lawSt[k] = 0;   // (reads piece 1: the step's kept law read: the item opened)
@@ -4104,8 +4098,6 @@ namespace GroupStep
                it.ra = RubberContact::RollAngle();
             }
             it.sm = RubberContact::SlipMem();   // (friction_edge: no record from the local state)
-            it.pm.clear();
-            it.kStored = false;
          }
          stamp++;
       }
@@ -4792,8 +4784,6 @@ namespace GroupStep
                it.ra = RubberContact::RollAngle();
             }
             it.sm = RubberContact::SlipMem();   // (friction_edge: no record from the local state)
-            it.pm.clear();
-            it.kStored = false;
          }
          stamp++;
       }
@@ -5719,7 +5709,7 @@ namespace GroupStep
          return vs;
       }
       // After Configure: a part's own contact goes on as it was kept (stretch, memory); touching where its depth is above 0
-      void SetShapeItem(const int k, const V3 &xi, const RubberContact::RollAngle &ra = RubberContact::RollAngle(), const std::vector<RubberContact::PieceMem> *pm = nullptr,
+      void SetShapeItem(const int k, const V3 &xi, const RubberContact::RollAngle &ra = RubberContact::RollAngle(),
                         const Hit *const kept = nullptr,   // reads piece 4: the item's valid kept read from the last cycle (null: none)
                         CompactRec *const held = nullptr,   // step 3a piece 3: a fixed surface's kept held record (SurfaceState::held), bound to item k; null: the group's own
                         const RubberContact::SlipMem *const sm = nullptr)   // friction_edge: the stretch's kept grip / slip record (null: none)
@@ -5731,11 +5721,6 @@ namespace GroupStep
          it.xi = xi;
          it.sm = sm != nullptr ? *sm : RubberContact::SlipMem();
          it.ra = ra;
-         if (pm != nullptr)   // patch_friction: the piece memory kept between cycles (none: cleared)
-            it.pm = *pm;
-         else
-            it.pm.clear();
-         it.kStored = false;
          if (kept != nullptr)   // reads piece 4 (ReadsDesign 2): every input of the read unchanged since the last Accept: its result, and the step's start takes it
          {
             hp = *kept;
@@ -5758,8 +5743,6 @@ namespace GroupStep
             it.xi = V3();
             it.sm = RubberContact::SlipMem();
             it.ra = RubberContact::RollAngle();
-            it.pm.clear();
-            it.kStored = false;
          }
       }
 
@@ -5996,7 +5979,6 @@ namespace GroupStep
          r.open = false;
          r.openEnd = false;   // (every field a record is hashed by is set at every build, none left from an earlier record: brief_snap.md item 1)
          r.heldNow = false;
-         r.hinge = false;
          r.held.clear();
          r.links.clear();
          r.touch = it.touching;
@@ -6010,9 +5992,7 @@ namespace GroupStep
          // brief_heldC: a slide mesh read by its features (Shape::HeldSlide) as a fixed surface, in its rest frame (HeldC): its one column (n . a) is its read's, unchanged
          // brief_wireB: a hinge side's table (HeldSlide; Shape::HeldWire: its turning frame) the same, in its body frame (HeldC); its one column (the angle's) is its read's, unchanged
          const bool slide = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->HeldSlide();
-         const bool wire = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && shape[it.s]->HeldWire();
          const bool src = it.b < 0 && it.s >= 0 && shape[it.s] != nullptr && (shape[it.s]->part < 0 || slide) && h0.nc == (slide ? 1 : 0);   // (a hinge side's table: slide too)
-         r.hinge = src && wire;
          if (src && !it.touching && h0.delta < 0.0 && h0.delta > -1.0 && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on))
          {
             bool tp = false;
@@ -6053,15 +6033,6 @@ namespace GroupStep
          CpCount(nBuilt, 1, "held records built (open: built per step, not counted)", pfMs);
          CpCount(nList, nl, "listed features of the object at the held builds (sum)", pfMs);
          CpCount(nFeat, (long long)r.held.size(), "held features in the records built (sum, humps included)", pfMs);
-      }
-      // compact_contact: item k's reads at this move were compact: a held record of one region alone in the cycle's reach (role 0, CoreSurf::kHeldRegion), both reads held this Eval (heldNow), the
-      // item's last step with one friction group: one patch, one piece at the start, end and middle, so one friction group and no patch work (heldplan 3e)
-      bool CompactOn(const int k) const
-      {
-         if (!set.compactContact)
-            return false;
-         const CompactRec &r = Rec(k);
-         return r.on && r.heldNow && !r.hinge && r.held.size() == 1 && (r.held[0] & 3) == 0 && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on);   // (brief_wireB: a hinge's quad is not read by its plane)
       }
       // a probe's resets of a kept and reused hit (Probe's, and the held read's before it writes)
       static void ProbeClear(Hit &hp)
@@ -8319,8 +8290,6 @@ namespace GroupStep
          V3 xi1;
          RubberContact::RollAngle ra1;   // the rolling and twist springs' end angles (roll_model 1)
          double normalLoss = 0.0, slip = 0.0, shearDamp = 0.0, twist = 0.0, roll = 0.0;
-         bool kStored = false;            // plan 2.4: one friction group: its end stiffness kt1, kr1, kw1 (Item::kStored)
-         double kt1 = 0.0, kr1 = 0.0, kw1 = 0.0, kReff = 0.0;
          double memLossS = 0.0, memLossR = 0.0;   // patch_friction: the memory rule's loss booked in e.slip, e.roll (shear; rolling and twist), J
          double ut2 = 0.0, ftTr = 0.0, lim = 0.0;   // diagnostics, never read by the step: the mid-step slip speed squared (m2/s2), the trial friction force and mu N (N)
          // friction_edge (never read by the step): this Eval's slip losses below 0 (energy made: should not happen), J; grip groups over mu N trimmed, their excess (|Ft| - mu N) h (N s);
@@ -8487,10 +8456,8 @@ namespace GroupStep
       mutable std::vector<long> chkAtt;   // (VPX_PATCH_CHECK: per item, the attempt last compared held vs book)
       std::vector<FG> fgS;                                   // (Eval's scratch, capacity reused)
       std::vector<int> fgEnd;                                // each end patch's group (-1 not pressed)
-      std::vector<std::vector<RubberContact::PieceMem>> pmEnd;   // per item: the last Eval's end pieces with their group's memory (Accept writes it to the item)
-      std::vector<signed char> pmEndOn;                      // per item: 0 not this path, 1 one group (compact_contact)
       // diagnostics VPX_PATCH_TRACE=t0-t1 (engine ms, read once): inside the window, one log line per Eval of a patch_friction contact (PTEV: each friction group's start and end
-      // pieces, depths, load, stick/slip, memory found, stretch) and one per start patch with none of its pieces in it.pm (PTMISS); 400 lines in all. Outside: a bool test only
+      // pieces, depths, load, stick/slip, memory found, stretch); 400 lines in all. Outside: a bool test only
       static bool PatchTraceWin(const uint32_t ms)
       {
          static const double *const w = []() -> const double * {
@@ -10507,7 +10474,6 @@ namespace GroupStep
                if (why == ReadStats::kOk)
                   hW[k] = h1;
             }
-            const bool cpt = CompactOn(k);   // compact_contact: one flat region, read by its plane: one friction group, no patch work (below)
             EpLap(epOpen);
             const double d0 = d0s[k], d1 = h1.delta, dm = hm.delta;
             e.d0 = d0;
@@ -10623,9 +10589,9 @@ namespace GroupStep
                   fcm = bm[it.a].c;
                }
             }
-            // compact_contact: one piece pressed at the start, the same at the end: one group (its start patch pressed)
-            // (no groups carried: CompactBegin); the !multiF fill below is the group, and fgEnd / gStart are not read for it
-            const int ngF = cidF ? CidGroups(it, h0, h1, hm, fc0, fc1, fcm, Rec(k).links) : cpt ? 1 : 0;
+            // compact_contact: its held read (one flat region, read by its plane) writes its pressed node, so it is a contact on the list as any other (cidF): its memory is its
+            // entry's (CidMemory, cidEnd); a read with no nodes forms no contacts and takes the one-group fill, its memory the item's one stretch
+            const int ngF = cidF ? CidGroups(it, h0, h1, hm, fc0, fc1, fcm, Rec(k).links) : 0;
             const bool multiF = ngF > 1 || cidF;   // (contact identity: each contact's own group values, however many)
             const int ngLoop = multiF ? ngF : 1;
             if (fgS.empty())
@@ -10743,24 +10709,9 @@ namespace GroupStep
                   else if (cidF)
                      CidBorn(Gg);
                }
-            if (pfPath && ngF > 0)   // plan 2.4's memory rule: each group's stored stiffness ks (the patch rule from ks to its start stiffness k0 runs in the block below)
-            {
-               for (int g = 0; g < ngLoop; g++)
+            if (pfPath && ngF > 0)   // plan 2.4's memory rule: each group's start stiffness (the patch rule from its stored ks to it runs in the block below; ks, krs, kws the
+               for (int g = 0; g < ngLoop; g++)   // contact's own, CidMemory; a split's shares were taken at its event, ContactListAccept)
                   GroupStartK(L, fgS[g]);
-               if (cidF)
-               {
-                  // (contact identity: ks, krs, kws the contact's own, CidMemory; a split's shares were taken at its event, ContactListAccept)
-               }
-               else if (!multiF)   // the item's one stretch: stored at kt1, kr1, kw1
-               {
-                  if (it.kStored && fgS[0].touching)
-                  {
-                     fgS[0].ks = it.kt1;
-                     fgS[0].krs = it.kr1;
-                     fgS[0].kws = it.kw1;
-                  }
-               }
-            }
             EpLap(epPush);
             F[it.a] = F[it.a] - V3(gd[0], gd[1], gd[2]) * N;   // the push (a massless part's contact: its spring is in the part's U*, only the damping here)
             if (pr)
@@ -11001,7 +10952,7 @@ namespace GroupStep
                   e.edTrim++;
                   e.edTrimEx += (fl - lim) * h;
                }
-               if (set.frictionEdge)   // friction_edge: the group's record at this Eval's end (Accept keeps the accepted Eval's: Item::sm, PieceMem::sm)
+               if (set.frictionEdge)   // friction_edge: the group's record at this Eval's end (Accept keeps the accepted Eval's: Item::sm; a contact's on its list entry, cidEnd)
                {
                   GF.smEnd.set = true;
                   GF.smEnd.slip = slipMode;
@@ -11327,19 +11278,12 @@ namespace GroupStep
             }
             }
             EpLap(epPatchPost);   // (VPX_EVAL_PROF)
-            if (pmEnd.size() < (size_t)ni)
-            {
-               pmEnd.resize(ni);
-               pmEndOn.resize(ni, 0);
-            }
-            pmEnd[k].clear();
-            pmEndOn[k] = (signed char)(ngF == 0 || cidF ? 0 : 1);   // (contact identity: the memory goes on the contacts, cidEnd)
-            if (ngF > 0 && !cpt && trLines < 400 && PatchTraceWin(pfMs))   // (VPX_PATCH_TRACE: this Eval's friction groups)
+            if (ngF > 0 && trLines < 400 && PatchTraceWin(pfMs))   // (VPX_PATCH_TRACE: this Eval's friction groups)
             {
                trLines++;
                char b[512];
-               snprintf(b, sizeof b, "PTEV ms %u evc %ld att %ld rnd %d fd %d h %.6g us k %d a %d s %d c %.9g %.9g %.9g pm0 %d n0 %d n1 %d nm %d ngF %d",
-                        pfMs, evalCount, trAtt, trRound, trFd, h * 1e6, k, it.a, it.s, b1[it.a].c.x, b1[it.a].c.y, b1[it.a].c.z, (int)it.pm.size(),
+               snprintf(b, sizeof b, "PTEV ms %u evc %ld att %ld rnd %d fd %d h %.6g us k %d a %d s %d c %.9g %.9g %.9g cl0 %d n0 %d n1 %d nm %d ngF %d",
+                        pfMs, evalCount, trAtt, trRound, trFd, h * 1e6, k, it.a, it.s, b1[it.a].c.x, b1[it.a].c.y, b1[it.a].c.z, (int)it.cl.size(),
                         h0.npat, h1.npat, hm.npat, ngF);
                std::string s = b;
                for (int g = 0; g < ngF; g++)
@@ -11353,7 +11297,7 @@ namespace GroupStep
                      if (fgEnd[j] == g)
                         se += "[" + TraceIds(h1, h1.pat[j]) + "]";
                   snprintf(b, sizeof b, " | g%d s%s e%s d0 %.6g dm %.6g d1 %.6g cmn %d N %.6g %s found %d xi0 %.6g xi1 %.6g n %.6f %.6f %.6f", g, si.c_str(), se.c_str(),
-                           Gg.d0 * 1e6, Gg.dm * 1e6, Gg.d1 * 1e6, Gg.trCmn, Gg.N, Gg.slipping ? "slip" : "stick", ngF == 1 ? 9 : Gg.trFound,   // (found 9: one group, memory from it.xi)
+                           Gg.d0 * 1e6, Gg.dm * 1e6, Gg.d1 * 1e6, Gg.trCmn, Gg.N, Gg.slipping ? "slip" : "stick", Gg.trFound,
                            Gg.xi0.Length() * 1e6, Gg.xi1.Length() * 1e6, Gg.n.x, Gg.n.y, Gg.n.z);
                   s += b;
                }
@@ -11371,7 +11315,7 @@ namespace GroupStep
                e.memLossS = lS > 0.0 ? lS : 0.0;   // (a negative one is not booked: it shows in the held check)
                e.memLossR = lR > 0.0 ? lR : 0.0;
             }
-            if (pfPath && !cpt && RubberContact::PatchCheckEnv() && trFd == 0)   // VPX_PATCH_CHECK: the groups' held energy at the start vs the book's (Energy: ShearE, Kr / Ktw at the depth), once per attempt
+            if (pfPath && RubberContact::PatchCheckEnv() && trFd == 0)   // VPX_PATCH_CHECK: the groups' held energy at the start vs the book's (Energy: ShearE, Kr / Ktw at the depth), once per attempt
             {
                if ((int)chkAtt.size() < ni)
                   chkAtt.resize(ni, -1);
@@ -11395,7 +11339,7 @@ namespace GroupStep
                         continue;
                      std::ostringstream o;
                      o << "KINDC ms " << pfMs << " item " << k << " s " << it.s << " ngF " << ngF << " g " << g
-                       << " kStored " << it.kStored << " island " << (islandRing ? "ring" : "cord") << " reff " << L.reff << " storedReff " << it.kReff << " firstStep " << (books.steps == 0)
+                       << " island " << (islandRing ? "ring" : "cord") << " reff " << L.reff << " firstStep " << (books.steps == 0)
                        << " | k0 " << Gg.k0 << " ks " << Gg.ks << " kr0 " << Gg.kr0p << " krs " << Gg.krs << " kw0 " << Gg.kw0p << " kws " << Gg.kws << " | start pieces";
                      for (int i = 0; i < h0.npat; i++)
                      {
@@ -11412,9 +11356,6 @@ namespace GroupStep
                         for (int q = 0; q < P.pn; q++)
                            o << " [" << h0.pc[P.p0 + q] << " " << dd[q] * 1e6 << " r" << rl[q] << "]";
                      }
-                     o << " | stored (id sg kt)";
-                     for (const RubberContact::PieceMem &pm : it.pm)
-                        o << " [" << pm.id << " " << pm.sg << " " << pm.kt << "]";
                      PLOGI << o.str();
                   }
                   if (std::fabs(diff) > 1e-12)
@@ -11457,7 +11398,7 @@ namespace GroupStep
                static std::atomic<long long> nEvalMulti { 0 };
                PfCount(nEvalMulti, 1, "Evals with 2 or more friction groups", pfMs);
             }
-            if (ngF > 0 || cidF)   // patch_friction: the end pieces with their group's memory (Accept keeps them on the item; contact identity: on the contacts)
+            if (ngF > 0 || cidF)   // patch_friction: each group's end memory (contact identity: on its contact, cidEnd; ContactListAccept)
             {
                if (cidF)   // contact identity 2b-3: each group's end memory for its contact, stored at its end stiffness (the shear's k1, rolling and twist at its end depth)
                {
@@ -11492,15 +11433,6 @@ namespace GroupStep
                   }
                   cidSt[k] = CidStat { evalSerial, ngF, cidTwo, cidNone, cidNoneD, cidBornN, cidNoGroup, cidNoGroupMid, cidBornMiss, cidBornShare, it.cl.empty() };
                }
-               for (int j = 0; !cidF && j < h1.npat; j++)
-               {
-                  const int g = cpt ? (h1.pat[j].d > 0.0 ? 0 : -1) : fgEnd[j];   // (compact_contact: its one group while the end patch presses)
-                  if (g < 0)
-                     continue;
-                  const HitPatch &P = h1.pat[j];
-                  for (int q = 0; q < P.pn; q++)
-                     pmEnd[k].push_back({ h1.pc[P.p0 + q], fgS[g].xi1, fgS[g].ra1, fgS[g].k1, L.KrP(fgS[g].P.p1), L.KtwP(fgS[g].P.p1), g, fgS[g].smEnd });
-               }
                if (multiF)   // the item's one stretch and angles (the energy book, a following one-group step's start): the groups' by the parallel rule at their end stiffness
                {
                   e.slip = accSlip;
@@ -11529,11 +11461,6 @@ namespace GroupStep
                }
                e.slip += e.memLossS;   // (the memory rule's loss, above; after the groups' sum)
                e.roll += e.memLossR;
-               e.kStored = !multiF;   // (plan 2.4: the one group's end stiffness, B-lin's or the merged depth's)
-               e.kt1 = fgS[0].k1;
-               e.kReff = L.reff;
-               e.kr1 = L.KrP(fgS[0].P.p1);
-               e.kw1 = L.KtwP(fgS[0].P.p1);
             }
             EpLap(epMassless);   // (VPX_EVAL_PROF)
             // (one group, or the first: the code below until the slope reads these; the slope runs per group)
@@ -14453,36 +14380,6 @@ namespace GroupStep
                it.xi = e.xi1;
                it.sm = e.sm;
                it.ra = e.ra1;
-               if (k < (int)pmEndOn.size() && pmEndOn[k] > 0)   // patch_friction: the memory on the end pieces (plan 2.1); a piece not pressed now loses it
-               {
-                  {
-                     static std::atomic<long long> nDrop { 0 };
-                     long long dropped = 0;
-                     for (const RubberContact::PieceMem &om : it.pm)
-                     {
-                        bool kept = false;
-                        for (const RubberContact::PieceMem &nm2 : pmEnd[k])
-                           if (nm2.id == om.id)
-                           {
-                              kept = true;
-                              break;
-                           }
-                        dropped += kept ? 0 : 1;
-                     }
-                     PfCount(nDrop, dropped, "memory pieces dropped unpressed", pfMs);
-                  }
-                  it.pm = pmEnd[k];
-                  it.kStored = e.kStored;   // (plan 2.4: one group's end stiffness with its memory)
-                  it.kt1 = e.kt1;
-                  it.kReff = e.kReff;
-                  it.kr1 = e.kr1;
-                  it.kw1 = e.kw1;
-               }
-               else
-               {
-                  it.pm.clear();
-                  it.kStored = false;
-               }
             }
             else
             {
@@ -14491,8 +14388,6 @@ namespace GroupStep
                it.xi = V3();
                it.sm = RubberContact::SlipMem();
                it.ra = RubberContact::RollAngle();
-               it.pm.clear();
-               it.kStored = false;
             }
             books.normalLossJ += e.normalLoss;
             books.slipJ += e.slip;
@@ -14637,7 +14532,7 @@ namespace GroupStep
                o << "BOOKRISE ms " << g.pfMs << " step " << g.books.steps << " rise " << rise * 1e6 << " uJ, items";
                for (int k = 0; k < g.ni; k++)
                   if (g.item[k].touching)
-                     o << " [" << k << " s " << g.item[k].s << " pm " << g.item[k].pm.size() << "]";
+                     o << " [" << k << " s " << g.item[k].s << " cl " << g.item[k].cl.size() << "]";
                PLOGI << o.str();
             }
          }
