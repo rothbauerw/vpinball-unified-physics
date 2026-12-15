@@ -71,14 +71,20 @@ inline void HitPatches(const std::vector<RubberContact::TubeProbe> &plist, Group
    }
 }
 // contact identity 2b-1: a pressed feature read's nodes and links (ContactList::PressedNodes, written by its tail FeaturePressed) into the hit (Hit::nn, nd, nl, lk). One copy:
-// the static surfaces (ContactSystem's SurfaceShape::ProbeTail) and the translating mesh (SlideMesh::PressedOf, [Contact] part_contacts; its nodes' points in its rest frame)
+// the static surfaces (ContactSystem's SurfaceShape::ProbeTail), the translating mesh (SlideMesh::PressedOf, contact identity step 2; its nodes' points in its rest frame) and a
+// hinge side (HingeGroup::Part::TableHit, part_contacts; its nodes' points in its body frame). The read's frame as data (Hit::fOn, set before): each node's normal kept in it (nr,
+// the frame of its point) and turned to world (n); no frame: nr = n
 inline void HitNodes(GroupStep::Hit &h)
 {
    const ContactList::Pressed &pn = ContactList::PressedNodes();
    h.nn = (int)pn.nodes.size();
    h.nd.Fit(h.nn);
    for (int j = 0; j < h.nn; j++)
+   {
       h.nd[j] = pn.nodes[(size_t)j];
+      h.nd[j].nr = h.nd[j].n;
+      h.nd[j].n = h.ToWorld(h.nd[j].n);
+   }
    h.nl = (int)pn.links.size();
    h.lk.Fit(h.nl);
    for (int j = 0; j < h.nl; j++)
@@ -92,7 +98,7 @@ struct PartFrame
    GroupStep::V3 ex, ey, ez, lin, ang;
 };
 // a moving part's step-start entries (contact identity 2a). One copy: a hinge side's (HingeGroup::Part::TableHit, at its read) and a slide mesh's (SlideMesh::StartEntries,
-// [Contact] part_contacts). The one entry code over a feature table (CoreSurf::FeatureStepPiecesShared: each feature not pressed whose nearest point is its own, its gap and
+// contact identity step 2). The one entry code over a feature table (CoreSurf::FeatureStepPiecesShared: each feature not pressed whose nearest point is its own, its gap and
 // normal; the ridges and passes about to let go) at the ball's centre cb in the part's frame f, over ids (held: a held set's id * 4 + role, humps left out; null: every
 // feature); each unpressed piece appended to the hit's entries: its gap, its world normal and its depth's slope on the part's column 0, n . (lin + ang x pb) at its nearest
 // point pb = cb - n R (HitEntry::own: the closing speed -v . n + slope * rate)
@@ -129,8 +135,8 @@ struct SlideMesh
 {
    using V3 = RubberContact::V3;
    // The per-patch friction (P3b piece 2): a pressed probe also writes its patch list (Hit::npat, pat, pc, pd), so the group step takes the target's friction per patch group. Its
-   // geometry (HitPatch ga, gb; PieceData's points) is in the mesh's rest frame, as the probe's centre cr = c - s a: the group step hands its consumers (FrictionGroups' plane,
-   // BLinGroup's piece depths, the link windows) the ball's centres in the same frame (GroupStep::Shape::RestCentre).
+   // geometry (HitPatch ga, gb; PieceData's points) is in the mesh's rest frame, as the probe's centre cr = c - s a: the group step hands its consumers (the friction
+   // groups' planes) the ball's centres in the same frame (GroupStep::Shape::RestCentre).
    std::vector<RubberContact::SurfaceTri> tris;    // the mesh at its rest pose (world, m)
    std::vector<std::array<int, 3>> vid;            // per face: its welded vertex ids (the static weld rule, RubberSurface::Add)
    std::vector<std::array<int, 3>> nb;             // per face: the face across each edge, -1 none (LinkFaces)
@@ -260,10 +266,10 @@ struct SlideMesh
       h.pk.Fit(h.np);
       for (int j = 0; j < h.np; j++)
          h.pk[j] = pt[j];
-      if (feat != nullptr && ContactSettings::Get().partContacts)   // (part_contacts: the feature read's pressed nodes and links, rest-frame points, as a static mesh's; the triangle read writes none)
+      if (feat != nullptr)   // (the feature read's pressed nodes and links, rest-frame points, as a static mesh's; the triangle read writes none)
          HitNodes(h);
    }
-   // contact identity 2a ([Contact] part_contacts): the step-start entries at the rest-frame centre cr (the read's: GroupRestCentre at its trial) from the hit's patches and
+   // contact identity 2a (contact identity step 2): the step-start entries at the rest-frame centre cr (the read's: GroupRestCentre at its trial) from the hit's patches and
    // passes (rs) over ids (held: a held set; null: every feature of its object o, the read's own: GroupHeldMesh, none when it is off): the one part entry code
    // (PartStepEntries) in its frame, the world's (a translation leaves the normal as it is), its column the translation a per unit rate of s (slope n . a)
    void StartEntries(const CoreSurf::Object &o, const V3 &cr, const double R, const int seg, const RubberContact::RidgeStart &rs, const std::vector<int> *const ids, const bool held,
@@ -271,35 +277,6 @@ struct SlideMesh
    {
       h.ne = 0;
       PartStepEntries(o, R, cr, seg, rs, ids, held, PartFrame { V3(1.0, 0.0, 0.0), V3(0.0, 1.0, 0.0), V3(0.0, 0.0, 1.0), a, V3() }, h);
-   }
-
-   // The link windows (rule T, P3b piece 3) on the relative segment: c0r -> c1r the ball's centre in the rest frame at the step's start and end (GroupStep::Shape::RestCentre; a straight
-   // segment, the part's move uniform over the step: runs/2026-11-23-targets-patch report.md Q2). The shared mesh kit (RubberContact::LinkWindowsMesh) on the faces whose box is within
-   // R + |c1r - c0r| / 2 of the segment's middle: exact (an edge point within R of a point of the segment is within R + half its length of the middle; the box holds the face), reach R
-   // (no zero, as the probe). Window times are fractions of the step: no shift back. Scratch per thread
-   void LinkWindows(const V3 &c0r, const V3 &c1r, const double R, std::vector<RubberContact::LinkWindow> &out) const
-   {
-      out.clear();
-      if (feat != nullptr)   // surface bundle E: the static path's feature windows (one copy), the object's own features
-      {
-         if (R > 0.0)
-            CoreSurf::FeatureLinkWindowsShared(*feat, c0r, c1r, R, out);
-         return;
-      }
-      if (nb.size() != tris.size() || R <= 0.0)
-         return;
-      const V3 mid = (c0r + c1r) * 0.5;
-      const double reach = R + 0.5 * (c1r - c0r).Length(), reach2 = reach * reach;
-      thread_local std::vector<int> cand;
-      cand.clear();
-      for (int i = 0; i < (int)tris.size(); i++)
-      {
-         const double dx = std::max({ lo[i].x - mid.x, 0.0, mid.x - hi[i].x }), dy = std::max({ lo[i].y - mid.y, 0.0, mid.y - hi[i].y }),
-                      dz = std::max({ lo[i].z - mid.z, 0.0, mid.z - hi[i].z });
-         if (dx * dx + dy * dy + dz * dz <= reach2)
-            cand.push_back(i);
-      }
-      RubberContact::LinkWindowsMesh(tris, nb, cand, c0r, c1r, R, out);
    }
 
    // the triangle read's nearest face over every face at cr (on the triangle path, no feature object: Probe's not-pressed answer, CheckOnePeak's and the push-out's,
@@ -474,12 +451,11 @@ public:
    virtual void GroupProbe(int, const V3 &, double, const double *, GroupStep::Hit &, bool) const {}       // a surface for a ball centre and radius, its coordinates moved by trial (null = where they are); fills the hit's columns. The bool: the end read of a contact pressing at its step's start (StaticSurfaceDesign 11.3 rule c; a feature-read mesh's only)
    virtual int GroupSurfaceKind(int) const { return 0; }                                             // local_hit build 5 (the counters' event kinds): 1 a jet's ring, 2 its skirt, 3 a flipper's rubber, 0 other
    // a translating mesh (P3b pieces 2-3, SlideMesh): the ball's centre c in the surface's rest frame with the part's coordinates moved by move (null = where they are): c - s a; false =
-   // no rest frame (the surface turns, or the part has none): its patches and windows stay world. And the link windows on the rest-frame segment c0r -> c1r (SlideMesh::LinkWindows)
+   // no rest frame (the surface turns, or the part has none): its patches stay world
    virtual bool GroupRestCentre(int, const V3 &, const double *, V3 &) const { return false; }
    virtual V3 GroupRestToWorld(int, const V3 &v) const { return v; }   // a direction in that frame (where the part is now) back to world: a translating mesh's frame is the world's
    // a translating mesh's SlideMesh (drop target, stand-up; null: none): the push-out's read of one with no feature object, its triangle read (SlideMesh::Nearest at GroupRestCentre)
    virtual const SlideMesh *GroupSlideMesh() const { return nullptr; }
-   virtual void GroupLinkWindows(int, const V3 &, const V3 &, double, std::vector<RubberContact::LinkWindow> &out) const { out.clear(); }
    virtual bool GroupCycleNear(int, const V3 &, double, double, double, GroupStep::NearList &, int &) const { return false; }   // the part finder: the cycle's list (GroupStep::Shape::CycleNear); the 5th: the part's surface move bound this cycle (SurfaceContact::lbMove)
    // the one held path (HeldReadDesign 2, P1a): a slide mesh read by its features hands the path (GroupStep::Shape, contactsystem.cpp SurfaceShape) its feature object and edge
    // radius rho (GroupHeldMesh; null: none; round: a round's read, where a part that is off answers null: the full read says so), its frame (GroupRestCentre: c - s a) and its
@@ -488,7 +464,7 @@ public:
    virtual const CoreSurf::Object *GroupHeldMesh(int, bool /*round*/, double & /*rho*/) const { return nullptr; }
    virtual void GroupHeldColumns(int, const V3 & /*cr*/, const double * /*trial*/, const RubberContact::TubeProbe &, const std::vector<RubberContact::TubeProbe> &, double, GroupStep::Hit &,
                                  const std::vector<int> & /*held*/) const {}
-   // contact identity 2a ([Contact] part_contacts; GroupStep::Shape::StartEntries, HeldStartEntries): the step-start entries of a surface whose read writes none itself, from
+   // contact identity 2a (contact identity step 2; GroupStep::Shape::StartEntries, HeldStartEntries): the step-start entries of a surface whose read writes none itself, from
    // the hit h at the ball's centre c (its patches and passes rs, its seg), the part's coordinates moved by trial as its read's: a slide mesh's (GroupSlideMesh) at its rest-frame
    // centre (GroupRestCentre) over its feature object while it is there (GroupHeldMesh at a round: none when off), SlideMesh::StartEntries; ids, held as PartStepEntries'.
    // A hinge side's entries are its read's own (TableHit); a part with no feature table: none

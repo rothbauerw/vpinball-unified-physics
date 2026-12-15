@@ -1103,7 +1103,7 @@ public:
          if (it.b >= 0 || it.s < postFirst || it.s >= postFirst + nShapes)
             continue;
          const Keep &kp = keep[(size_t)it.a * nShapes + (it.s - postFirst)];
-         g.SetShapeItem(k, kp.xi, kp.ra, nullptr, false, nullptr, nullptr, kp.touching ? &kp.sm : nullptr);
+         g.SetShapeItem(k, kp.xi, kp.ra, nullptr, nullptr, nullptr, kp.touching ? &kp.sm : nullptr);
          g.item[k].lasting = g.item[k].touching && kp.touching && kp.lasting;   // (lasting_rule: kept with the stretch)
       }
    }

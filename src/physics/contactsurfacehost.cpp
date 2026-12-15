@@ -732,7 +732,6 @@ namespace
          RubberContact::OnePeak() = RubberContact::PeakTerm { 1.0, tn.d, tn.r, tn.n, tn.t, tn.k2 };
          RubberContact::OnePeak().own = tn.own;   // (ring contact R4: its own M, OwnTerms(); GroupStep::OwnTake / OwnHessHit)
       }
-      if ((o.feat.freeEdges == 0 && !o.feat.partTable) || ContactSettings::Get().pressedAll)   // build 2: an object with bare edges (a rubber's table; build 3: a hinge side's) writes none unless [Contact] pressed_all (P1d)
       {   // contact identity 2b-1 (ContactList, brief_cidp2b1): the read's pressed nodes and pressed links before MergeBars (each node's piece id, kind, own depth, normal, gradient
           // length and point), for the contacts formed at events (the static surface's probe copies them into its hit: GroupStep::Hit::nd, lk)
          const CoreSurf::Features &ft = o.feat;
@@ -1043,49 +1042,6 @@ namespace
          if (t.s < 0.0 && t.d > 0.0)
             out.push_back({ -t.d, t.n * -1.0 });
    }
-   // the link windows: each listed edge to its regions where its segment comes within r of the move, each listed corner to its edges where its point does (closed form, LinkWinSeg /
-   // LinkWinPt); ids as the read's
-   void FeatureLinkWindows(const CoreSurf::Object &o, const std::vector<int> *const list, const RubberContact::V3 &c0, const RubberContact::V3 &c1, const double r,
-                           std::vector<RubberContact::LinkWindow> &out)
-   {
-      using RubberContact::V3;
-      const CoreSurf::Features &ft = o.feat;
-      const CoreSurf::FeatLinks &L = ft.links;
-      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
-      const V3 m = c1 - c0;
-      double t0, t1;
-      const auto one = [&](const int i) {
-         if (i < NR || i >= ft.GrooveBase() || ft.Dead(i))
-            return;   // (a region or a groove (piece 5a): a surface, the edges and corners link to it; surface bundle B: a curved feature (its own sides), a dead edge or corner)
-         if (i < NR + NE)
-         {
-            const CoreSurf::EdgeFeat &ef = ft.edges[i - NR];
-            if (RubberContact::LinkWinSeg(c0, m, o.vtx[ef.v0], o.vtx[ef.v1], r, t0, t1))
-            {
-               out.push_back({ FeatPc(ef.ra), FeatPc(i), t0, t1 });
-               if (ef.rb >= 0)
-                  out.push_back({ FeatPc(ef.rb), FeatPc(i), t0, t1 });
-               if (L.gEdge[i - NR] >= 0)   // piece 5a: a groove's rim or end edge to the groove (its other surface)
-                  out.push_back({ FeatPc(ft.GrooveBase() + L.gEdge[i - NR]), FeatPc(i), t0, t1 });
-            }
-            return;
-         }
-         const int k = i - NR - NE;
-         if (RubberContact::LinkWinPt(c0, m, o.vtx[ft.corners[k]], r, t0, t1))
-         {
-            for (int x = L.cOff[k]; x < L.cOff[k + 1]; x++)
-               out.push_back({ FeatPc(L.cEdge[x]), FeatPc(i), t0, t1 });
-         }
-      };
-      if (list != nullptr)
-      {
-         for (const int i : *list)
-            one(i);
-      }
-      else
-         for (int i = 0; i < ft.Count(); i++)
-            one(i);
-   }
 
    // the totals line: running totals once a second of table time (FinderTotals; the bench ends without closing the table), and at the table's close, which clears them
    void PatchCheckLog(const bool close)
@@ -1286,11 +1242,6 @@ void CoreSurf::FeaturePieces(const CoreSurf::Object &o, const RubberContact::Bal
          out.push_back(pr);
       }
    }
-}
-void CoreSurf::FeatureLinkWindowsShared(const CoreSurf::Object &o, const RubberContact::V3 &c0, const RubberContact::V3 &c1, const double r, std::vector<RubberContact::LinkWindow> &out)
-{
-   out.clear();
-   FeatureLinkWindows(o, nullptr, c0, c1, r, out);
 }
 // build 3 (runs/2026-12-13-lead29/brief_b3.md): the step-start entries' one code for a hinge side's table at its body-frame centre c over ids (its held pieces or its list)
 void CoreSurf::FeatureStepPiecesShared(const CoreSurf::Object &o, const double R, const RubberContact::V3 &c, const int seg, const RubberContact::RidgeStart &rs, const std::vector<int> *const ids,
@@ -2377,80 +2328,6 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
    }
 }
 
-// link_windows (rule T, to-do 1.33; runs/2026-11-23-link-rule brief_code.md 2, rule_t.py): the links among the pieces in reach pressed on the step's straight move c0 -> c1, each with its
-// window. A mesh: each shared edge between two faces of the ball's list (it.Faces, the finder's list the probe uses), from its lower face, both faces with area: BarsTriangles' link
-// for MergeBars (an edge pressed joins its two faces). A tube (3 points or more, as BarsTube): each joint of the list's segments, linked to each segment that meets there (BarsTube
-// joins a pressed joint to a pressed foot of either segment; two pressed joints of one segment are joined through it: BarsTube's joint-joint link). The window: the t in [0, 1] where the
-// piece is within R of the centre (a tube's R + its radius; the probe's depth > 0), closed form (RubberContact::LinkWinSeg, LinkWinPt). A cord band: none.
-// Scratch per thread, capacity reused
-void ContactSurfaceHost::LinkWindows(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c0, const RubberContact::V3 &c1,
-                                     std::vector<RubberContact::LinkWindow> &out) const
-{
-   using RubberContact::V3;
-   out.clear();
-   if (CordModel())
-      return;
-   const V3 m = c1 - c0;
-   thread_local std::vector<uint32_t> mark;   // stamp: a face in the list / a joint done
-   thread_local uint32_t stamp = 0;
-   const auto newStamp = [&](const size_t n) {
-      if (mark.size() < n)
-         mark.resize(n, 0u);
-      if (++stamp == 0)
-      {
-         std::fill(mark.begin(), mark.end(), 0u);
-         stamp = 1;
-      }
-   };
-   double t0, t1;
-   if (m_surface != nullptr && FeatOn(m_coreObj))   // static features piece 4: the links between adjacent features
-   {
-      if (bs.R > 0.0)
-         FeatureLinkWindows(CoreSurf::TheWorld().objs[m_coreObj], FeatListOf(it, FinderObjIndex()), c0, c1, bs.R, out);
-      return;
-   }
-   if (m_surface != nullptr)   // a mesh host with no feature object: a load fault (FinderBuild), not read
-      return;
-   const int n = (int)m_ptsSI.size();
-   if (n < 3)
-      return;
-   const double r = bs.R + m_radiusSI;
-   if (r <= 0.0)
-      return;
-   const V3 *const pts = m_ptsSI.data();
-   const bool ring = pts[0].x == pts[n - 1].x && pts[0].y == pts[n - 1].y && pts[0].z == pts[n - 1].z;
-   const int nv = ring ? n - 1 : n;   // joints: point n - 1 of a ring is joint 0
-   thread_local std::vector<int> allSegs;
-   const std::vector<int> *segs;
-   if (SegsOn())   // the ball's query: every segment within reach of the move (as PathReach)
-      segs = &SegsFor(it, c0 + m * 0.5, r + 0.5 * m.Length() + 1e-9);
-   else
-   {
-      allSegs.resize((size_t)(n - 1));
-      for (int i = 0; i + 1 < n; i++)
-         allSegs[(size_t)i] = i;
-      segs = &allSegs;
-   }
-   newStamp((size_t)nv);
-   const bool table = RubberTable() != nullptr;   // build 2: its pieces are its shape table's (segment i: kFeatPiece + i; joint j: kFeatPiece + (n - 1) + j); a cord band's its own
-   for (const int i : *segs)
-      for (int j : { i, i + 1 })
-      {
-         if (j >= nv)
-            j = 0;
-         if (mark[j] == stamp)
-            continue;
-         mark[j] = stamp;
-         if (!RubberContact::LinkWinPt(c0, m, pts[j], r, t0, t1))
-            continue;
-         const int before = j > 0 ? j - 1 : ring ? n - 2 : -1, after = j < n - 1 ? j : -1;   // the segments that meet at joint j
-         const int jid = table ? FeatPc(n - 1 + j) : -(j + 1);
-         if (before >= 0)
-            out.push_back({ jid, table ? FeatPc(before) : before, t0, t1 });
-         if (after >= 0)
-            out.push_back({ jid, table ? FeatPc(after) : after, t0, t1 });
-      }
-}
 
 // ---- Engine-stepped contact ----
 //

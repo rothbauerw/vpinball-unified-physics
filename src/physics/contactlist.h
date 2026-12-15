@@ -23,6 +23,7 @@ namespace ContactList
       int id = 0, kind = 0;
       double d = 0.0, g = 1.0;
       V3 n, p;
+      V3 nr;   // part_contacts (brief_hinges2): its normal in the frame of p (a hinge side's body frame; every other read: n itself, HitNodes)
    };
    // a pressed link of the read: nodes a and b (indices into its node list) touch on the surface (a hump and each of its two regions)
    struct Link
@@ -67,6 +68,7 @@ namespace ContactList
       int serial = 0;
       std::vector<Surf> surfs;
       V3 p, n, c;
+      V3 nr;   // (brief_hinges2: its normal in the frame of p and c, the node's nr; n world)
       double d = 0.0;
       V3 xi;
       RubberContact::RollAngle ra;
@@ -130,6 +132,7 @@ namespace ContactList
          {
             e.d = nd[i].d;
             e.n = nd[i].n;
+            e.nr = nd[i].nr;
             e.p = nd[i].p;
          }
       }
@@ -140,7 +143,7 @@ namespace ContactList
       }
       std::sort(out.begin(), out.end(), [](const Entry &a, const Entry &b) { return a.surfs.front() < b.surfs.front(); });
    }
-   // v turned into the plane of normal n, its length kept (GroupMemory's turn); none where v lies along n
+   // v turned into the plane of normal n, its length kept (the memory's turn); none where v lies along n
    inline V3 Turn(const V3 &v, const V3 &n)
    {
       const double l0 = v.Length();
@@ -278,7 +281,7 @@ namespace ContactList
             take(e, before[(size_t)first]);
          else
          {
-            e.sm = before[(size_t)first].sm;   // (friction_edge: the first's record, as GroupMemory's first piece found)
+            e.sm = before[(size_t)first].sm;   // (friction_edge: the first's record)
             e.xi = wt > 0.0 ? sx * (1.0 / wt) : V3();
             e.ra.th = wr > 0.0 ? sth * (1.0 / wr) : V3();
             e.ra.tw = ww > 0.0 ? stw / ww : 0.0;
@@ -313,7 +316,7 @@ namespace ContactList
             if (kids[j] > 0 || given[j] || !Linked(e, before[j], links))
                continue;
             const Entry &b = before[j];
-            const V3 mv = cNow - b.c, pm = b.p + mv - b.n * mv.Dot(b.n);
+            const V3 mv = cNow - b.c, pm = b.p + mv - b.nr * mv.Dot(b.nr);   // (points, centres and nr in one frame: a part's rest or body frame)
             const double r = (pm - e.p).Length();
             if (j1 < 0 || r < r1)
             {

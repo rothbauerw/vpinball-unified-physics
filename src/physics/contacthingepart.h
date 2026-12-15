@@ -161,13 +161,6 @@ namespace HingeModel
          return true;
       }
       V3 GroupRestToWorld(int, const V3 &v) const override { return gp.BodyToWorld(v, 0.0); }   // (the body frame at its angle now back to world)
-      // link_windows on a wire shape (P3 code 2): the body-frame segment c0b -> c1b (GroupRestCentre at the step's start and end), HingeGroup::Part::LinkWindows (the tubes' kit)
-      void GroupLinkWindows(const int surface, const V3 &c0b, const V3 &c1b, const double R, std::vector<RubberContact::LinkWindow> &out) const override
-      {
-         out.clear();
-         if (collidable)
-            gp.LinkWindows(surface, c0b, c1b, R, out);
-      }
       bool GroupCycleNear(const int surface, const V3 &c, const double R, const double reach, double /*move: its pieces are exact at every angle in the range CycleTurn set*/, GroupStep::NearList &list, int &n) const override
       {
          list.floorC0 = c;   // (the far test's floor, brief_aftercheck2 rule 5: HingeGroup's ProbeSurface)

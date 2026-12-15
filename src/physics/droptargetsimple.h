@@ -367,7 +367,6 @@ namespace DropSimple
          gp.mesh.HeldColumns(pr, plist, R, h);
          h.off = false;   // (as GroupProbe)
       }
-      void GroupLinkWindows(int, const V3 &c0r, const V3 &c1r, const double R, std::vector<RubberContact::LinkWindow> &out) const override { gp.mesh.LinkWindows(c0r, c1r, R, out); }
       // step 2b (runs/2026-12-08-surface-split/brief_step2b.md): the per-ball per-cycle list (GroupStep::Shape::CycleNear): the rest-frame centre cr0 = c0 - a s (s at the cycle's start),
       // r = R + reach as passed + move (the part's surface move bound this cycle, SurfaceContact::lbMove), the features by the one list query on the mesh's own object. No feature object: none
       bool GroupCycleNear(int, const V3 &c, const double R, const double reach, const double move, GroupStep::NearList &list, int &n) const override

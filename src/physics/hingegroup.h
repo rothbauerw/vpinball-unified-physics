@@ -259,6 +259,8 @@ namespace HingeGroup
          RubberContact::OnePeak().s = 0.0;
          RubberContact::OwnTerms().clear();
          RubberContact::PatchPieces().Clear();
+         ContactList::PressedNodes().nodes.clear();   // (contact identity 2b-1: the feature read writes its pressed nodes; brief_hinges2: cleared here as the static reads clear theirs)
+         ContactList::PressedNodes().links.clear();
          thread_local std::vector<TubeProbe> plist;   // (scratch kept per thread: capacity reused)
          const std::vector<int> *const list = nearNow != nullptr ? &nearNow->ids : nullptr;
          const TubeProbe pr = CoreSurf::FeatureProbeShared(o, b, cb, 0.0, &plist, startPressed, list, list != nullptr ? nearNow->c0 : V3(), list != nullptr ? nearNow->r : 0.0);
@@ -302,6 +304,17 @@ namespace HingeGroup
          const V3 pb = cb - nb * (R - 0.5 * std::max(h.delta, 0.0));
          h.nc = 1;
          h.c[0].Set(0, nb.z * pb.y - nb.y * pb.z, fr * pb.y - dn * pb.z, E);
+         // the read's frame as data (Hit::fOn, brief_hinges2): the body frame's axes E, dn, fr and the column's point pb (body frame), so the shared per-contact code
+         // turns the patches' slopes and the nodes' normals to world and forms the column's turning term (GroupStep::SetTurn); its pressed nodes and links through the one copy
+         // (HitNodes, normals turned, points in the body frame)
+         h.fOn = true;
+         h.fx = E;
+         h.fy = dn;
+         h.fz = fr;
+         h.fp = pb;
+         h.nn = h.nl = 0;
+         if (pressed)
+            HitNodes(h);
          Bend(nb, pb, deep >= 0 ? fw[(size_t)deep] : -1, h.kb, h.ktb);
          h.nh = 0;
          double Hw[3][3] = {};
@@ -370,21 +383,10 @@ namespace HingeGroup
             }
             h.nh = 4;
          }
-         bool faces = false;   // (a plate face or a shared line among the read's ids: today's 'faces', no patches)
-         if (ids != nullptr)
-         {
-            for (const int x : *ids)
-            {
-               const int f = heldIds ? x >> 2 : x;
-               faces = faces || f < NR || (f < NR + NE && ft.IsLine(f - NR));
-            }
-         }
-         else
-            faces = ft.plate;
          const RubberContact::PatchPieceList &pl = RubberContact::PatchPieces();
          h.npat = 0;
          h.npc = 0;
-         if (pressed && !faces && !plist.empty() && pl.off.size() == plist.size() + 1)
+         if (pressed && !plist.empty() && pl.off.size() == plist.size() + 1)
          {
             const int npat = (int)plist.size(), m = (int)pl.id.size();
             h.npat = npat;
@@ -411,6 +413,14 @@ namespace HingeGroup
                P.ga = bW >= 0 ? wires[(size_t)bW].a : V3();
                P.gb = bW >= 0 ? wires[(size_t)bW].b : V3();
                P.gc = nullptr;
+               if (pl.geo.size() == plist.size())   // (the read's own feature geometry, body frame, as a static patch's: a face its plane 0, an edge its segment 1,
+               {                                             // a corner its point 2; FeatPieceGeo)
+                  P.gk = pl.geo[(size_t)p].kind;
+                  P.ga = pl.geo[(size_t)p].a;
+                  P.gb = pl.geo[(size_t)p].b;
+                  P.gc = pl.geo[(size_t)p].cur;
+                  P.dnG = -1;
+               }
                P.ktW = P.ktS = 0.0;
                P.ktG = -1;
             }
@@ -445,7 +455,7 @@ namespace HingeGroup
          return (p - o.vtx[(size_t)ft.corners[(size_t)(i - NR - NE)]]).Length() - ft.Round(i);
       }
       // The per-patch friction on a wire shape (P3, to-do 1.33; runs/2026-11-23-hinge-patch q0..q4): the table read's patches, their geometry in the body frame (the frame of
-      // RestCentre: FrictionGroups' plane and link windows compare there). A shape with plate faces writes none (plates unchanged)
+      // RestCentre: the friction groups' planes compare there)
       // the ball's centre in the body frame at angle q + dq (the probe's own cb): the rest frame of the patch geometry (Shape::RestCentre)
       V3 BodyCentre(const V3 &c, const double dq) const
       {
@@ -459,32 +469,6 @@ namespace HingeGroup
          const double th = q + dq;
          const V3 dn = Down(th), fr = Front(th);
          return E * v.x + dn * v.y + fr * v.z;
-      }
-      // link_windows (rule T) on a wire shape (P3 code 2): c0b -> c1b the ball's centre in the body frame at the step's start and end (RestCentre), taken straight between (the chord
-      // of the true body-frame path, which the turn bends). The static tubes' kit: each joint within reach R + rho (the wire's radius)
-      // of the segment links it to each wire it joins (RubberContact::LinkWinPt), ids as the probe's (piece index in the side's list)
-      void LinkWindows(const int surface, const V3 &c0b, const V3 &c1b, const double R, std::vector<RubberContact::LinkWindow> &out) const
-      {
-         out.clear();
-         BuildJoints();
-         if (surface < 0 || surface >= (int)pieces.size() || R <= 0.0)
-            return;
-         const V3 m = c1b - c0b;
-         // the side table's joint corners (their edges bare wires) to their wires, ids as the read's (kFeatPiece + feature id)
-         const CoreSurf::Object &o = tables[(size_t)surface];
-         const CoreSurf::Features &ft = o.feat;
-         const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
-         for (int k = 0; k < (int)ft.corners.size(); k++)
-         {
-            const int x0 = ft.links.cOff[(size_t)k], x1 = ft.links.cOff[(size_t)k + 1];
-            if (x0 >= x1 || ft.edges[(size_t)(ft.links.cEdge[(size_t)x0] - NR)].ra >= 0)
-               continue;   // (a plate's corner: none, as today)
-            double t0, t1;
-            if (!RubberContact::LinkWinPt(c0b, m, o.vtx[(size_t)ft.corners[(size_t)k]], R + rho, t0, t1))
-               continue;
-            for (int x = x0; x < x1; x++)
-               out.push_back({ CoreSurf::kFeatPiece + NR + NE + k, CoreSurf::kFeatPiece + ft.links.cEdge[(size_t)x], t0, t1 });
-      }
       }
 
       // ---- the body's terms ----

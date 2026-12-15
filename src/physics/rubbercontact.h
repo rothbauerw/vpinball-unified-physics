@@ -2206,13 +2206,6 @@ namespace RubberContact
       double d;      // its depth (> 0 pressed, < 0 the gap): a piece's R (+ a tube's radius) - distance; a ridge's the pass's depth or the edge's gap
       V3 n;          // its normal (surface -> ball centre): the closing speed is -v . n
    };
-   // link_windows (rule T, to-do 1.33; runs/2026-11-23-link-rule brief_code.md, rule_t.py): one link of a static surface pressed during the step's straight move c(t) = c0 + t (c1 - c0):
-   // the pieces it joins (ids as the probe's: face t, tube segment i, tube joint -(j + 1)) and the part of the move [t0, t1] (0 <= t0 <= t1 <= 1) where it is within reach of the centre
-   struct LinkWindow
-   {
-      int a, b;
-      double t0, t1;
-   };
    // VPX_PATCH_CHECK=1 (diagnostics, read once): cut B's pressed faces from the probe's hits are also compared with each face probed alone (BarsTriangles): [0] shortcut calls
    // compared, [1] calls whose pressed set differs; logged on the patch check's totals line
    inline bool PatchCheckEnv()
@@ -2602,82 +2595,6 @@ namespace RubberContact
       return c - r.e1 * (qx - x) - r.e2 * (qy - y) - r.n * h;
    }
 
-   // link_windows (rule T; runs/2026-11-23-link-rule rule_t.py win_seg, win_pt): the window [t0, t1] of t in [0, 1] where the centre c0 + t m is within r of the segment p -> q (of the
-   // point p), closed form: the squared distance is a quadratic in t on each region (the foot inside, the end p, the end q), the distance is convex in t so the window is one interval.
-   // False: none. A crossing the roots miss at a region's border (rounding) is found by bisection on the distance (both ends known on opposite sides of r)
-   inline int LinkQuadRoots(const double a, const double b, const double c, const double aMin, double *r)
-   {
-      if (a <= aMin)   // (the move along the region's level lines: no crossing inside it; its ends are tested apart)
-         return 0;
-      const double D = b * b - 4.0 * a * c;
-      if (D < 0.0)
-         return 0;
-      const double s = std::sqrt(D);
-      r[0] = (-b - s) / (2.0 * a);
-      r[1] = (-b + s) / (2.0 * a);
-      return 2;
-   }
-   template <class Dist> inline bool LinkWinFinish(const Dist &dist, const double r, const double *cand, const int nc, double &t0, double &t1)
-   {
-      const bool in0 = dist(0.0) < r, in1 = dist(1.0) < r;
-      double lo = 2.0, hi = -1.0;
-      for (int i = 0; i < nc; i++)
-      {
-         lo = std::min(lo, cand[i]);
-         hi = std::max(hi, cand[i]);
-      }
-      if (nc == 0 && !in0 && !in1)
-         return false;
-      const auto bisect = [&](double a, double b) {   // dist(a) < r <= dist(b) or the reverse: the crossing
-         const bool ina = dist(a) < r;
-         for (int it = 0; it < 60; it++)
-         {
-            const double m = 0.5 * (a + b);
-            ((dist(m) < r) == ina ? a : b) = m;
-         }
-         return 0.5 * (a + b);
-      };
-      t0 = in0 ? 0.0 : nc > 0 ? lo : bisect(1.0, 0.0);
-      t1 = in1 ? 1.0 : nc > 0 ? hi : bisect(0.0, 1.0);
-      return t0 <= t1;
-   }
-   inline bool LinkWinPt(const V3 &c0, const V3 &m, const V3 &p, const double r, double &t0, double &t1)
-   {
-      const V3 w = c0 - p;
-      const double mm = m.Dot(m);
-      double rt[2], cand[2];
-      int nc = 0;
-      const int n = LinkQuadRoots(mm, 2.0 * w.Dot(m), w.Dot(w) - r * r, 0.0, rt);
-      for (int i = 0; i < n; i++)
-         if (rt[i] >= 0.0 && rt[i] <= 1.0)
-            cand[nc++] = rt[i];
-      return LinkWinFinish([&](const double t) { return (w + m * t).Length(); }, r, cand, nc, t0, t1);
-   }
-   inline bool LinkWinSeg(const V3 &c0, const V3 &m, const V3 &p, const V3 &q, const double r, double &t0, double &t1)
-   {
-      const V3 u = q - p;
-      const double L2 = u.Dot(u);
-      if (L2 <= 0.0)
-         return LinkWinPt(c0, m, p, r, t0, t1);
-      const V3 w0 = c0 - p, w1 = c0 - q;
-      const double mu = m.Dot(u), w0u = w0.Dot(u), mm = m.Dot(m), aMin = 1e-12 * mm;
-      const auto sOf = [&](const double t) { return (w0u + t * mu) / L2; };
-      double rt[2], cand[6];
-      int nc = 0;
-      int n = LinkQuadRoots(mm - mu * mu / L2, 2.0 * (w0.Dot(m) - w0u * mu / L2), w0.Dot(w0) - w0u * w0u / L2 - r * r, aMin, rt);   // the foot inside
-      for (int i = 0; i < n; i++)
-         if (rt[i] >= 0.0 && rt[i] <= 1.0 && sOf(rt[i]) >= 0.0 && sOf(rt[i]) <= 1.0)
-            cand[nc++] = rt[i];
-      n = LinkQuadRoots(mm, 2.0 * w0.Dot(m), w0.Dot(w0) - r * r, 0.0, rt);   // the end p
-      for (int i = 0; i < n; i++)
-         if (rt[i] >= 0.0 && rt[i] <= 1.0 && sOf(rt[i]) <= 0.0)
-            cand[nc++] = rt[i];
-      n = LinkQuadRoots(mm, 2.0 * w1.Dot(m), w1.Dot(w1) - r * r, 0.0, rt);   // the end q
-      for (int i = 0; i < n; i++)
-         if (rt[i] >= 0.0 && rt[i] <= 1.0 && sOf(rt[i]) >= 1.0)
-            cand[nc++] = rt[i];
-      return LinkWinFinish([&](const double t) { const V3 c = c0 + m * t; return (c - SegNearest(p, q, c)).Length(); }, r, cand, nc, t0, t1);
-   }
 
    // A tube's nodes (BarsTube's per-node arithmetic). S = R + rho. A joint at p: its point distance; a segment i: its foot
    // inside (0, 1) and the distance to its line. False where the read makes no node (d = S - dist <= 0, or dist <= 1e-12)
@@ -2995,41 +2912,6 @@ namespace RubberContact
       return over;
    }
 
-   // link_windows (rule T) on a triangle mesh, one copy (the static mesh, ContactSurfaceHost::LinkWindows; a translating mesh, SlideMesh::LinkWindows on the relative segment): each
-   // shared edge between two faces of the list L (nb's links), from its lower face, both faces with area, with the t in [0, 1] of the straight move c0 -> c1 where the edge is
-   // within r of the centre (LinkWinSeg, closed form). Pure SI; scratch per thread, capacity reused
-   inline void LinkWindowsMesh(const std::vector<SurfaceTri> &tris, const std::vector<std::array<int, 3>> &nb, const std::vector<int> &L, const V3 &c0, const V3 &c1, const double r,
-                               std::vector<LinkWindow> &out)
-   {
-      thread_local std::vector<uint32_t> mark;   // stamp: a face in the list
-      thread_local uint32_t stamp = 0;
-      if (mark.size() < tris.size())
-         mark.resize(tris.size(), 0u);
-      if (++stamp == 0)
-      {
-         std::fill(mark.begin(), mark.end(), 0u);
-         stamp = 1;
-      }
-      const V3 m = c1 - c0;
-      double t0, t1;
-      for (const int i : L)
-         mark[i] = stamp;
-      for (const int t : L)
-      {
-         const SurfaceTri &T = tris[t];
-         if (!T.area)
-            continue;
-         const V3 *v[3] = { &T.a, &T.b, &T.c };
-         for (int e = 0; e < 3; e++)
-         {
-            const int o = nb[t][e];
-            if (o <= t || mark[o] != stamp || !tris[o].area)
-               continue;
-            if (LinkWinSeg(c0, m, *v[e], *v[(e + 1) % 3], r, t0, t1))
-               out.push_back({ t, o, t0, t1 });
-         }
-      }
-   }
 
    // A triangle mesh with shared-edge neighbours (nb[t][e] the triangle across edge e = (v e, v e+1), -1 none; vid the welded vertex ids): the pieces are the pressed triangles
    // (a face's inside nearest point, or the deepest of its edges where the nearest point is on the rim) and the shared edges between two of them (the humps).

@@ -83,7 +83,7 @@ struct ContactMem
    double endDepth = -1.0, endHeld = 0.0;
    KeptRead kr;
    // contact identity 2b-1 (ContactIdentityDesign 5.5, brief_cidp2b1): a static surface's contacts with the ball at the cycle's last accepted step's end (GroupStep::Item::cl),
-   // formed and matched at events (ContactList); empty while not touching, and under contact_identity 0
+   // formed and matched at events (ContactList); empty while not touching
    std::vector<ContactList::Entry> cl;
 };
 
@@ -91,12 +91,9 @@ struct ContactMem
 // contact identity P1)
 struct SurfaceState
 {
-   // patch_friction (plan 2.1): the memory kept on pieces at the cycle's end (GroupStep::Item::pm), whether its last step had 2 or more friction groups, and the ball's centre then
+   // patch_friction (plan 2.1): the memory kept on pieces at the cycle's end (GroupStep::Item::pm) and the ball's centre then
    // (a ball found elsewhere at the next cycle's start was moved outside a step: the list is cleared)
    std::vector<RubberContact::PieceMem> pm;
-   bool pmMulti = false;
-   double pmEs = 0.0, pmEr = 0.0;   // pmMulti: the springs' energy summed over the groups (GroupStep::Item::pmEs)
-   bool pmLev = false;              // level_stiffness: pmEs, pmEr hold one group's springs at its level-form end stiffness (GroupStep::Item::pmLev)
    RubberContact::V3 pmC;
    KeptRead kr;                     // reads piece 4: this surface's last written read of the cycle, for the next cycle's start
    KeptHeld held;                   // step 3a piece 3: a fixed surface's held record (compact_contact), kept until an event
@@ -202,10 +199,6 @@ public:
    // the one its answer comes from (seg) and the pressed ones, each its nearest point's depth and normal; and the ridges of its pressed patches (rs). A surface with none: empty
    virtual void StepPieces(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, const RubberContact::V3 & /*c*/, int /*seg*/, const RubberContact::RidgeStart & /*rs*/,
                            std::vector<RubberContact::StepPiece> &out) const { out.clear(); }
-   // link_windows (rule T, to-do 1.33; runs/2026-11-23-link-rule brief_code.md 2): the links among the pieces of the ball's list (a mesh's shared edges, a tube's joints) pressed on the
-   // step's straight move c0 -> c1, each with its window (RubberContact::LinkWindow). A surface with none: empty
-   virtual void LinkWindows(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, const RubberContact::V3 & /*c0*/, const RubberContact::V3 & /*c1*/,
-                            std::vector<RubberContact::LinkWindow> &out) const { out.clear(); }
    virtual const RubberObjectSettings *Settings() const { return nullptr; }   // the step and rest settings of a surface that has them (rubber, wall, primitive, ramp, playfield, disc); null = none
    virtual bool IsFloor() const = 0;        // a surface a ball rests on: gravity acts in the contact's substeps while one is in the contact
    virtual bool GroupModel() const { return false; }   // a ball on it goes through the group step ([Rubbers] ring_model, GroupStepDesign 14)

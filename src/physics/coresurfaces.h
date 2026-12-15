@@ -45,7 +45,7 @@ namespace CoreSurf
    // 2 = also the geometry and feature checks (diagnostics only): sample points over each object, today's face distance against the held surface's and the features'
    inline int g_on = 1;
    inline bool g_built = false;   // the load's build ran (profiles noted after it are ignored)
-   // the engine reads each static mesh by its features (ContactSurfaceHost ProbeList, PushPieces, StepPieces, LinkWindows), its curved features (the cuts' rims, the mesh shapes) among them
+   // the engine reads each static mesh by its features (ContactSurfaceHost ProbeList, PushPieces, StepPieces), its curved features (the cuts' rims, the mesh shapes) among them
    // author shapes P1a (runs/2026-12-09-author-curves/brief_p1a.md): [Contact] mesh_curves as the table loaded: each static mesh's cylinders and cones built and logged (FindMeshShapes);
    // P1b (brief_p1b.md): the cylinders it can read take their faces' place (MarkMeshShapes)
    inline bool g_meshCurves = false;
@@ -444,7 +444,7 @@ namespace CoreSurf
       };
       std::vector<EdgeBend> bend;
       // build 3 (runs/2026-12-13-lead29/brief_b3.md): a hinge part's side table (HingeGroup::Part::BuildTables, in its body frame): partTable set (its pressed nodes and held links
-      // only under [Contact] pressed_all, as a rubber's); line, per edge: 1 a shared line (two touchable elements' common stretch: read in its hump role only, made wherever it presses,
+      // as a rubber's); line, per edge: 1 a shared line (two touchable elements' common stretch: read in its hump role only, made wherever it presses,
       // order 1, linked to its owners lineOwn (feature ids, -1 none)); nbOf, per feature: its two merge-tree neighbours (feature ids, -1 none; a wire its end joints, a joint its
       // first two wires: the old bars read's rule). All empty / false on every other table (their reads unchanged bit for bit)
       bool partTable = false;
@@ -5127,7 +5127,7 @@ namespace CoreSurf
    // the humps: the full read's node order); its role bits are a corner's and never read (FeatureReadHeld and the loops below take it by id range, i >= GrooveBase, before any
    // role). False (held cleared): no list
    // links (contact identity 2b-1 matching by adjacency, brief_cidp2b1m; optional): the held set's links, each held edge with each of its held regions and its held groove
-   // (P2b: FeatureLinkWindows' edge-groove link), and each held corner with each of its held edges, as read piece ids (kFeatPiece + id, smaller first, sorted;
+   // (P2b: the edge-groove link), and each held corner with each of its held edges, as read piece ids (kFeatPiece + id, smaller first, sorted;
    // ContactList::HeldLinks); cleared first, none where false
    inline bool HeldSetReach(const Object &o, const V3 &c0, const double R, const double reach, const std::vector<int> *const list, std::vector<int> &held,
                             std::vector<std::pair<int, int>> *const links = nullptr)
@@ -5233,7 +5233,7 @@ namespace CoreSurf
                   links->push_back({ kFeatPiece + ef.ra, kFeatPiece + i });
                if (ef.rb >= 0 && mark[(size_t)ef.rb] != 0)
                   links->push_back({ kFeatPiece + ef.rb, kFeatPiece + i });
-               if (const int g = ft.links.gEdge[(size_t)(i - NR)]; g >= 0 && mark[(size_t)(GB + g)] != 0)   // (P2b: a groove's rim or end edge to its held groove, as FeatureLinkWindows)
+               if (const int g = ft.links.gEdge[(size_t)(i - NR)]; g >= 0 && mark[(size_t)(GB + g)] != 0)   // (P2b: a groove's rim or end edge to its held groove)
                   links->push_back({ kFeatPiece + i, kFeatPiece + GB + g });
             }
             else if (role == kHeldCorner && i < GB)
@@ -5306,7 +5306,7 @@ namespace CoreSurf
       BuildFeatures(o);
       BuildFeatLinks(o);
    }
-   // surface bundle E: the static feature read's adapter (contactsurfacehost.cpp FeatureProbe, FeatureLinkWindows: one copy) for a translating mesh's object at its rest-frame
+   // surface bundle E: the static feature read's adapter (contactsurfacehost.cpp FeatureProbe: one copy) for a translating mesh's object at its rest-frame
    // centre, the object's own tree (no ball list)
    RubberContact::TubeProbe FeatureProbeShared(const Object &o, const RubberContact::BallSI &bs, const V3 &c, double rho, std::vector<RubberContact::TubeProbe> *out, bool startPressed,   // (startPressed: FeatureProbe's, StaticSurfaceDesign 11.3 rule c)
                                                const std::vector<int> *list = nullptr, const V3 &c0 = V3(), double r = 0.0);   // (step 2b: the ball's per-cycle list, complete within r of c0; nullptr: the tree)
@@ -5318,7 +5318,6 @@ namespace CoreSurf
    // (the push-out's R + reach; FeatureCandidates) its own nearest point q and distance by NearestOne (point = q, dist, normal (c - q) / dist as NearestOne gives it, delta = bs.R -
    // dist, grad 1); an edge that closes on itself (RubberContact::CurveClosedEdge) one per arc of kClosedArcs (CurveArcOf). No contact-law value; contactsurfacehost.cpp
    void FeaturePieces(const Object &o, const RubberContact::BallSI &bs, const V3 &c, const std::vector<int> *list, const V3 &c0, double r, std::vector<RubberContact::TubeProbe> &out);
-   void FeatureLinkWindowsShared(const Object &o, const V3 &c0, const V3 &c1, double r, std::vector<RubberContact::LinkWindow> &out);
    // build 3: the step-start entries' one code (contactsurfacehost.cpp FeatureStepPieces) for a part's table (a hinge side's, in its body frame) over ids (no region reach test)
    void FeatureStepPiecesShared(const Object &o, double R, const V3 &c, int seg, const RubberContact::RidgeStart &rs, const std::vector<int> *ids, std::vector<RubberContact::StepPiece> &out);
    inline char FeatKind(const Object &o, const int id) { return id < 0 ? '-' : id < (int)o.feat.regions.size() ? 'R' : id < (int)(o.feat.regions.size() + o.feat.edges.size()) ? 'E' : id < o.feat.GrooveBase() ? 'C' : id < o.feat.CurveBase() ? 'G' : 'K'; }

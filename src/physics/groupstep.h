@@ -54,7 +54,7 @@ extern void (*g_benchEndHook)();   // (VPX_EVAL_PROF, brief2: called by the benc
 
 namespace ContactSystem
 {
-   void NoticeRetired(const std::string &msg);   // contactsystem.cpp: one WARN and one on-screen notice per table start for each text (link_windows: a link order net)
+   void NoticeRetired(const std::string &msg);   // contactsystem.cpp: one WARN and one on-screen notice per table start for each text 
 }
 
 namespace GroupStep
@@ -257,18 +257,16 @@ namespace GroupStep
    {
       long lookups = 0, entries = 0, set = 0;
       long cidTouch = 0;   // contact_identity (piece 2a): steps set by a touching item's entry's predicted touch
-      // contact identity 2b-3 (contact_identity 1): FrictionGroups' calls and those on an item with contacts (target 0); accepted steps with contact groups, the groups summed and
+      // contact identity 2b-3: accepted steps with contact groups, the groups summed and
       // the most in one step; patches holding pieces of two contacts, pressed patches in none and the deepest (m); at the events (ContactListAccept) the books' springs: events,
       // those that rose, the largest rise (any match, J) and the losses booked (J)
-      long fgSlide = 0;   // part_contacts (brief_slides): FrictionGroups' calls on a translating mesh's item (one column, no spin)
-      long fgCalls = 0, fgCid = 0, cidSteps = 0, cidGroups = 0, cidGroupsMax = 0, cidTwo = 0, cidNone = 0, cidEvents = 0, cidRises = 0;
+      long cidSteps = 0, cidGroups = 0, cidGroupsMax = 0, cidTwo = 0, cidNone = 0, cidEvents = 0, cidRises = 0;
       double cidNoneD = 0.0, cidRiseMax = -1e300, cidLossJ = 0.0;
       // contact identity 2b-3b (brief_cidp2b3b): born groups (pressed patches in no contact, grouped among themselves) summed over the accepted steps with contact groups and the
       // most in one step, the steps with any; accepted steps whose contact groups ran on an empty list (a first touch); pressed start / end patches in no group (target 0) and
-      // middle ones (as FrictionGroups': a middle patch sharing no piece with a group); a born group's piece with no pressed node in its read (its surface unknown); start - end
-      // patch pairs of a born and a contact's patch sharing a piece (one group in FrictionGroups', two here); accepted
-      // steps whose Eval ran FrictionGroups on an item that had contacts or formed some at the step's end (target 0)
-      long cidBorn = 0, cidBornMax = 0, cidBornSteps = 0, cidFirst = 0, cidNoGroup = 0, cidNoGroupMid = 0, cidBornMiss = 0, cidBornShare = 0, fgFormed = 0;
+      // middle ones (a middle patch sharing no piece with a group); a born group's piece with no pressed node in its read (its surface unknown); start - end
+      // patch pairs of a born and a contact's patch sharing a piece (two groups here)
+      long cidBorn = 0, cidBornMax = 0, cidBornSteps = 0, cidFirst = 0, cidNoGroup = 0, cidNoGroupMid = 0, cidBornMiss = 0, cidBornShare = 0;
    };
    inline PieceStats pieceStats;
    // reads piece 1 counters (ReadsDesign 3, 4; always on, cheap; logged every 1000 contact cycles and at the table's end, ContactSystem): each caller's reads probed or taken
@@ -457,6 +455,26 @@ namespace GroupStep
       int seg = -1;            // a static surface's probe: the face or segment its answer comes from (-1 none), so its step-start entries can be built from a written result (Shape::StartEntries)
       double gapFloor = -1.0;  // >= 0: a read whose true gap is known to be at least this (a list's room: TubeProbe::gapFloor, a part's list); read by the far tests only (FarGap); -1 none
       bool off = false;        // the surface is switched off (not collidable, a drop target down, a body not read here, a twin): no gap to close (FarGap: infinite); a 'not there' read that is neither off nor floored is a fault
+      // part_contacts (brief_hinges2): the frame of the read's geometry as data (a hinge side's body frame at the read's angle; fOn false: the world's, every other read): its axes
+      // fx, fy, fz in world (a frame direction v is fx v.x + fy v.y + fz v.z in world), and fp the point (in the frame) the columns' point speeds V are taken at, so a column j moves
+      // a part point x at u_j(x) = V_j + W_j x (x - fp) (in world, x - fp turned); the patches' geometry (ga, gb) and the nodes' points in the frame, their normals world
+      bool fOn = false;
+      V3 fx, fy, fz, fp;
+      V3 ToWorld(const V3 &v) const { return fOn ? fx * v.x + fy * v.y + fz * v.z : v; }
+      V3 InFrame(const V3 &w) const { return fOn ? V3(w.Dot(fx), w.Dot(fy), w.Dot(fz)) : w; }
+      void TurnSlope(double D[3][3]) const   // a slope over the ball's centre in the frame (both sides) to world: F D F^T
+      {
+         if (!fOn)
+            return;
+         const double F[3][3] = { { fx.x, fy.x, fz.x }, { fx.y, fy.y, fz.y }, { fx.z, fy.z, fz.z } };
+         double T[3][3];
+         for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+               T[i][j] = F[i][0] * D[0][j] + F[i][1] * D[1][j] + F[i][2] * D[2][j];
+         for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+               D[i][j] = T[i][0] * F[j][0] + T[i][1] * F[j][1] + T[i][2] * F[j][2];
+      }
       Hit() {}
       Hit(const Hit &o) { *this = o; }
       Hit &operator=(const Hit &o)
@@ -499,6 +517,11 @@ namespace GroupStep
          delta = o.delta;
          gapFloor = o.gapFloor;   // (the far tests' saved gap: every copy of a read keeps its floor and its off state)
          off = o.off;
+         fOn = o.fOn;   // (part_contacts: the read's frame)
+         fx = o.fx;
+         fy = o.fy;
+         fz = o.fz;
+         fp = o.fp;
          n = o.n;
          reff = o.reff;
          curvDist = o.curvDist;
@@ -718,10 +741,8 @@ namespace GroupStep
       // ProbeStart's entries from a probe already made at c (h: Probe's answer there, its seg kept): the step-start read from a written result (reads piece 1); none here
       virtual void StartEntries(const V3 &, const double, Hit &) const {}
       virtual std::string Name() const { return std::string(); }   // diagnostics (VPX_GROUP_CLAMP_TRACE): its owner's name
-      // link_windows (rule T, to-do 1.33): a static surface's links pressed on the step's straight move c0 -> c1, each with its window (ContactSurface::LinkWindows); none by default
-      virtual void LinkWindows(const V3 & /*c0*/, const V3 & /*c1*/, std::vector<RubberContact::LinkWindow> &out) const { out.clear(); }
       // P3b pieces 2-3: a surface its part translates (SlideMesh): the ball's centre c in the surface's rest frame, its part's coordinates moved by move (the part's own, from its first;
-      // null = where they are). Its patch geometry is in that frame, so FrictionGroups, BLinGroup and LinkWindows take the centres there (LinkWindows: the relative segment). False: none
+      // null = where they are). Its patch geometry is in that frame, so the friction groups take the centres there. False: none
       virtual bool RestCentre(const V3 & /*c*/, const double * /*move*/, V3 & /*out*/) const { return false; }
       // a part's surface that never moves (a bumper's body, a disc turning about its own axis): the after-step check takes it as a fixed surface (brief_aftercheck rule 2); a static shape is fixed by its part < 0
       virtual bool FixedSurface() const { return false; }
@@ -899,11 +920,6 @@ namespace GroupStep
       // limit, else the phase law of the touch it lands as (rule 6): h <= sqrt(12 epsRest / A) / om at dE = max(squash at the arrival speed, static squash F(dE) = mRed a), om its
       // stiffness's rate, A = sqrt((va / om)^2 + (a / om^2)^2) the swing it lands with. false = today's rule (arrivals slower than vSteady and within d: the steady clock, rule 7)
       bool slowTouch = true;   // default on while tested
-      // contactIdentity ([Contact] contact_identity; ContactIdentityDesign 8, P0 RESULTS (f), piece 2a): a step ends when a static surface's held surface, or an edge shared by two
-      // of its pressed patches, starts pressing. true = a touching item's entries (Hit::en) take the untouched item's touch prediction (ChooseStep: predict(), 4.3), TouchEnd
-      // checks them; a piece that lets go ends no step (the law's push and friction limit fall continuously to 0 at depth 0, so it stays in its contact for the rest of the
-      // step harmlessly; user 2026-12-11); false = today (no prediction for a touching item's entries)
-      bool contactIdentity = true;   // default on while tested
       // softCut ([Contact] soft_cut, ContactSettings::softCut; here brief_planegrad): true = FillGroup's flat reference patch steps its depth by its own gradient length R.grad
       // (the depth's first order, the slope G.nD the group's Jacobian takes); false = today (length 1)
       bool softCut = true;   // default on while tested
@@ -915,9 +931,10 @@ namespace GroupStep
       // work (CompactOn); piece 2 (brief_held2.md): a fixed surface pressing nothing at the start
       // answers open with no read while the trial stays within its start gap (CompactBegin). false = today's reads
       bool compactContact = true;   // default on while tested (step 3a pieces 1, 2, 2b; DevelopmentRules 6)
-      // partContacts ([Contact] part_contacts, ContactSettings::partContacts; brief_slides): true = a translating mesh's item (one translating column, SlideMesh) takes contact
-      // identity's per-contact friction (cidF) and its contacts are formed and matched at events (ContactListAccept) in its rest frame (Shape::RestCentre); false = 793d562f7
-      bool partContacts = true;   // default on while tested
+      // levelSlope ([Contact] level_slope, ContactSettings::levelSlope; brief_hinges3): true = a group with 2+ pressed end patches takes the level form's own end-depth gradient
+      // (LevelSlope, FillGroup), and every contact but a ball pair (slope_fix's) takes its push's Newton column from the end depth's gradient g1 (brief_hinges4);
+      // false = the deepest end patch's alone, the column gm (0ed00a6b5)
+      bool levelSlope = true;   // default on while tested
       // hitEvent ([Contact] hit_event; runs/2026-11-23-long-step/design.md 3.11 F1-F4): a predicted touch ends the group step at gap 0 (ChooseStep, TouchEnd); its hit is stepped
       // through as an event (EventRun: the whole group at tc / hitPoints per point, no step choice inside, a touch inside landed on its point and joined) until every member is open
       // or lasting; hit or lasting judged only at touches and event ends (JudgeItem); an open contact sets a step only by its predicted touch, a closed one by no clock.
@@ -1539,16 +1556,13 @@ namespace GroupStep
       RubberContact::SlipMem sm;      // friction_edge: the one-group stretch's grip / slip record of the last accepted step (KinkDesign 4d; the pieces' own in pm); none: default
       RubberContact::RollAngle ra;    // the rolling and twist springs' angles (roll_model 1)
       std::vector<RubberContact::PieceMem> pm;   // patch_friction (plan 2.1): the memory kept on the pieces pressed at the last accepted step's end (each its patch group's)
-      bool pmMulti = false;                      // that step had 2 or more friction groups: the next step reads its memory from pm, not xi / ra
-      double pmEs = 0.0, pmEr = 0.0;             // pmMulti: the springs' stored energy, the sum over its groups (shear; rolling and twist), J: the book's (ShearE, RollE)
       bool kStored = false;                      // plan 2.4's memory rule: xi, ra were stored at kt1, kr1, kw1 (the last accepted step's one friction group's end stiffness)
       double kt1 = 0.0, kr1 = 0.0, kw1 = 0.0;
       double kReff = 0.0;                        // (diagnostics: the contact's reff when kt1 .. were stored)
-      bool pmLev = false;                        // level_stiffness: that step had one friction group on the level form (B-lin): pmEs, pmEr hold its springs at its end stiffness
       std::vector<ContactList::Entry> cl;        // contact identity 2b-1: a fixed static surface's contacts at the last accepted step's end (ContactListAccept; ContactMem::cl between cycles)
       // the springs' stored energy the books read (J): contact identity 2b-3, an item with contacts (cl): theirs, each at the stiffness its memory was stored at (ContactList::StoredE)
-      double ShearE(const double d) const { return !cl.empty() ? ContactList::StoredE(cl, false) : pmMulti || pmLev ? pmEs : 0.5 * Kt(d) * xi.Dot(xi); }
-      double RollE(const double d) const { return !cl.empty() ? ContactList::StoredE(cl, true) : pmMulti || pmLev ? pmEr : 0.5 * Kr(d) * ra.th.Dot(ra.th) + 0.5 * Ktw(d) * ra.tw * ra.tw; }
+      double ShearE(const double d) const { return !cl.empty() ? ContactList::StoredE(cl, false) : 0.5 * Kt(d) * xi.Dot(xi); }
+      double RollE(const double d) const { return !cl.empty() ? ContactList::StoredE(cl, true) : 0.5 * Kr(d) * ra.th.Dot(ra.th) + 0.5 * Ktw(d) * ra.tw * ra.tw; }
       // [Contact] the elastic seam (multi-contact piece 1): the contact's stored energy at a place of the ball, V of its depth. The energy books read it here.
       double Energy(const Hit &h) const { return V(h.delta); }
       // the stiffness slot k: the held kH (dk/dc = 0), read through here so a later piece can give it a law of its own. No reader yet. (An accessor, not a field:
@@ -3102,7 +3116,7 @@ namespace GroupStep
       {
          static const char *const nm[epN] = { "ChooseStep", "capStep(owner)", "Step:pre+attempt-loop", "Solve:own", "Step:end-checks(touch/stop/spring)", "Step:stop-search",
             "BeginAttempt", "Accept", "SolveLinear", "Eval:pre-loop", "item:head/out-of-reach", "item:ProbeMove(end+mid)", "item:open-test(probed,not touching)",
-            "item:setup(coords)", "item:Elastic(normal law: Hertz,levels,bend,terms)", "item:damping+N", "item:patch-groups(FrictionGroups,B-lin,links,memory)",
+            "item:setup(coords)", "item:Elastic(normal law: Hertz,levels,bend,terms)", "item:damping+N", "item:patch-groups(groups,memory)",
             "item:push F", "item:tangential(Mindlin+Coulomb,F/M)", "item:contact/history trace", "item:rolling+twist", "item:group store", "item:patch post(pmEnd,memory,check,end pieces)",
             "item:massless cols+clamp trace", "item:Jacobian rows", "Eval:post-loop(massless E,carried)", "Eval:parts' own Eval", "Eval:residual rows+rest",
             "probe:head(Probe(item) wrapper,ProbeSeg clears,part probe)", "probe:near lookup(FinderInside,FinderTable,NearLists)", "probe:face distance loop(ProbeTriangles)",
@@ -3599,7 +3613,7 @@ namespace GroupStep
                const Hit &hp = *w;
                e += item[k].Energy(hp) + item[k].ShearE(hp.delta);
                if (set.rollModel == 1)
-                  e += item[k].RollE(hp.delta);   // (rolling and twist as the step stored them: pmMulti / pmLev, pmEr)
+                  e += item[k].RollE(hp.delta);   // (rolling and twist as the step stored them)
             }
          for (int p = 0; p < np; p++)
             e += part[p]->Energy(ball, nb);
@@ -3721,7 +3735,7 @@ namespace GroupStep
       // the trial: a = ball a's move since the freeze (a pair: less ball b's), dq_j each column's coordinate move in the trial (qT: a point is one accepted step, so the move
       // since the freeze is the trial's own), pm = sum V_j dq_j the surface point's move.
       // delta += grad (-n . a + sum slope_j dq_j); a term += -n_t . a + slope_t dq_0; a peak, the single peak, a patch (times its grad) and a piece
-      // += n . (pm - a). n, grad, reff, columns, term normals and ids, patch and piece geometry and ids kept as at the freeze (the same pieces for LinkUnion, patch_friction)
+      // += n . (pm - a). n, grad, reff, columns, term normals and ids, patch and piece geometry and ids kept as at the freeze (the same pieces for patch_friction)
       void FrozenShift(const int k, const Ball *bs, const double *qT, Hit &h) const
       {
          const EvFrozen &fz = evFz[(size_t)k];
@@ -3859,8 +3873,6 @@ namespace GroupStep
          it.sm = RubberContact::SlipMem();
          it.ra = RubberContact::RollAngle();
          it.pm.clear();
-         it.pmMulti = false;
-         it.pmLev = false;
          it.kStored = false;
          for (ContactList::Entry &c : it.cl)   // (contact identity 2b-3: the contacts' springs, booked above, let go)
             ContactList::Release(c);
@@ -4101,8 +4113,6 @@ namespace GroupStep
             }
             it.sm = RubberContact::SlipMem();   // (friction_edge: no record from the local state)
             it.pm.clear();
-            it.pmMulti = false;
-            it.pmLev = false;
             it.kStored = false;
          }
          stamp++;
@@ -4204,7 +4214,7 @@ namespace GroupStep
                   lhNearD.push_back(hp.delta);
                   continue;
                }
-               if (!LhFlat(it, hp) || it.pmMulti || it.pmLev)
+               if (!LhFlat(it, hp))
                   return leave(ts.lhLeftShape);
                if (S.nc >= kC)
                   return leave(ts.lhLeftMany);
@@ -4791,8 +4801,6 @@ namespace GroupStep
             }
             it.sm = RubberContact::SlipMem();   // (friction_edge: no record from the local state)
             it.pm.clear();
-            it.pmMulti = false;
-            it.pmLev = false;
             it.kStored = false;
          }
          stamp++;
@@ -4929,8 +4937,6 @@ namespace GroupStep
                {
                   if (k != kp)
                      return leave(ts.lhLeftGroup);
-                  if (it.pmMulti || it.pmLev)
-                     return leave(ts.lhLeftShape);
                   if (P.nc >= kC)
                      return leave(ts.lhLeftMany);
                   if (!add(k, hp, lhNew[(size_t)k] || (it.touching && !it.lasting)))
@@ -4946,7 +4952,7 @@ namespace GroupStep
                   lhNearD.push_back(hp.delta);
                   continue;
                }
-               if (!LhFlat(it, hp) || it.pmMulti || it.pmLev)
+               if (!LhFlat(it, hp))
                   return leave(ts.lhLeftShape);
                if (P.nc >= kC)
                   return leave(ts.lhLeftMany);
@@ -5722,7 +5728,7 @@ namespace GroupStep
       }
       // After Configure: a part's own contact goes on as it was kept (stretch, memory); touching where its depth is above 0
       void SetShapeItem(const int k, const V3 &xi, const RubberContact::RollAngle &ra = RubberContact::RollAngle(), const std::vector<RubberContact::PieceMem> *pm = nullptr,
-                        const bool pmMulti = false, const Hit *const kept = nullptr,   // reads piece 4: the item's valid kept read from the last cycle (null: none)
+                        const Hit *const kept = nullptr,   // reads piece 4: the item's valid kept read from the last cycle (null: none)
                         CompactRec *const held = nullptr,   // step 3a piece 3: a fixed surface's kept held record (SurfaceState::held), bound to item k; null: the group's own
                         const RubberContact::SlipMem *const sm = nullptr)   // friction_edge: the stretch's kept grip / slip record (null: none)
       {
@@ -5737,8 +5743,6 @@ namespace GroupStep
             it.pm = *pm;
          else
             it.pm.clear();
-         it.pmMulti = pm != nullptr && pmMulti;
-         it.pmLev = false;   // (level_stiffness: the caller restores it with the piece memory)
          it.kStored = false;
          if (kept != nullptr)   // reads piece 4 (ReadsDesign 2): every input of the read unchanged since the last Accept: its result, and the step's start takes it
          {
@@ -5763,8 +5767,6 @@ namespace GroupStep
             it.sm = RubberContact::SlipMem();
             it.ra = RubberContact::RollAngle();
             it.pm.clear();
-            it.pmMulti = false;
-            it.pmLev = false;
             it.kStored = false;
          }
       }
@@ -6061,13 +6063,13 @@ namespace GroupStep
          CpCount(nFeat, (long long)r.held.size(), "held features in the records built (sum, humps included)", pfMs);
       }
       // compact_contact: item k's reads at this move were compact: a held record of one region alone in the cycle's reach (role 0, CoreSurf::kHeldRegion), both reads held this Eval (heldNow), the
-      // item's last step with one friction group (!pmMulti): one patch, one piece at the start, end and middle, so one friction group and no patch work (heldplan 3e)
+      // item's last step with one friction group: one patch, one piece at the start, end and middle, so one friction group and no patch work (heldplan 3e)
       bool CompactOn(const int k) const
       {
          if (!set.compactContact)
             return false;
          const CompactRec &r = Rec(k);
-         return r.on && r.heldNow && !r.hinge && r.held.size() == 1 && (r.held[0] & 3) == 0 && !item[k].pmMulti && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on);   // (brief_wireB: a hinge's quad is not read by its plane)
+         return r.on && r.heldNow && !r.hinge && r.held.size() == 1 && (r.held[0] & 3) == 0 && !(eventMode && k < (int)evFz.size() && evFz[(size_t)k].on);   // (brief_wireB: a hinge's quad is not read by its plane)
       }
       // a probe's resets of a kept and reused hit (Probe's, and the held read's before it writes)
       static void ProbeClear(Hit &hp)
@@ -6992,7 +6994,7 @@ namespace GroupStep
                // an untouched item's surface takes (predict(), 4.3 within d). A pressed piece that lets go ends no step (user 2026-12-11, brief cidp2a4): the law's push and its
                // friction limit mu N both fall continuously to 0 at depth 0, so a piece that comes out mid-step stays in its contact for the rest of the step with no force and
                // no jump. hit_event keeps its per-object events (none of this under it)
-               const bool cid = set.contactIdentity && !ev && it.touching && e >= 0;
+               const bool cid = !ev && it.touching && e >= 0;
                const int tpKind = !tpOn || (it.touching && !cid) ? -1 : it.b >= 0 ? tkPair : it.s < 0 || shape[it.s] == nullptr ? -1 : shape[it.s]->part >= 0 ? tkPart : nq == 0 ? tkFixed : -1;
                const double *const qAcc = tpKind == tkPart && nq > 0 ? PartAccel(shape[it.s]->part) : nullptr;
                // the root rule for one touch (gap, closing speed v, closing acceleration a): false = not an event (J5, J7; slowTouch: J5 alone); d the law's squash at the arrival speed, t the root
@@ -7523,7 +7525,6 @@ namespace GroupStep
          bool evLandTried = false;   // (hit_event F3: a point's landing is tried once)
          nHalveDiag = 0;
          joinRounds = 0;
-         lwCuts = 0;
          failContactBuf.clear();
          struct AtGuard { ~AtGuard() { touchStats.AtFlush(false); } } atGuard;   // (counters: a Step left without Accept throws its attempts)
          touchStats.AtFlush(false);
@@ -7548,11 +7549,6 @@ namespace GroupStep
                      nextCause = TouchStats::kCFreed;
                      continue;
                   }
-               }
-               if (LinkOrderCut(h))   // the link windows: the links' time order feeds an end patch less than the union: the step is too long
-               {
-                  nextCause = TouchStats::kCLink;
-                  continue;
                }
                const int backsAll = tcBacks + spBacks + sgBacks;   // (the step's go-backs so far: the traces' column 8)
                double hSg = 0.0;   // (design 3.8f: a left-out spring's go-back, 0 none)
@@ -8331,11 +8327,9 @@ namespace GroupStep
          V3 xi1;
          RubberContact::RollAngle ra1;   // the rolling and twist springs' end angles (roll_model 1)
          double normalLoss = 0.0, slip = 0.0, shearDamp = 0.0, twist = 0.0, roll = 0.0;
-         double pmEs = 0.0, pmEr = 0.0;   // patch_friction, 2 or more groups: the springs' end energy summed over the groups (Item::pmEs)
          bool kStored = false;            // plan 2.4: one friction group: its end stiffness kt1, kr1, kw1 (Item::kStored)
          double kt1 = 0.0, kr1 = 0.0, kw1 = 0.0, kReff = 0.0;
          double memLossS = 0.0, memLossR = 0.0;   // patch_friction: the memory rule's loss booked in e.slip, e.roll (shear; rolling and twist), J
-         bool pmLev = false;              // level_stiffness, one group on the level form: pmEs, pmEr are its springs' end energy at the level form's end stiffness (Item::pmLev)
          double ut2 = 0.0, ftTr = 0.0, lim = 0.0;   // diagnostics, never read by the step: the mid-step slip speed squared (m2/s2), the trial friction force and mu N (N)
          // friction_edge (never read by the step): this Eval's slip losses below 0 (energy made: should not happen), J; grip groups over mu N trimmed, their excess (|Ft| - mu N) h (N s);
          // groups past the item's slots (kEG)
@@ -8466,21 +8460,18 @@ namespace GroupStep
          V3 mD;
          double gmM[3 + 7] = {};
          bool touching = false;
-         RubberContact::SlipMem sm, smEnd;   // friction_edge: the group's record read (the item's, or GroupMemory's first piece found; none: default) and written (this Eval's end)
-         int trCmn = -1, trFound = -1;   // (VPX_PATCH_TRACE: hm patches sharing a piece with the group (0: its reference plane); GroupMemory's start patches found in it.pm (-1 not called, -2 not touching))
+         RubberContact::SlipMem sm, smEnd;   // friction_edge: the group's record read (the item's, or the contact's; none: default) and written (this Eval's end)
+         int trCmn = -1, trFound = -1;   // (VPX_PATCH_TRACE: hm patches sharing a piece with the group (0: its reference plane); CidMemory's found (-1 not called, -2 not touching))
          // results
          V3 Ft, xi0, xi1, ut, FsTr, rA, rB, wr, wtR, mhR;
          V3 rlD1;                         // fix2b piece 1b: the rolling torque's change with the end depth, dMr/dd1 (roll_model 1; several groups: the group's own d1; 0 on B-lin)
-         M3 rlD1M;                        // B-lin (level_stiffness): the rolling torque's change with the ball's end position, dMr/dc1 (row k = Mr_k, column j = c1_j); rlD1 0
          M3 RmS;
          RubberContact::RollAngle ra1;
          double kS = 0.0, kSp = 0.0, ctSp = 0.0, k0 = 0.0, k1 = 0.0, ct = 0.0, limS = 0.0, flTr = 0.0, kTw = 0.0, kkTw = 0.0, sRo = 0.0, rhoR = 0.0, wlR = 0.0;
          double twD1 = 0.0, twA = 0.0, twN = 0.0, twF = 0.0, limN = 0.0, limF = 0.0, twM = 0.0, twLim = 0.0;
          int twSt = 0;
          bool slipping = false, rollS = false;
-         bool blin = false;               // level_stiffness: the group's stiffness from B-lin (blS): its slopes in the end position are the vectors below, kSp, ctSp, twD1 0
-         V3 kSpV, ctSpV, twD1V;           // dkS/dc1, dct/dc1, dMw/dc1 (sticking twist) (B-lin: per piece, MeanSlope times its end gradient -n_i)
-         double kr1L = 0.0, kw1L = 0.0;   // B-lin: the rolling and twist stiffness at the end (the level form's; k1 the shear's)
+         V3 kSpV, ctSpV;                  // dkS/dc1, dct/dc1 (a ring node's: ringG)
          double ks = 0.0, krs = 0.0, kws = 0.0;      // plan 2.4: the stiffness its memory was stored at (shared at a split, summed at a join), 0 none
          V3 Vg;                                      // P3: a rotating column's point speed at the group's own point, V_m + W x (x_g - x_m) (several groups only)
          double k0p = 0.0, kr0p = 0.0, kw0p = 0.0;   // (its start stiffness, as the block takes it: for the split's shares)
@@ -8505,7 +8496,7 @@ namespace GroupStep
       std::vector<FG> fgS;                                   // (Eval's scratch, capacity reused)
       std::vector<int> fgEnd;                                // each end patch's group (-1 not pressed)
       std::vector<std::vector<RubberContact::PieceMem>> pmEnd;   // per item: the last Eval's end pieces with their group's memory (Accept writes it to the item)
-      std::vector<signed char> pmEndOn;                      // per item: 0 not this path, 1 one group, 2 two or more
+      std::vector<signed char> pmEndOn;                      // per item: 0 not this path, 1 one group (compact_contact)
       // diagnostics VPX_PATCH_TRACE=t0-t1 (engine ms, read once): inside the window, one log line per Eval of a patch_friction contact (PTEV: each friction group's start and end
       // pieces, depths, load, stick/slip, memory found, stretch) and one per start patch with none of its pieces in it.pm (PTMISS); 400 lines in all. Outside: a bool test only
       static bool PatchTraceWin(const uint32_t ms)
@@ -8521,9 +8512,6 @@ namespace GroupStep
       int trRound = 0, trFd = 0;             // (VPX_PATCH_TRACE: the solve's round; 1 inside NumericJacobian)
       long trAtt = 0;                        // (VPX_PATCH_TRACE: attempts started)
       static std::string TraceIds(const Hit &hh, const HitPatch &P) { std::string s; char b[24]; for (int q = 0; q < P.pn; q++) { snprintf(b, sizeof b, "%s%d", q ? "," : "", hh.pc[P.p0 + q]); s += b; } return s; }
-      static std::string TracePmIds(const std::vector<RubberContact::PieceMem> &v) { std::string s; char b[24]; for (size_t q = 0; q < v.size(); q++) { snprintf(b, sizeof b, "%s%d", q ? "," : "", v[q].id); s += b; } return s; }
-      std::vector<signed char> pmEndJoin, pmEndSplit;        // per item: the last Eval's groups with more start than end patches (join), more end than start (split)
-      int fgJoins = 0, fgSplits = 0;                         // FrictionGroups' last call: its joins and splits
       // patch_friction counters (running totals logged at 1, 2, 4, ...; the bench never closes the table): Evals with 2+ groups, joins, splits, memory pieces dropped unpressed
       static void PfCount(std::atomic<long long> &n, const long long add, const char *what, const unsigned ms)
       {
@@ -9615,254 +9603,6 @@ namespace GroupStep
                   return true;
          return false;
       }
-      // patch_friction (plan 2.5 C1/C2): the step's friction groups: the start (h0) and end (h1) patches pressed there, linked by shared pieces. Per group: d0, d1 its start's and
-      // end's depth (several patches: the level form's one depth (sum d^2.5)^0.4); at the middle the hm patches that share a piece with it, else its reference patch's plane (its
-      // deepest end patch, else start patch; a face's depth is linear in the centre: d + grad n . (c - c_ref)); the end gradient from the reference. Returns the count; fgEnd[j],
-      // gStart[i] the group of end patch j, start patch i (-1 not pressed). The memory is read by GroupMemory.
-      // link_windows (rule T, to-do 1.33; runs/2026-11-23-link-rule brief_code.md, rule_t.py, check2_out.txt). The gate: windows are needed only when the start has 2 or more
-      // pressed patches, or a pressed start or end patch shares no piece with a pressed patch at the other end
-      static bool LinkGate(const Hit &h0, const Hit &h1)
-      {
-         int p0 = 0;
-         for (int i = 0; i < h0.npat; i++)
-            p0 += h0.pat[i].d > 0.0 ? 1 : 0;
-         if (p0 >= 2)
-            return true;
-         for (int i = 0; i < h0.npat; i++)
-            if (h0.pat[i].d > 0.0)
-            {
-               bool any = false;
-               for (int j = 0; j < h1.npat && !any; j++)
-                  any = h1.pat[j].d > 0.0 && SharePiece(h0, h0.pat[i], h1, h1.pat[j]);
-               if (!any)
-                  return true;
-            }
-         for (int j = 0; j < h1.npat; j++)
-            if (h1.pat[j].d > 0.0)
-            {
-               bool any = false;
-               for (int i = 0; i < h0.npat && !any; i++)
-                  any = h0.pat[i].d > 0.0 && SharePiece(h0, h0.pat[i], h1, h1.pat[j]);
-               if (!any)
-                  return true;
-            }
-         return false;
-      }
-      // the step's pieces (the patches' of h0, h1, hm and the windows' ends; lwIds sorted, unique) and their components (lwPar: union-find); the windows (lwS) with their ends' places
-      // (lwA, lwB). Per item, the last Eval's order check: lwCut[k] the fraction of the step to cut at (> 0), -1 none, -2 rule T's feed differs from the union's with no cut point;
-      // lwAdd[k] the start-end patch links the windows added beyond shared pieces. Scratch of Eval, capacity reused
-      std::vector<int> lwIds, lwPar, lwA, lwB, lwOrd, lwP2;
-      std::vector<RubberContact::LinkWindow> lwS;
-      std::vector<uint64_t> lwSet, lwU, lwFT, lwFU;
-      std::vector<double> lwCut;
-      std::vector<int> lwAdd;
-      int lwCuts = 0;   // the order cuts of this step (Step)
-      static constexpr int kLinkCuts = 4;
-      int LwIx(const int id) const { return (int)(std::lower_bound(lwIds.begin(), lwIds.end(), id) - lwIds.begin()); }
-      int LwFind(int x) { while (lwPar[x] != x) x = lwPar[x] = lwPar[lwPar[x]]; return x; }
-      int LwRoot(const Hit &h, const HitPatch &P) { return P.pn > 0 ? LwFind(LwIx(h.pc[P.p0])) : -1; }   // a patch's component (-1: no pieces)
-      bool LwIn(const Hit &h, const HitPatch &P, const int root)   // a piece of P in the component root
-      {
-         for (int q = 0; root >= 0 && q < P.pn; q++)
-            if (LwFind(LwIx(h.pc[P.p0 + q])) == root)
-               return true;
-         return false;
-      }
-      // the counters (always on; running totals logged at 1, 2, 4, ...: the bench never closes the table)
-      static void LwCount(std::atomic<long long> &n, const long long add, const char *what, const unsigned ms)
-      {
-         if (add <= 0)
-            return;
-         const long long was = n.fetch_add(add), c = was + add;
-         if (was == 0 || (c ^ was) > was)
-            PLOGI << "link_windows: " << c << " " << what << " (table time " << ms << " ms)";
-      }
-      struct LinkStats
-      {
-         std::atomic<long long> gated { 0 }, windows { 0 }, added { 0 }, cuts { 0 }, nets { 0 };
-      };
-      static LinkStats &LinkCounters()
-      {
-         static LinkStats s;
-         return s;
-      }
-      // the union rule (brief 3): the piece components through each pressed start and end patch's own pieces and every windowed link; a start and an end patch in one component are
-      // one group. Then the order check (brief 4): rule T's forward sweep (rule_t.py rule_T: each start patch's pieces seeded with it; at each window's t_in in time order the
-      // component of the links active then takes the union of its pieces' sets); an end patch fed by fewer start patches than the union's: the cut point in its component
-      template <class Join> void LinkUnion(const Hit &h0, const Hit &h1, const Hit &hm, const V3 &c0, const V3 &c1, const int k, const Join &join)
-      {
-         const int n0 = h0.npat, n1 = h1.npat;
-         lwS.clear();
-         const Shape *const sh = shape[item[k].s];
-         if (sh != nullptr)
-         {
-            sh->LinkWindows(c0, c1, lwS);
-         }
-         LinkStats &ls = LinkCounters();
-         LwCount(ls.gated, 1, "gated Evals", pfMs);
-         LwCount(ls.windows, (long long)lwS.size(), "link windows computed", pfMs);
-         lwIds.clear();
-         for (const Hit *hh : { &h0, &h1, &hm })
-            for (int q = 0; q < hh->npc; q++)
-               lwIds.push_back(hh->pc[q]);
-         for (const RubberContact::LinkWindow &w : lwS)
-         {
-            lwIds.push_back(w.a);
-            lwIds.push_back(w.b);
-         }
-         std::sort(lwIds.begin(), lwIds.end());
-         lwIds.erase(std::unique(lwIds.begin(), lwIds.end()), lwIds.end());
-         const int nPc = (int)lwIds.size();
-         lwPar.resize(nPc);
-         for (int x = 0; x < nPc; x++)
-            lwPar[x] = x;
-         const auto unite = [&](const int a, const int b) { lwPar[LwFind(a)] = LwFind(b); };
-         for (const Hit *hh : { &h0, &h1 })   // a pressed patch's pieces are joined (one patch)
-            for (int p = 0; p < hh->npat; p++)
-            {
-               const HitPatch &P = hh->pat[p];
-               if (P.d > 0.0)
-                  for (int q = 1; q < P.pn; q++)
-                     unite(LwIx(hh->pc[P.p0]), LwIx(hh->pc[P.p0 + q]));
-            }
-         const int nw = (int)lwS.size();
-         lwA.resize(nw);
-         lwB.resize(nw);
-         for (int w = 0; w < nw; w++)
-         {
-            lwA[w] = LwIx(lwS[w].a);
-            lwB[w] = LwIx(lwS[w].b);
-            unite(lwA[w], lwB[w]);
-         }
-         if ((int)lwAdd.size() <= k)
-            lwAdd.resize(k + 1, 0);
-         if ((int)lwCut.size() <= k)
-            lwCut.resize(k + 1, -1.0);
-         lwAdd[k] = 0;
-         for (int i = 0; i < n0; i++)
-            if (h0.pat[i].d > 0.0)
-            {
-               const int ri = LwRoot(h0, h0.pat[i]);
-               for (int j = 0; j < n1; j++)
-                  if (h1.pat[j].d > 0.0 && ri >= 0 && LwRoot(h1, h1.pat[j]) == ri)
-                  {
-                     join(i, n0 + j);
-                     if (!SharePiece(h0, h0.pat[i], h1, h1.pat[j]))
-                        lwAdd[k]++;
-                  }
-            }
-         // the order check: rule T's feed per pressed end patch against the union's (bit i: start patch i)
-         if (n0 == 0 || n1 == 0)
-            return;
-         const int nWd = (n0 + 63) / 64;
-         lwSet.assign((size_t)nPc * nWd, 0u);
-         for (int i = 0; i < n0; i++)
-         {
-            const HitPatch &P = h0.pat[i];
-            if (P.d > 0.0)
-               for (int q = 0; q < P.pn; q++)
-                  lwSet[(size_t)LwIx(h0.pc[P.p0 + q]) * nWd + i / 64] |= 1ull << (i % 64);
-         }
-         lwOrd.resize(nw);
-         for (int w = 0; w < nw; w++)
-            lwOrd[w] = w;
-         std::sort(lwOrd.begin(), lwOrd.end(), [&](const int a, const int b) { return lwS[a].t0 < lwS[b].t0 || (lwS[a].t0 == lwS[b].t0 && a < b); });
-         lwP2.resize(nPc);
-         lwU.resize(nWd);
-         const auto find2 = [&](int x) { while (lwP2[x] != x) x = lwP2[x] = lwP2[lwP2[x]]; return x; };
-         for (const int w : lwOrd)
-         {
-            const double t = lwS[w].t0;
-            for (int x = 0; x < nPc; x++)
-               lwP2[x] = x;
-            for (int v = 0; v < nw; v++)   // the links active at t
-               if (lwS[v].t0 <= t && t <= lwS[v].t1)
-                  lwP2[find2(lwA[v])] = find2(lwB[v]);
-            const int r = find2(lwA[w]);
-            std::fill(lwU.begin(), lwU.end(), 0u);
-            for (int x = 0; x < nPc; x++)
-               if (find2(x) == r)
-                  for (int b = 0; b < nWd; b++)
-                     lwU[b] |= lwSet[(size_t)x * nWd + b];
-            for (int x = 0; x < nPc; x++)
-               if (find2(x) == r)
-                  for (int b = 0; b < nWd; b++)
-                     lwSet[(size_t)x * nWd + b] = lwU[b];
-         }
-         lwFT.resize(nWd);
-         lwFU.resize(nWd);
-         for (int j = 0; j < n1; j++)
-         {
-            const HitPatch &E = h1.pat[j];
-            if (E.d <= 0.0)
-               continue;
-            std::fill(lwFT.begin(), lwFT.end(), 0u);
-            std::fill(lwFU.begin(), lwFU.end(), 0u);
-            for (int q = 0; q < E.pn; q++)
-               for (int b = 0; b < nWd; b++)
-                  lwFT[b] |= lwSet[(size_t)LwIx(h1.pc[E.p0 + q]) * nWd + b];
-            const int rj = LwRoot(h1, E);
-            for (int i = 0; i < n0; i++)
-               if (h0.pat[i].d > 0.0 && rj >= 0 && LwRoot(h0, h0.pat[i]) == rj)
-                  lwFU[i / 64] |= 1ull << (i % 64);
-            if (lwFT == lwFU)
-               continue;
-            // the cut (rule_t.py): in the end patch's union component, the earliest t_out of a link before a later t_in there; the cut point is the middle between that t_out and the
-            // next t_in in the component
-            double tOut = 2.0;
-            for (int w = 0; w < nw; w++)
-               if (LwFind(lwA[w]) == rj)
-                  for (int v = 0; v < nw; v++)
-                     if (LwFind(lwA[v]) == rj && lwS[v].t0 > lwS[w].t1)
-                     {
-                        tOut = std::min(tOut, lwS[w].t1);
-                        break;
-                     }
-            if (tOut > 1.0)
-            {
-               if (lwCut[k] < 0.0)
-                  lwCut[k] = -2.0;
-               continue;
-            }
-            double tNext = 2.0;
-            for (int v = 0; v < nw; v++)
-               if (LwFind(lwA[v]) == rj && lwS[v].t0 > tOut)
-                  tNext = std::min(tNext, lwS[v].t0);
-            const double cut = 0.5 * (tOut + tNext);
-            if (cut > 0.0 && (lwCut[k] < 0.0 || cut < lwCut[k]))
-               lwCut[k] = cut;
-         }
-      }
-      // the order check after a step solves (brief 4; the solve's last Eval is at its answer): the earliest cut of any gated item; true = h cut to it, solve again. Past kLinkCuts cuts,
-      // or a difference with no cut point: the step is taken with the union (its groups only merge: energy can only fall), counted, and told (WARN and a notice once per table start)
-      bool LinkOrderCut(double &h)
-      {
-         double cut = 2.0;
-         int kc = -1, kn = -1;
-         for (int k = 0; k < (int)lwCut.size() && k < ni; k++)
-            if (lwCut[k] > 0.0 && lwCut[k] < cut)
-            {
-               cut = lwCut[k];
-               kc = k;
-            }
-            else if (lwCut[k] == -2.0 && kn < 0)
-               kn = k;
-         if (kc >= 0 && lwCuts < kLinkCuts && cut < 1.0)
-         {
-            h *= cut;
-            lwCuts++;
-            LwCount(LinkCounters().cuts, 1, "order cuts", pfMs);
-            return true;
-         }
-         const int kw = kc >= 0 ? kc : kn;
-         if (kw < 0)
-            return false;
-         LwCount(LinkCounters().nets, 1, "order nets (steps taken with the union)", pfMs);
-         const Shape *const sh = shape[item[kw].s];
-         ContactSystem::NoticeRetired("link order net: " + (sh != nullptr ? sh->Name() : std::string("?"))
-                                      + ": a step's friction groups taken with the union of its links (rule T's order still differed after 4 cuts, or had no cut point; the link windows)");
-         return false;
-      }
       // the turning term (to-do 69-71): a piece's own normal slope over the ball's centre, 3 x 3, n = (c - its nearest point) / r: a line piece of unit axis t
       // (I - n n^T - t t^T) / r, a point (t 0) (I - n n^T) / r, a plane (r 0) 0
       static void PieceDn(const V3 &n, const V3 &t, const double r, double D[3][3])
@@ -9902,7 +9642,7 @@ namespace GroupStep
          PieceDn(v * (1.0 / r), t, r, D);
          return true;
       }
-      // the turning term: the slope of a d^1.5 merged normal n = g / |g|, g = sum_k s_k d_k^1.5 n_k (FrictionGroups' rule over a group's middle patches; MergeBars' level form
+      // the turning term: the slope of a d^1.5 merged normal n = g / |g|, g = sum_k s_k d_k^1.5 n_k (FillGroup's rule over a group's middle patches; MergeBars' level form
       // over a probe's peaks and passes, FoldSum::Finish): (I - n n^T) / |g| sum_k s_k (d_k^1.5 dn_k + 1.5 d_k^0.5 n_k dd_k^T), dd_k = -grad_k n_k (the piece's depth slope)
       static void MergeDnAdd(const double s, const double d, const V3 &ddk, const V3 &nk, const double Dk[3][3], double S[3][3])
       {
@@ -9912,6 +9652,19 @@ namespace GroupStep
                S[i][j] += s * (d15 * Dk[i][j] + w * nv[i] * gv[j]);
       }
       static void MergeDnAdd(const double s, const double d, const double grad, const V3 &nk, const double Dk[3][3], double S[3][3]) { MergeDnAdd(s, d, nk * -grad, nk, Dk, S); }
+      // a patch's own depth slope grad d on the centre (PatchDnH's dd; brief_hinges3): a ring node's (ktG >= 0, no cut dent) exact own[ktG][6 .. 8] (d = F^(2/3)), else -n grad
+      static V3 PatchDd(const Hit &h, const HitPatch &P)
+      {
+         if (P.dnG < 0 && P.ktG >= 0 && P.ktG < h.pk.nOwn)
+         {
+            const std::array<double, 9> &g = h.pk.own[(size_t)P.ktG];
+            return V3(g[6], g[7], g[8]);
+         }
+         return P.n * -P.grad;
+      }
+      // the level form's chain rule (two Hertz contacts' stored energies add: d = s^0.4, s = sum_k d_k^2.5; brief_d0slope 2, brief_hinges3): given s and
+      // g = sum_k d_k^1.5 grad d_k, -grad d = -s^-0.6 g (the sign of FG::nD / mD, minus the depth gradient). The one copy: FillGroup's middle depth (soft_cut) and end depth (level_slope)
+      static V3 LevelSlope(const double s, const V3 &g) { return g * -std::pow(s, -0.6); }
       // brief_turnfix 2: a patch of hit h: a ring node's (ktG >= 0) normal slope is its own, dn_k/dc = (I - n_k n_k^T) / f_k + nTh_k dTh_k^T (FeatureRead's ring branch, the node
       // moving through its span's ends; the hit's own store at ktG + 1) and its depth slope own[ktG][6 .. 8]; a patch of cut dents (soft_cut, brief_cutturn: dnG >= 0) its own,
       // dn/dc = -(I - n n^T) sum_k Hess U_k / |sum_k grad U_k| (FeaturePressed; the hit's own store at dnG), depth slope -n grad; every other patch PatchDn and -n grad. False: no
@@ -9933,15 +9686,18 @@ namespace GroupStep
          {
             if (P.ktG + 1 >= h.pk.nOwn)
                return false;
-            const std::array<double, 9> &a = h.pk.own[(size_t)P.ktG + 1], &g = h.pk.own[(size_t)P.ktG];
+            const std::array<double, 9> &a = h.pk.own[(size_t)P.ktG + 1];
             for (int i = 0; i < 3; i++)
                for (int j = 0; j < 3; j++)
                   D[i][j] = a[3 * i + j];
-            dd = V3(g[6], g[7], g[8]);
+            dd = PatchDd(h, P);
             return true;
          }
          dd = P.n * -P.grad;
-         return PatchDn(P, c, D);
+         if (!PatchDn(P, c, D))
+            return false;
+         h.TurnSlope(D);   // (part_contacts: c and the geometry in the read's frame, the slope turned to world; no frame (fOn false): as it is)
+         return true;
       }
       static void MergeDnEnd(const V3 &n, const double gl, const double S[3][3], double D[3][3])
       {
@@ -9955,8 +9711,12 @@ namespace GroupStep
                D[i][j] = gl > 0.0 ? a / gl : 0.0;
             }
       }
-      // a group's slope into FG::tn: the centre's 3 x 3, then a carried column j's -D V_j (the probe at c - q V: a translating part); scale 0.5 the middle probe, 1 the end's
-      static void SetTurn(FG &G, const double D[3][3], const Hit &h, const double scale)
+      // a group's slope into FG::tn: the centre's 3 x 3, then a carried column j's. The one rule (brief_hinges2): column j moves the part rigidly, a part point x at
+      // u_j(x) = V_j + W_j x (x - p_j) per unit q_j (V_j the point speed at p_j: Hit::fp); the normal is fixed in the part, n(c, q) = R n_body(R^T (c - O)), so
+      // dn/dq_j = W_j x n - D u_j(c), D = dn/dc in world. A translating part (W 0): -D V_j (the probe at c - q V). cg: the ball's centre in the read's frame, given where the normal
+      // moves with the part (a read's own normal; null: a start read's normal, fixed through the step, and the old callers); the W term needs the read's frame (Hit::fOn, part_contacts),
+      // else it is not formed (to-do 62's gap, as before). scale 0.5 the middle probe, 1 the end's
+      static void SetTurn(FG &G, const double D[3][3], const Hit &h, const double scale, const V3 *const cg = nullptr)
       {
          for (int i = 0; i < 3; i++)
          {
@@ -9968,61 +9728,22 @@ namespace GroupStep
                G.tn[i][3 + j] = -(D[i][0] * v.x + D[i][1] * v.y + D[i][2] * v.z);
             }
          }
+         for (int j = 0; j < h.nc && j < 7 && cg != nullptr && h.fOn; j++)
+         {
+            const V3 w = h.c[j].W();
+            if (w.x == 0.0 && w.y == 0.0 && w.z == 0.0)
+               continue;
+            const V3 u = h.c[j].V() + w.Cross(h.ToWorld(*cg - h.fp)), wn = w.Cross(G.n);
+            const double wv[3] = { wn.x, wn.y, wn.z };
+            for (int i = 0; i < 3; i++)
+               G.tn[i][3 + j] = wv[i] - (D[i][0] * u.x + D[i][1] * u.y + D[i][2] * u.z);
+         }
          G.tS = scale;
          G.tOn = true;
       }
-      int FrictionGroups(const Hit &h0, const Hit &h1, const Hit &hm, const V3 &c0, const V3 &c1, const V3 &cm, const int k)
-      {
-         const int n0 = h0.npat, n1 = h1.npat, nn = n0 + n1;
-         fgEnd.assign(n1, -1);
-         fgJoins = fgSplits = 0;
-         gStart.assign(n0, -1);
-         if (nn == 0)
-            return 0;
-         thread_local std::vector<int> par, gid;
-         par.resize(nn);
-         gid.assign(nn, -1);
-         for (int x = 0; x < nn; x++)
-            par[x] = x;
-         const auto find = [&](int x) { while (par[x] != x) x = par[x] = par[par[x]]; return x; };
-         const auto pat = [&](const int x) -> const HitPatch & { return x < n0 ? h0.pat[x] : h1.pat[x - n0]; };
-         const bool lw = LinkGate(h0, h1);   // the link windows: the union rule (LinkUnion); else today's shared pieces
-         if (lw)
-            LinkUnion(h0, h1, hm, c0, c1, k, [&](const int a, const int b) { par[find(b)] = find(a); });
-         else
-            ShareLinks(h0, h1, [](const int) { return true; }, [&](const int a, const int b) { par[find(b)] = find(a); });
-         int ng = 0;
-         for (int x = 0; x < nn; x++)
-            if (pat(x).d > 0.0)
-            {
-               const int r = find(x);
-               if (gid[r] < 0)
-                  gid[r] = ng++;
-               gid[x] = gid[r];
-            }
-         if (ng == 0)
-            return 0;
-         if ((int)fgS.size() < ng)
-            fgS.resize(ng);
-         for (int i = 0; i < n0; i++)
-            gStart[i] = gid[i];
-         for (int j = 0; j < n1; j++)
-            fgEnd[j] = gid[n0 + j];
-         for (int g = 0; g < ng; g++)   // (a middle patch is the group's when it shares a piece with one of its patches; link_windows: by the same components)
-            FillGroup(g, h0, h1, hm, c0, c1, cm, gid.data(), [&](const int, const HitPatch &P) {
-               if (!lw)
-                  return MidShares(h0, h1, hm, P, gid.data(), g);
-               bool hit = false;
-               for (int x = 0; x < nn && !hit; x++)
-                  if (gid[x] == g)
-                     hit = LwIn(hm, P, LwRoot(x < n0 ? h0 : h1, pat(x)));
-               return hit;
-            });
-         return ng;
-      }
       // patch_friction: the start - end link by shared pieces (Coulomb friction's stretch is the rubber's at the same pieces of the surface: a start patch and an end patch that
       // share a piece hold one stretch): each pressed start patch i and pressed end patch j sharing a piece, join(i, n0 + j); take(x) whether patch x (start x < n0, end n0 + j)
-      // takes part (FrictionGroups: every patch; CidGroups: the born patches, those holding no piece of a contact)
+      // takes part (CidGroups: the born patches, those holding no piece of a contact; every patch: the counters)
       template <class Take, class Join> static void ShareLinks(const Hit &h0, const Hit &h1, const Take &take, const Join &join)
       {
          const int n0 = h0.npat, n1 = h1.npat;
@@ -10041,7 +9762,7 @@ namespace GroupStep
                return true;
          return false;
       }
-      // a friction group's inputs from its own patches (FrictionGroups' groups; contact identity 2b-3: a contact's, CidGroups): gid the group of each start patch, then each end
+      // a friction group's inputs from its own patches (contact identity 2b-3: a contact's, CidGroups): gid the group of each start patch, then each end
       // patch (-1 none), inMid(p, P) whether middle patch p (P) is the group's. d0, d1 its start's and end's depth (several patches: the level form's one depth (sum d^2.5)^0.4), at the
       // middle its patches' level form and their normal (none: its reference patch's plane, the deepest end patch, else start patch), the end gradient from the reference
       template <class Mid> void FillGroup(const int g, const Hit &h0, const Hit &h1, const Hit &hm, const V3 &c0, const V3 &c1, const V3 &cm, const int *gid, const Mid &inMid)
@@ -10052,6 +9773,7 @@ namespace GroupStep
             FG &G = fgS[g];
             G = FG();
             double s0 = 0.0, s1 = 0.0;
+            V3 g1;   // (level_slope: sum d^1.5 of the end patches' own depth gradients, d1's level form: LevelSlope)
             int c0n = 0, c1n = 0, last0 = -1, last1 = -1, ref = -1;
             for (int x = 0; x < nn; x++)
             {
@@ -10067,6 +9789,7 @@ namespace GroupStep
                else
                {
                   s1 += d * d * std::sqrt(d);
+                  g1 = g1 + PatchDd(h1, pat(x)) * (d * std::sqrt(d));
                   c1n++;
                   last1 = x;
                }
@@ -10074,7 +9797,7 @@ namespace GroupStep
                   ref = x;
             }
             const HitPatch &R = pat(ref);
-            const V3 cR = ref >= n0 ? c1 : c0;
+            const V3 cR = ref >= n0 ? c1 : c0, nR = (ref >= n0 ? h1 : h0).InFrame(R.n);   // (nR: its normal in the frame of its geometry and the centres, part_contacts: Hit::fOn; else R.n)
             const auto dist = [&R](const V3 &c) {
                return R.gk == 1 ? (c - RubberContact::SegNearest(R.ga, R.gb, c)).Length() : R.gk == 5 ? (c - RubberContact::GrooveNearest(R.ga, R.gb, c)).Length() : R.gk == 6 && R.gc != nullptr ? (c - RubberContact::CurveNearest(*R.gc, c)).Length() : (c - R.ga).Length();
             };   // (piece 5a: kind 5 a groove's cylinder)
@@ -10082,7 +9805,7 @@ namespace GroupStep
             // first order of its own depth, d(c) = R.d - R.grad R.n . (c - cR): its gradient -R.grad R.n is the one the group's coded slope G.nD = R.n R.grad takes (below 1 a
             // patch spanning a fold, FoldSum::Finish, or a cut dent, |grad D|), so value and slope are one function; soft_cut 0: today (gradient length 1). Curved kinds: their distance
             const auto plane = [&](const V3 &c) {
-               return R.gk == 0 ? (set.softCut ? R.d - R.grad * R.n.Dot(c - cR) : R.d - R.n.Dot(c - cR)) : R.d + dist(cR) - dist(c);
+               return R.gk == 0 ? (set.softCut ? R.d - R.grad * nR.Dot(c - cR) : R.d - nR.Dot(c - cR)) : R.d + dist(cR) - dist(c);
             };
             // soft_cut (brief_d0zero; P6Design 3.2, a contact born inside the step begins at depth 0): no pressed start patch is the start read's own answer that this surface did
             // not press at the step's start. plane(c0) stays where the reference's depth is its true gap at c0 with no dependence on the step's end (a plain face: the plane
@@ -10105,8 +9828,6 @@ namespace GroupStep
                G.ktWg1 = V3(a[0], a[1], a[2]);
                G.ktSg1 = V3(a[3], a[4], a[5]);
             }
-            if (c0n > 0 && c1n > 0 && c0n != c1n)   // (counters: more start than end patches a join, more end than start a split)
-               (c0n > c1n ? fgJoins : fgSplits)++;
             double sm = 0.0;
             V3 gn, gdm;   // (gdm: sum d^1.5 of the middle patches' own depth gradients, dm's level form: grad dm = sm^-0.6 gdm)
             int cmn = 0, lastM = -1;
@@ -10137,7 +9858,7 @@ namespace GroupStep
                G.dm = hm.pat[lastM].d;
                G.n = hm.pat[lastM].n;
                if (tOk)
-                  SetTurn(G, tD, hm, 0.5);
+                  SetTurn(G, tD, hm, 0.5, &cm);
             }
             else if (cmn > 1)
             {
@@ -10147,7 +9868,7 @@ namespace GroupStep
                if (tOk && l > 0.0)
                {
                   MergeDnEnd(G.n, l, tS, tD);
-                  SetTurn(G, tD, hm, 0.5);
+                  SetTurn(G, tD, hm, 0.5, &cm);
                }
             }
             else
@@ -10158,7 +9879,7 @@ namespace GroupStep
                if (ref >= n0)   // (the end patch's normal: it moves with the end centre, factor 1)
                {
                   if (PatchDnH(h1, R, c1, tD, ddR))
-                     SetTurn(G, tD, h1, 1.0);
+                     SetTurn(G, tD, h1, 1.0, &c1);
                }
                else   // (a start patch's: fixed)
                   SetTurn(G, tD, hm, 0.5);
@@ -10169,6 +9890,8 @@ namespace GroupStep
                const std::array<double, 9> &a = h1.pk.own[(size_t)R.ktG];
                G.nD = V3(-a[6], -a[7], -a[8]);
             }
+            if (set.levelSlope && c1n > 1 && s1 > 0.0)   // brief_hinges3: 2+ end patches: d1 is their level form, so its gradient is the form's own (LevelSlope), not the deepest one's
+               G.nD = LevelSlope(s1, g1);
             G.gm[0] = -G.nD.x;
             G.gm[1] = -G.nD.y;
             G.gm[2] = -G.nD.z;
@@ -10177,7 +9900,7 @@ namespace GroupStep
             // soft_cut (brief_d0slope 2): dm is the middle patches' own depth (one: its d; several: (sum d^2.5)^0.4), so its gradient on cm is theirs, not the end
             // reference's: one patch its own (PatchDnH's dd: -n grad, a ring node's exact own[6 .. 8]); several d dm/dcm = sm^-0.6 sum d^1.5 dd_p (the chain rule of the level
             // form); none, dm = plane(cm) from the reference: nD (its value moves with the reference as d1's). soft_cut 0: nD (today)
-            G.mD = set.softCut && cmn > 0 ? gdm * -std::pow(sm, -0.6) : G.nD;
+            G.mD = set.softCut && cmn > 0 ? LevelSlope(sm, gdm) : G.nD;
             G.gmM[0] = -G.mD.x;
             G.gmM[1] = -G.mD.y;
             G.gmM[2] = -G.mD.z;
@@ -10189,16 +9912,15 @@ namespace GroupStep
       // rounds: decided at events, StaticSurfaceDesign 11.5). A read's patch (h0, h1, hm) is the contact's that holds one of its pieces (by the piece id; CidOf); a patch holding
       // pieces of two contacts (a crease pressed inside the step): the lower-numbered contact's, counted. A contact with a pressed start or end patch is a group (fgCon: its
       // contact), filled by FillGroup from its own patches. 2b-3b (brief_cidp2b3b): the pressed patches holding no piece of a contact (a face that started pressing inside the
-      // step; every patch of a first touch, the list empty) are grouped among themselves as FrictionGroups groups patches (a start and an end patch sharing a piece hold one
+      // step; every patch of a first touch, the list empty) are grouped among themselves by shared pieces (a start and an end patch sharing a piece hold one
       // stretch, ShareLinks; a middle patch in no contact is a group's when it shares a piece with it, MidShares), each a BORN group (fgCon -1): its stretch starts at zero (the
       // rubber unstretched where it first touches; CidBorn), its load on its own path (GroupLoad), its end memory carried into the contact formed from it at the step's end
       // (ContactListAccept: an entry of the list before the match). The contacts' groups first, in the list's order, then the born ones in their first patch's order. Returns the
-      // count; gStart, fgEnd as FrictionGroups'
+      // count; gStart, fgEnd: each start and end patch's group
       int CidGroups(const Item &it, const Hit &h0, const Hit &h1, const Hit &hm, const V3 &c0, const V3 &c1, const V3 &cm, const std::vector<std::pair<int, int>> &links)
       {
          const int n0 = h0.npat, n1 = h1.npat, nn = n0 + n1, nc = (int)it.cl.size();
          fgEnd.assign(n1, -1);
-         fgJoins = fgSplits = 0;
          gStart.assign(n0, -1);
          fgCon.clear();
          cidTwo = cidNone = 0;
@@ -10236,7 +9958,7 @@ namespace GroupStep
          for (int p = 0; p < hm.npat; p++)
             if (cidMidC[p] >= 0)
                midG[p] = cg[cidMidC[p]];   // (a contact pressed only at the middle: no group, -1)
-         par.resize(nn);   // (the born patches: linked by shared pieces, as FrictionGroups' today)
+         par.resize(nn);   // (the born patches: linked by shared pieces)
          root.assign(nn, -1);
          for (int x = 0; x < nn; x++)
             par[x] = x;
@@ -10284,7 +10006,7 @@ namespace GroupStep
          return ng;
       }
       // contact identity 2b-3b: a born group's start memory: none (the rubber unstretched where it first touches: the stretch, angles and slip record zero, stored at no stiffness),
-      // as a new patch's in FrictionGroups' groups (GroupMemory finding no piece)
+      // as a new patch's (no memory)
       static void CidBorn(FG &G)
       {
          G.touching = false;
@@ -10324,6 +10046,7 @@ namespace GroupStep
                   best = rank;
                   e.d = nd.d;
                   e.n = nd.n;
+                  e.nr = nd.nr;
                   e.p = nd.p;
                }
             }
@@ -10369,26 +10092,7 @@ namespace GroupStep
       double cidNoneD = 0.0;
       std::vector<int> cidGid, cidMidC;        // 2b-3b (CidGroups' last call): each start, then end patch's group (-1 none); each middle patch's contact (-1 none)
       int cidBornN = 0, cidNoGroup = 0, cidNoGroupMid = 0, cidBornMiss = 0, cidBornShare = 0;   // (its born groups, pressed start / end and middle patches in no group, born pieces with no node,
-                                                                                          // start - end pairs of a born and a contact's patch sharing a piece: one group in FrictionGroups')
-      // level_stiffness (B-lin, plan runs/2026-11-22-per-peak 2.4b; paper/p2b_avg2.py, p2b_avg2_out.txt; levelk.py): a friction group's shear, rolling and twist stiffness from
-      // the level form (the same the elastic energy uses: sum over the peaks of u^p less their passes'), averaged over the step. B: one group's (blS[g]); on false: today's
-      // PatchMeans on the group's d0, d1 (one piece, or one peak with no role change: bit for bit today's). m the means of u^p, lev0 / lev1 the level form at the start / end;
-      // s05 .. s075 the means' slopes in the end position, vectors (each piece's MeanSlope times its end gradient -n_i)
-      struct BLin
-      {
-         bool on = false;
-         Item::Pows m, lev0, lev1;
-         V3 s05, s025, s15, s075;
-      };
-      std::vector<BLin> blS;   // (Eval's scratch per friction group, capacity reused)
-      bool LevelOn(const Item &L) const { return set.patchPath && L.ktb <= 0.0; }   // (a bend across in series: Kt is no power of u, today's mean)
-      // the stiffnesses of a level form lev (u^p summed with roles): Kt = ktPerA sqrt(reff) u^0.5, Kr = kH reff u^1.5, Ktw = 16/3 0.35 0.75 Kr (patch_path's ktU, krU, kwU)
-      static void LevK(const Item &L, const Item::Pows &lev, double &kt, double &kr, double &kw)
-      {
-         kt = L.KtU() * lev.p05;
-         kr = L.KrU() * lev.p15;
-         kw = L.KtwU() * lev.p15;
-      }
+                                                                                          // start - end pairs of a born and a contact's patch sharing a piece)
       // MergeBars' level form on n pieces (paper/p2b_avg.py roles()): the pressed (d > 0) taken deepest first (ties on index); a piece that touches two groups joins them at its own
       // depth, the shallower group's peak passing there (a group's peak is its root). role[i]: +1 a peak, -1 per pass, 0 none; a peak passing at its own depth adds nothing.
       // adj(i, j): the pieces' merge-tree neighbours. Scratch kept per thread (no allocation per step once grown)
@@ -10453,326 +10157,7 @@ namespace GroupStep
       {
          return a.nbA == ib || a.nbB == ib || b.nbA == ia || b.nbB == ia;
       }
-      // the level form of one patch P of h over its own pieces at their depths (GroupMemory's weights)
-      Item::Pows PatchLevel(const Item &L, const Hit &h, const HitPatch &P) const
-      {
-         thread_local std::vector<double> dd;
-         thread_local std::vector<int> role;
-         const int n = P.pn;
-         dd.resize(n);
-         role.resize(n);
-         for (int q = 0; q < n; q++)
-            dd[q] = h.pd[P.p0 + q].d;
-         LevelRoles(n, dd.data(), [&](const int x, const int y) { return PieceAdj(h.pc[P.p0 + x], h.pd[P.p0 + x], h.pc[P.p0 + y], h.pd[P.p0 + y]); }, role.data());
-         Item::Pows lev;
-         for (int q = 0; q < n; q++)
-            if (role[q] != 0)
-               lev = lev + (double)role[q] * L.PowRate(dd[q]);
-         return lev;
-      }
-      // B-lin for friction group g (FrictionGroups' gStart, fgEnd): its pieces are those of its start and end patches; each piece's start and end depth (pressed there: its probe's;
-      // not pressed at that end: its own signed geometry there (PieceGeo) from the end where it is pressed), straight between; the step cut at every zero crossing and pairwise
-      // crossing in (0, 1) (paper cuts_of); per segment the roles at its middle (LevelRoles), each piece's MeanOver on its segment weighted by the segment's length; the slope from
-      // MeanSlope at both segment ends (dl/dd1 = tb at the end, ta at the start: MeanOver is symmetric, so the start's is MeanSlope with the ends swapped) times the piece's end
-      // gradient -n_i, no cut-time terms (they cancel: paper/p2b_avg2.py, finite differences to 2e-7). One piece, or every segment one peak on the same piece: off
-      void BLinGroup(const Item &L, const Hit &h0, const Hit &h1, const int g, const V3 &c0, const V3 &c1, BLin &B) const
-      {
-         B = BLin();
-         thread_local std::vector<int> pid, role;
-         thread_local std::vector<double> d0, d1, la, lb, lm, ts;
-         thread_local std::vector<V3> nE;
-         thread_local std::vector<RubberContact::PieceData> pdS, pdE;
-         thread_local std::vector<unsigned char> on0, on1;
-         pid.clear();
-         pdS.clear();
-         pdE.clear();
-         on0.clear();
-         on1.clear();
-         const auto add = [&](const Hit &h, const HitPatch &P, const bool end) {
-            for (int q = 0; q < P.pn; q++)
-            {
-               const int id = h.pc[P.p0 + q];
-               int x = -1;
-               for (int y = 0; y < (int)pid.size() && x < 0; y++)
-                  if (pid[y] == id)
-                     x = y;
-               if (x < 0)
-               {
-                  x = (int)pid.size();
-                  pid.push_back(id);
-                  pdS.push_back(RubberContact::PieceData());
-                  pdE.push_back(RubberContact::PieceData());
-                  on0.push_back(0);
-                  on1.push_back(0);
-               }
-               (end ? pdE : pdS)[x] = h.pd[P.p0 + q];
-               (end ? on1 : on0)[x] = 1;
-            }
-         };
-         for (int i = 0; i < h0.npat; i++)
-            if (gStart[i] == g)
-               add(h0, h0.pat[i], false);
-         for (int j = 0; j < h1.npat; j++)
-            if (fgEnd[j] == g)
-               add(h1, h1.pat[j], true);
-         const int n = (int)pid.size();
-         if (n < 2)
-            return;
-         // a piece's signed depth at c from its depth at cR (its geometry; grad: its normal at c, the direction its depth falls along)
-         // a face (kind 3, B2): its own triangle's closest point (the probe's ClosestOnTriangle), exact also where that point is on its rim; kind 0 (a plane) only for a probe piece with no geometry
-         const auto nearOf = [](const RubberContact::PieceGeo &g, const V3 &c) {
-            if (g.kind == 1)
-               return RubberContact::SegNearest(g.a, g.b, c);
-            if (g.kind == 3)
-            {
-               RubberContact::SurfaceTri t {};
-               t.a = g.a;
-               t.b = g.b;
-               t.c = g.c;
-               int kind;
-               return RubberContact::ClosestOnTriangle(t, c, kind);
-            }
-            if (g.kind == 4)   // static features piece 4: a flat region, its plane's foot inside the outline, else the outline's nearest point (closed form)
-               return RubberContact::RegionNearest(*g.reg, c);
-            if (g.kind == 5)   // piece 5a: a groove's cylinder, its surface point toward c (closed form)
-               return RubberContact::GrooveNearest(g.a, g.b, c);
-            if (g.kind == 6 && g.cur != nullptr)   // surface bundle B: a curved feature, its nearest point (closed form)
-               return RubberContact::CurveNearest(*g.cur, c);
-            return g.a;
-         };
-         const auto geoDepth = [&nearOf](const RubberContact::PieceData &p, const V3 &cR, const V3 &c, V3 &grad) {
-            if (p.g.kind == 0)
-            {
-               grad = p.n;
-               return p.d - p.n.Dot(c - cR);
-            }
-            const V3 qR = nearOf(p.g, cR), q = nearOf(p.g, c);
-            const double lR = (cR - qR).Length(), l = (c - q).Length();
-            grad = l > 0.0 ? (c - q) * (1.0 / l) : p.n;
-            return p.d + lR - l;
-         };
-         d0.resize(n);
-         d1.resize(n);
-         nE.resize(n);
-         for (int x = 0; x < n; x++)
-         {
-            V3 gs;
-            d0[x] = on0[x] ? pdS[x].d : geoDepth(pdE[x], c1, c0, gs);
-            if (on1[x])
-            {
-               d1[x] = pdE[x].d;
-               nE[x] = pdE[x].n;
-            }
-            else
-               d1[x] = geoDepth(pdS[x], c0, c1, nE[x]);
-         }
-         const double *dCur = nullptr;   // (the depths the roles are taken at: a joint-joint link holds only while the segment between has no pressed foot, as BarsTube's)
-         const auto adj = [&](const int x, const int y) {
-            const RubberContact::PieceData &a = on1[x] ? pdE[x] : pdS[x], &b = on1[y] ? pdE[y] : pdS[y];
-            if (PieceAdj(pid[x], a, pid[y], b))
-               return true;
-            int seg = RubberContact::PatchPieceList::kNoPiece;   // two consecutive tube joints: linked when segment seg between them is not pressed now
-            if (a.nbC == pid[y])
-               seg = a.nbA;
-            else if (a.nbD == pid[y])
-               seg = a.nbB;
-            else
-               return false;
-            for (int z = 0; z < n; z++)
-               if (pid[z] == seg && dCur != nullptr && dCur[z] > 0.0)
-                  return false;
-            return true;
-         };
-         ts.clear();   // the cuts (paper cuts_of)
-         ts.push_back(0.0);
-         ts.push_back(1.0);
-         for (int i = 0; i < n; i++)
-         {
-            const double si = d1[i] - d0[i];
-            if (si != 0.0)
-            {
-               const double t = -d0[i] / si;
-               if (t > 0.0 && t < 1.0)
-                  ts.push_back(t);
-            }
-            for (int j = i + 1; j < n; j++)
-            {
-               const double sj = d1[j] - d0[j];
-               if (si != sj)
-               {
-                  const double t = (d0[j] - d0[i]) / (si - sj);
-                  if (t > 0.0 && t < 1.0)
-                     ts.push_back(t);
-               }
-            }
-         }
-         std::sort(ts.begin(), ts.end());
-         const auto lin = [&](std::vector<double> &l, const double t) {
-            l.resize(n);
-            for (int x = 0; x < n; x++)
-               l[x] = t == 1.0 ? d1[x] : t == 0.0 ? d0[x] : d0[x] + t * (d1[x] - d0[x]);
-         };
-         role.resize(n);
-         int onePeak = -1;   // the one peak's piece while every segment has just it (-2: more, or a change)
-         for (size_t s = 0; s + 1 < ts.size(); s++)
-         {
-            const double ta = ts[s], tb = ts[s + 1];
-            if (!(tb > ta))
-               continue;
-            lin(la, ta);
-            lin(lb, tb);
-            lin(lm, 0.5 * (ta + tb));
-            dCur = lm.data();
-            LevelRoles(n, lm.data(), adj, role.data());
-            int cnt = 0, top = -1;
-            for (int x = 0; x < n; x++)
-            {
-               if (role[x] == 0)
-                  continue;
-               cnt++;
-               top = role[x] == 1 ? x : -2;
-               const double v = (double)role[x], w = tb - ta;
-               // the piece's means over its segment and their slopes in each end (the law's PatchMeansP; the mean is symmetric, so its slope in the start la is the
-               // path's taken the other way)
-               const Law::Pt pa = L.PtOf(la[x]), pb = L.PtOf(lb[x]);   // (a piece's depths, not the contact's own: not held, piece 1d)
-               Item::Pows mo, sB, sA, mo2;
-               L.PatchMeansP(L.PathOf(pa, pb), mo, sB);
-               L.PatchMeansP(L.PathOf(pb, pa), mo2, sA);
-               B.m = B.m + (w * v) * mo;
-               const Item::Pows sl = tb * sB + ta * sA;
-               const V3 gE = nE[x] * (-w * v);
-               B.s05 = B.s05 + gE * sl.p05;
-               B.s025 = B.s025 + gE * sl.p025;
-               B.s15 = B.s15 + gE * sl.p15;
-               B.s075 = B.s075 + gE * sl.p075;
-            }
-            if (cnt == 0)   // (nothing pressed on this segment: no role)
-               continue;
-            if (cnt != 1 || top < 0 || (onePeak != -1 && onePeak != top))
-               onePeak = -2;
-            else if (onePeak == -1)
-               onePeak = top;
-         }
-         if (trLines < 400 && PatchTraceWin(pfMs))   // (VPX_PATCH_TRACE: PTBL, each group with 2+ pieces: per piece id, pressed at start / end, d0, d1 um, role at t = 0 / 1,
-         {                                          //  and a face unpressed at one end: the old plane depth there beside the exact one; blin 1 B-lin on, 0 today's PatchMeans)
-            trLines++;
-            thread_local std::vector<int> r0, r1;
-            r0.resize(n);
-            r1.resize(n);
-            dCur = d0.data();
-            LevelRoles(n, d0.data(), adj, r0.data());
-            dCur = d1.data();
-            LevelRoles(n, d1.data(), adj, r1.data());
-            std::ostringstream o;
-            o << "PTBL ms " << pfMs << " evc " << evalCount << " g " << g << " blin " << (onePeak == -2 ? 1 : 0) << " |";
-            for (int x = 0; x < n; x++)
-            {
-               o << " [" << pid[x] << " on " << (int)on0[x] << (int)on1[x] << " d " << d0[x] * 1e6 << " " << d1[x] * 1e6 << " role " << r0[x] << " " << r1[x];
-               const RubberContact::PieceData &p = on0[x] ? pdS[x] : pdE[x];
-               if ((p.g.kind == 3 || p.g.kind == 4) && on0[x] != on1[x])
-                  o << " plane " << (on0[x] ? p.d - p.n.Dot(c1 - c0) : p.d - p.n.Dot(c0 - c1)) * 1e6;
-               o << "]";
-            }
-            PLOGI << o.str();
-         }
-         if (onePeak != -2)   // one peak, no role change (or none): today's PatchMeans (FrictionGroups' d0, d1)
-            return;
-         for (int e = 0; e < 2; e++)   // the level form at the start and at the end (t = 0, 1)
-         {
-            const std::vector<double> &l = e == 0 ? d0 : d1;
-            dCur = l.data();
-            LevelRoles(n, l.data(), adj, role.data());
-            Item::Pows lev;
-            for (int x = 0; x < n; x++)
-               if (role[x] != 0)
-                  lev = lev + (double)role[x] * L.PowRate(l[x]);
-            (e == 0 ? B.lev0 : B.lev1) = lev;
-         }
-         B.on = true;
-      }
-      // patch_friction: group g's memory from its start patches' pieces (plan 2.1, 2.4): each patch's (the first of its pieces found in it.pm), turned into the group's plane
-      // (length kept); several by the parallel rule (k1 x1 + k2 x2) / (k1 + k2) per spring, k at the patch's start depth. None found: no memory
-      void GroupMemory(const Item &it, const Item &L, const Hit &h0, const int g, FG &G, const int k) const
-      {
-         G.touching = false;
-         G.xi = V3();
-         G.ra = RubberContact::RollAngle();
-         G.sm = RubberContact::SlipMem();
-         G.trFound = -2;
-         if (!it.touching)
-            return;
-         double wt = 0.0, wr = 0.0, ww = 0.0, stw = 0.0;
-         V3 sx, sth;
-         int found = 0;
-         const RubberContact::PieceMem *one = nullptr;
-         const auto turn = [&G](const V3 &v) {
-            const double l0 = v.Length();
-            const V3 p = v - G.n * v.Dot(G.n);
-            const double lp = p.Length();
-            return lp > 1e-300 ? p * (l0 / lp) : V3();
-         };
-         for (int i = 0; i < h0.npat; i++)
-         {
-            if (gStart[i] != g)
-               continue;
-            const HitPatch &P = h0.pat[i];
-            const RubberContact::PieceMem *m = nullptr;
-            for (int q = 0; q < P.pn && m == nullptr; q++)
-               for (const RubberContact::PieceMem &pm : it.pm)
-                  if (pm.id == h0.pc[P.p0 + q])
-                  {
-                     m = &pm;
-                     break;
-                  }
-            if (m == nullptr)
-            {
-               if (trLines < 400 && PatchTraceWin(pfMs))   // (VPX_PATCH_TRACE: a start patch with none of its pieces in it.pm)
-               {
-                  trLines++;
-                  PLOGI << "PTMISS ms " << pfMs << " evc " << evalCount << " att " << trAtt << " rnd " << trRound << " fd " << trFd << " a " << it.a << " s " << it.s << " k " << k
-                        << " g " << g << " patch " << i << "/" << h0.npat << " d " << P.d << " ids [" << TraceIds(h0, P) << "] pm [" << TracePmIds(it.pm) << "] pmMulti " << it.pmMulti;
-               }
-               continue;
-            }
-            bool seen = false;   // (plan 2.4: one stored group read once, however many of its start patches find it)
-            for (const GmRead &r : gmRead)
-               seen = seen || (r.g == g && r.sg == m->sg);
-            if (seen)
-               continue;
-            gmRead.push_back({ g, m->sg, m->kt, m->kr, m->kw });
-            if (found == 0)   // (friction_edge: the group's record is the first piece's found)
-               G.sm = m->sm;
-            found++;
-            one = m;
-            const double kt = m->kt, kr = m->kr, kw = m->kw;   // plan 2.4: the parallel rule's weights are the stiffness each was stored at
-            sx = sx + turn(m->xi) * kt;
-            sth = sth + turn(m->ra.th) * kr;
-            stw += m->ra.tw * kw;
-            wt += kt;
-            wr += kr;
-            ww += kw;
-         }
-         G.trFound = found;
-         if (found == 0)
-            return;
-         G.touching = true;
-         if (found == 1)
-         {
-            G.xi = one->xi;
-            G.ra = one->ra;
-            return;
-         }
-         G.xi = wt > 0.0 ? sx * (1.0 / wt) : V3();
-         G.ra.th = wr > 0.0 ? sth * (1.0 / wr) : V3();
-         G.ra.tw = ww > 0.0 ? stw / ww : 0.0;
-      }
-      std::vector<int> gStart;   // patch_friction: each start patch's group (FrictionGroups)
-      struct GmRead   // plan 2.4: a new friction group g reads stored group sg, stored at kt, kr, kw (GroupMemory)
-      {
-         int g, sg;
-         double kt, kr, kw;
-      };
-      mutable std::vector<GmRead> gmRead;   // (Eval's scratch, capacity reused)
+      std::vector<int> gStart;   // patch_friction: each start patch's group (CidGroups)
       // contact identity 2b-3: group G's memory from its contact e (matched at the last event, ContactList::Match): the stretch, the rolling and twist angles, the stiffnesses
       // they were stored at (ks, krs, kws: plan 2.4's memory rule onto the group's start stiffness, in the block) and the friction_edge record. While the item touches; none before
       static void CidMemory(const Item &it, const ContactList::Entry &e, FG &G)
@@ -10786,18 +10171,12 @@ namespace GroupStep
          G.kws = it.touching ? e.kw : 0.0;
          G.trFound = it.touching ? 1 : -2;
       }
-      // a friction group's start stiffness as its step takes it (plan 2.4's split shares, k0p): B-lin's level form (B), else the law's at its start depth; a ring node's line grip
-      // (R5) for the shear
-      static void GroupStartK(const Item &L, const BLin *B, FG &G)
+      // a friction group's start stiffness as its step takes it (plan 2.4's split shares, k0p): the law's at its start depth; a ring node's line grip (R5) for the shear
+      static void GroupStartK(const Item &L, FG &G)
       {
-         if (B != nullptr)
-            LevK(L, B->lev0, G.k0p, G.kr0p, G.kw0p);
-         else
-         {
-            G.k0p = L.KtP(G.P.p0);
-            G.kr0p = L.KrP(G.P.p0);
-            G.kw0p = L.KtwP(G.P.p0);
-         }
+         G.k0p = L.KtP(G.P.p0);
+         G.kr0p = L.KrP(G.P.p0);
+         G.kw0p = L.KtwP(G.P.p0);
          if (G.ktW0 > 0.0 || G.ktW1 > 0.0)   // ring contact (R5): a ring node's start stiffness, the line grip (as the shear block's k0)
             G.k0p = L.ktPerA / 8.0 * (G.ktW0 > 0.0 ? G.ktW0 : G.ktW1);
       }
@@ -10823,7 +10202,6 @@ namespace GroupStep
       std::vector<std::vector<CidEnd>> cidEnd;
       std::vector<std::vector<ContactList::Entry>> cidBornE;   // contact identity 2b-3b: per item, the last Eval's born groups' entries (CidBornEntry, their end memory) for the match
       std::vector<CidStat> cidSt;
-      std::vector<long long> fgEv;   // (2b-3b counters: per item, the last Eval that ran FrictionGroups on it)
 
       bool Eval(double h, const double *xv, double *Res, const Jac J, bool useCache)
       {
@@ -10908,8 +10286,6 @@ namespace GroupStep
                impX[i] = ball[i].fExt;
             }
          }
-         lwCut.assign((size_t)ni, -1.0);   // the link windows: this Eval's order check and added links per item (LinkUnion writes a gated item's)
-         lwAdd.assign((size_t)ni, 0);
          if (J)
             for (int r = 0; r < nU; r++)
                for (int c = 0; c < nU; c++)
@@ -11221,7 +10597,7 @@ namespace GroupStep
             e.normalLoss = (N - fe) * dd;              // (cD dd^2 / h while it pushes; all the spring's release once damping would make it pull)
             EpLap(epPatch);
             // The per-patch friction (piece 2b-1; plan runs/2026-11-22-per-peak 2.1, 2.4, 2.5b): a static mesh's or tube's friction, damping, rolling and twist per friction group
-            // (FrictionGroups: the start and end patches linked by shared pieces), each with its own normal, depths, load fe + fd and memory (GroupMemory). One group: today's inputs,
+            // (CidGroups: each contact's own patches), each with its own normal, depths, load fe + fd and memory (CidMemory). One group: today's inputs,
             // the same arithmetic: the block below runs once per group and keeps its results in fgS for the slope. The push (gd N) stays the merged contact's. Not in this build:
             // the B-lin stiffness average (a group's stiffness is PatchMeans on its own one depth), ridge arrival, turn terms
             // P3b piece 2 (runs/2026-11-23-targets-patch peak3.py): also a surface its part translates along one column (no spin, W = 0: SlideMesh), its patch geometry in the
@@ -11234,13 +10610,14 @@ namespace GroupStep
             const bool hingeCol = nq == 1 && !slideCol && shape[it.s] != nullptr && shape[it.s]->RestCentre(A.c, nullptr, rcBody);
             const bool pfPath = !pr && (nq == 0 || slideCol || hingeCol) && (h0.npat > 0 || h1.npat > 0);
             // contact identity 2b-3 (ContactIdentityDesign 5.4; brief_cidp2b3): a fixed static surface with contacts (Item::cl, formed and matched at events) takes each contact as
-            // its own friction group (CidGroups: the patches holding its surfaces, filled as FrictionGroups fills a group, FillGroup; its load on its own path, GroupLoad; its memory
-            // on the contact, CidMemory), one contact too: never FrictionGroups' grouping, link windows, B-lin or the piece memory. 2b-3b: a pressed patch in no contact is in a
+            // its own friction group (CidGroups: the patches holding its surfaces, filled by FillGroup; its load on its own path, GroupLoad; its memory
+            // on the contact, CidMemory), one contact too. 2b-3b: a pressed patch in no contact is in a
             // born group (CidGroups), its stretch from zero; an item whose reads carry pressed nodes (a surface read by its features: it forms contacts at events) with an empty
-            // list (a first touch) takes this path too, its patches all born. A surface whose reads carry no nodes (a static tube) forms no contacts: FrictionGroups, as today.
+            // list (a first touch) takes this path too, its patches all born. A surface whose reads carry no nodes forms no contacts: the one-group fill.
             // part_contacts (brief_slides): a surface its part translates along one column (slideCol) the same, its groups' centres in its rest frame (below) and each group's
-            // column speed its own (GF.Vg: the column's point speed, no spin)
-            const bool cidF = set.contactIdentity && (!it.cl.empty() || h0.nn > 0 || h1.nn > 0 || hm.nn > 0) && !pr && (nq == 0 || (set.partContacts && slideCol));
+            // column speed its own (GF.Vg: the column's point speed, no spin); a hinge side turning on its one column (hingeCol, brief_hinges2) the same, its centres in its body frame
+            // and each group's normal slope on the column by SetTurn's one rule (the read's frame as data, Hit::fOn)
+            const bool cidF = (!it.cl.empty() || h0.nn > 0 || h1.nn > 0 || hm.nn > 0) && !pr && (nq == 0 || slideCol || hingeCol);
             V3 fc0 = A.c, fc1 = b1[it.a].c, fcm = bm[it.a].c;   // (a static surface: the world centres)
             if ((pfPath || cidF) && nq > 0)
             {
@@ -11254,58 +10631,19 @@ namespace GroupStep
                   fcm = bm[it.a].c;
                }
             }
-            // compact_contact: one piece pressed at the start, the same at the end: FrictionGroups' one group (its start patch pressed), B-lin off by its own rule (one piece),
-            // no GroupMemory (no groups carried: CompactBegin), so none of them runs; the !multiF fill below is the group, and fgEnd / gStart / joins are not read for it
-            const int ngF = cidF ? CidGroups(it, h0, h1, hm, fc0, fc1, fcm, Rec(k).links) : cpt ? 1 : pfPath ? FrictionGroups(h0, h1, hm, fc0, fc1, fcm, k) : 0;
-            if (set.contactIdentity && !cidF && !cpt && pfPath)   // (counters: FrictionGroups' calls, and those on an item with contacts: 0 by the rule above)
-            {
-               pieceStats.fgCalls++;
-               pieceStats.fgCid += it.cl.empty() ? 0 : 1;
-               pieceStats.fgSlide += slideCol ? 1 : 0;   // (part_contacts: those on a translating mesh's item; 0 with part_contacts 1)
-               if (fgEv.size() < (size_t)ni)
-                  fgEv.resize(ni, -1);
-               fgEv[k] = evalSerial;   // (ContactListAccept: an item forming contacts after a FrictionGroups step, counted)
-            }
+            // compact_contact: one piece pressed at the start, the same at the end: one group (its start patch pressed)
+            // (no groups carried: CompactBegin); the !multiF fill below is the group, and fgEnd / gStart are not read for it
+            const int ngF = cidF ? CidGroups(it, h0, h1, hm, fc0, fc1, fcm, Rec(k).links) : cpt ? 1 : 0;
             const bool multiF = ngF > 1 || cidF;   // (contact identity: each contact's own group values, however many)
             const int ngLoop = multiF ? ngF : 1;
             if (fgS.empty())
                fgS.resize(1);
-            if ((int)blS.size() < std::max(ngF, 1))
-               blS.resize(std::max(ngF, 1));
-            for (int g = 0; g < std::max(ngF, 1); g++)   // level_stiffness: each group's B-lin (one group too: a split happens inside a one-group step)
-               blS[g].on = false;
-            if (ngF > 0 && !cpt && !cidF && LevelOn(L))
-               for (int g = 0; g < ngF; g++)
-                  BLinGroup(L, h0, h1, g, fc0, fc1, blS[g]);
-            if (ngF > 0 && LevelOn(L) && nq > 0 && hingeCol)   // P3 code 2: a wire shape's pieces are in the body frame (ProbeTable), so B-lin's slopes are too: turned to world at the
-            {                                                            // end angle, v_j = s . (RestCentre(c1 + e_j) - RestCentre(c1)) (the frame's rows; no slope on the angle's column, as SlideMesh)
-               const Shape *const shR = shape[it.s];
-               const double *const mvE = (const double *)qEnd + coordOff[shR->part];
-               V3 ex[3];
-               bool ok = true;
-               for (int j = 0; j < 3; j++)
-               {
-                  const V3 cj = b1[it.a].c + V3(j == 0 ? 1.0 : 0.0, j == 1 ? 1.0 : 0.0, j == 2 ? 1.0 : 0.0);
-                  ok = ok && shR->RestCentre(cj, mvE, ex[j]);
-                  ex[j] = ex[j] - fc1;
-               }
-               const auto toW = [&ex](const V3 &s) { return V3(s.Dot(ex[0]), s.Dot(ex[1]), s.Dot(ex[2])); };
-               for (int g = 0; g < ngF && ok; g++)
-                  if (blS[g].on)
-                  {
-                     blS[g].s05 = toW(blS[g].s05);
-                     blS[g].s025 = toW(blS[g].s025);
-                     blS[g].s15 = toW(blS[g].s15);
-                     blS[g].s075 = toW(blS[g].s075);
-                  }
-            }
             if (hingeCol && pfPath)   // P3 code 2 counters (always on)
             {
                static std::atomic<long long> nHingePf { 0 }, nHingeMulti { 0 };
                PfCount(nHingePf, 1, "hinge contacts on the per-patch path (per Eval)", pfMs);
                PfCount(nHingeMulti, multiF ? 1 : 0, "hinge Evals with 2 or more friction groups", pfMs);
             }
-            gmRead.clear();
             if (!multiF)
             {
                FG &G = fgS[0];
@@ -11325,8 +10663,6 @@ namespace GroupStep
                G.xi = it.xi;
                G.ra = it.ra;
                G.sm = it.touching ? it.sm : RubberContact::SlipMem();
-               if (ngF == 1 && it.pmMulti)   // the last step had 2 or more groups: the memory from the pieces (a join: the parallel rule)
-                  GroupMemory(it, L, h0, 0, G, k);
                // the turning term: the one group's normal is the middle probe's nm; its slope over the unknowns (a ball pair: n = (cA - cB) / L, (I - n n^T) / L on A's centre,
                // its negative on B's; Hit::nh: the probe's own; a static surface or a translating part's (nq 0, or SlideMesh on the per-patch path): the probe's merge rule, the
                // level form's peaks and passes (2 or more peaks), its one peak (r, t), else its one pressed patch's geometry). Not formed (turnOn off): any other part (to-do 62)
@@ -11414,18 +10750,16 @@ namespace GroupStep
                      CidMemory(it, it.cl[(size_t)fgCon[(size_t)g]], Gg);
                   else if (cidF)
                      CidBorn(Gg);
-                  else
-                     GroupMemory(it, L, h0, g, Gg, k);
                }
             if (pfPath && ngF > 0)   // plan 2.4's memory rule: each group's stored stiffness ks (the patch rule from ks to its start stiffness k0 runs in the block below)
             {
                for (int g = 0; g < ngLoop; g++)
-                  GroupStartK(L, blS[g].on ? &blS[g] : nullptr, fgS[g]);
+                  GroupStartK(L, fgS[g]);
                if (cidF)
                {
                   // (contact identity: ks, krs, kws the contact's own, CidMemory; a split's shares were taken at its event, ContactListAccept)
                }
-               else if (!multiF && !(ngF == 1 && it.pmMulti))   // the item's one stretch: stored at kt1, kr1, kw1
+               else if (!multiF)   // the item's one stretch: stored at kt1, kr1, kw1
                {
                   if (it.kStored && fgS[0].touching)
                   {
@@ -11434,22 +10768,6 @@ namespace GroupStep
                      fgS[0].kws = it.kw1;
                   }
                }
-               else   // read through the pieces: each stored group's k shared among the new groups that read it, in proportion to their k0 (a split); summed over the stored groups (a join)
-                  for (const GmRead &r : gmRead)
-                  {
-                     double s0 = 0.0, s1 = 0.0, s2 = 0.0;
-                     for (const GmRead &q : gmRead)
-                        if (q.sg == r.sg)
-                        {
-                           s0 += fgS[q.g].k0p;
-                           s1 += fgS[q.g].kr0p;
-                           s2 += fgS[q.g].kw0p;
-                        }
-                     FG &Gg = fgS[r.g];
-                     Gg.ks += s0 > 0.0 ? r.kt * Gg.k0p / s0 : 0.0;
-                     Gg.krs += s1 > 0.0 ? r.kr * Gg.kr0p / s1 : 0.0;
-                     Gg.kws += s2 > 0.0 ? r.kw * Gg.kw0p / s2 : 0.0;
-                  }
             }
             EpLap(epPush);
             F[it.a] = F[it.a] - V3(gd[0], gd[1], gd[2]) * N;   // the push (a massless part's contact: its spring is in the part's U*, only the damping here)
@@ -11507,24 +10825,13 @@ namespace GroupStep
             // [Contact] patch_path (pp): the step's spring kS and damper ct are their means over the depth path (u^0.5, u^0.25: Item::PatchMeans; kSp, ctSp their slopes in d1);
             // the stretch goes from k0 to kS by the rule here, and from kS to k1 after the move (below). 0: kS = k1 = Kt(d1), the damper from k1
             const bool pp = set.patchPath;
-            const BLin *const BL = blS[gF].on ? &blS[gF] : nullptr;   // level_stiffness: the group's means from B-lin (its slopes are vectors: BL->s05 .., kSp, ctSp, twD1 stay 0)
             Item::Pows pM, pS;
-            if (BL != nullptr)
-               pM = BL->m;
-            else if (pp)
+            if (pp)
                L.PatchMeansP(GF.P, pM, pS);
             const double ktU = pp ? L.KtU() : 0.0, ctU = pp ? L.ShearCU() : 0.0;   // Kt and its damper per u^0.5, u^0.25 (the contact's constants, Prep)
-            double k0 = 0.0, k1 = 0.0, kr0L = 0.0, kr1L = 0.0, kw0L = 0.0, kw1L = 0.0;   // (B-lin: the level form's at the start and the end, shear, rolling, twist)
-            if (BL != nullptr)
-            {
-               LevK(L, BL->lev0, k0, kr0L, kw0L);
-               LevK(L, BL->lev1, k1, kr1L, kw1L);
-            }
-            else
-            {
-               k0 = L.KtP(GF.P.p0);
-               k1 = L.KtP(GF.P.p1);
-            }
+            double k0 = 0.0, k1 = 0.0;
+            k0 = L.KtP(GF.P.p0);
+            k1 = L.KtP(GF.P.p1);
             // ring contact (StaticSurfaceDesign 8 R5, option B): a ring node's patch (HitPatch::ktW, unset for every other patch) has the line law's grip Gs kt W in place of
             // the law's Kt(d) (Gs = ktPerA / 8, the law's own shear modulus): its start and end stiffness, the step's spring kS = k1 and its damper the span's shared by stiffness (lead F-a;
             // their slopes in the end depth kSp, ctSp 0: kt W moves with the span, not with the node's depth). The shared lines that read it: here, ct below, k0p (memory)
@@ -11766,12 +11073,10 @@ namespace GroupStep
             // twist (roll_model 1; twistSlope): sticking dMw/dd1 (twD1); at the limit dMw/d dm (twA) and dMw/dN (twN). twSt 0 none, 1 stick, 2 limit; twM, twLim the torque and
             // its limit (diagnostics)
             double twD1 = 0.0, twA = 0.0, twN = 0.0, twM = 0.0, twLim = 0.0;
-            V3 twD1V;   // (B-lin: dMw/dc1 sticking, a vector; twD1 0)
             double twF = 0.0;   // damping_integral: dMw/dfe at the limit (the limit's patch aE), on h dfe/du (h kc gm)
             int twSt = 0;
             V3 wtR, mhR;
             V3 rlD1;   // (fix2b piece 1b: dMr/dd1, the rolling torque's d1 slope; the Jacobian's)
-            M3 rlD1M;   // (B-lin: dMr/dc1, a 3 x 3; rlD1 0)
             M3 RmS;
             bool rollS = false;
             e.ra1 = RubberContact::RollAngle();
@@ -11788,7 +11093,7 @@ namespace GroupStep
                }
                // patch_path: the step's springs krS, kwS and dampers are their means over the depth path (u^1.5, u^0.75), the patch rule from the start's to them here and
                // from them to the end's after each move; 0: krS = kr1, kwS = kw1, the dampers from them
-               const double kr0 = BL != nullptr ? kr0L : L.KrP(GF.P.p0), kr1 = BL != nullptr ? kr1L : L.KrP(GF.P.p1), kw0 = BL != nullptr ? kw0L : L.KtwP(GF.P.p0), kw1 = BL != nullptr ? kw1L : L.KtwP(GF.P.p1);   // (B-lin: the level form's)
+               const double kr0 = L.KrP(GF.P.p0), kr1 = L.KrP(GF.P.p1), kw0 = L.KtwP(GF.P.p0), kw1 = L.KtwP(GF.P.p1);
                const double krU = pp ? L.KrU() : 0.0, kwU = pp ? L.KtwU() : 0.0;   // Kr, Ktw per u^1.5 (a^3 = reff^1.5 u^1.5)
                const double krS = pp ? krU * pM.p15 : kr1, kwS = pp ? kwU * pM.p15 : kw1;
                GF.thF = 1.0;   // (the factors the turned angle takes below: the turning term's slope of its turn)
@@ -11848,9 +11153,7 @@ namespace GroupStep
                      twSt = 1;
                      if (set.twistSlope)   // Mw = kwS tw0' + (kwS h / 2 + cw) wn: kwS = Ktw(d1) ~ a^3 (patch_path: its mean), cw ~ sqrt(kwS) (its mean); a growing patch holds kwS tw0' = kw0 tw0
                      {
-                        if (BL != nullptr)   // level_stiffness: the means' slopes in the end position (B-lin's vectors)
-                           twD1V = BL->s15 * (kwU * ((kwS > kw0 ? 0.0 : r0.tw) + 0.5 * h * wn)) + BL->s075 * (cwU * wn);
-                        else if (pp)   // the means' exact slopes in d1
+                        if (pp)   // the means' exact slopes in d1
                            twD1 = kwU * pS.p15 * ((kwS > kw0 ? 0.0 : r0.tw) + 0.5 * h * wn) + cwU * pS.p075 * wn;
                         else
                         {
@@ -11897,21 +11200,8 @@ namespace GroupStep
                   // dMtr/dd1 = dkr ((krS > kr0 ? 0 : th0) + h wt / 2) + dcr wt (a growing patch holds krS th0' = kr0 th0: no d1 in it); patch_path: the means' exact slopes
                   // dkr = krU pS.p15, dcr = RollCU pS.p075; 0: at d1, dkr = 3 kr1 a'/a, dcr = R DamperSlope(kr1) dkr. Several groups: the same per group, on the group's own
                   // depth path GF.P (pS) and end gradient (the Jacobian's gE = GF.gm), as the twist's twD1.
-                  // level_stiffness (B-lin; LevelOn needs patch_path 1): krS = krU BL->m.p15, cr = RollCU BL->m.p075, their slopes in the ball's end position c1 are B-lin's
-                  // vectors BL->s15, BL->s075 (each piece's end gradient -n_i inside), so dMtr/dc1 is the 3 x 3 D = Outer(a, krU s15) + Outer(wt, RollCU s075),
-                  // a = (krS > kr0 ? 0 : th0') + h wt / 2, D[k][j] = dMtr_k / dc1_j (the twist's twD1V with a vector a); rlD1 0 then. Several groups on B-lin: each group's BL.
-                  // Not covered: patch_path 0 on B-lin (krS = kr1L, the level form's end value): LevelOn excludes it, as the twist's (krU, kwU 0)
                   V3 dMtr;
-                  M3 dMtrM;
                   const V3 thA = (krS > kr0 ? V3() : r0.th) + wt * (0.5 * h);
-                  if (BL != nullptr)
-                  {
-                     const M3 Da = M3::Outer(thA, BL->s15 * krU), Dc = M3::Outer(wt, BL->s075 * L.RollCU(A.R));
-                     for (int i = 0; i < 3; i++)
-                        for (int j = 0; j < 3; j++)
-                           dMtrM.a[i][j] = Da.a[i][j] + Dc.a[i][j];
-                  }
-                  else
                   {
                      const double dkr = pp ? krU * pS.p15 : L.KrSlopeP(GF.P.p1);
                      const double dcr = pp ? L.RollCU(A.R) * pS.p075 : L.RollCSlope(kr1, A.R) * dkr;
@@ -11940,14 +11230,6 @@ namespace GroupStep
                      }
                      mhR = mh;
                      rlD1 = (MulV(Pt, dMtr) - mh * mh.Dot(dMtr)) * (lim / ml);   // (piece 1b: at the limit, the trial's change across mh; along mh: limN, limF)
-                     if (BL != nullptr)   // (B-lin: the same, (lim / |Mtr|) (Pt - mh mh^T) D)
-                     {
-                        M3 PQ;
-                        for (int i = 0; i < 3; i++)
-                           for (int j = 0; j < 3; j++)
-                              PQ.a[i][j] = lim / ml * (Pt.a[i][j] - Q.a[i][j]);
-                        rlD1M = PQ * dMtrM;
-                     }
                   }
                   else
                   {
@@ -11956,7 +11238,6 @@ namespace GroupStep
                         for (int j = 0; j < 3; j++)
                            RmS.a[i][j] = sl * Pt.a[i][j];
                      rlD1 = dMtr;   // (piece 1b: sticking, the trial torque's own)
-                     rlD1M = dMtrM;
                   }
                   if (pp)   // patch_path: the tilt from krS to the end's patch kr1 by the patch rule (a loss), stored on kr1
                   {
@@ -12016,7 +11297,6 @@ namespace GroupStep
             GF.wtR = wtR;
             GF.mhR = mhR;
             GF.rlD1 = rlD1;
-            GF.rlD1M = rlD1M;
             GF.RmS = RmS;
             GF.ra1 = e.ra1;
             GF.kS = kS;
@@ -12033,13 +11313,9 @@ namespace GroupStep
             GF.rhoR = rhoR;
             GF.wlR = wlR;
             GF.twD1 = twD1;
-            GF.blin = BL != nullptr;
-            GF.kSpV = BL != nullptr ? BL->s05 * ktU : ringSp.ringG ? ringSp.kSpV : V3();
-            GF.ctSpV = BL != nullptr ? BL->s025 * ctU : ringSp.ringG ? ringSp.ctSpV : V3();
-            GF.ringG = BL == nullptr && ringSp.ringG;
-            GF.twD1V = twD1V;
-            GF.kr1L = kr1L;
-            GF.kw1L = kw1L;
+            GF.kSpV = ringSp.ringG ? ringSp.kSpV : V3();
+            GF.ctSpV = ringSp.ringG ? ringSp.ctSpV : V3();
+            GF.ringG = ringSp.ringG;
             GF.twA = twA;
             GF.twN = twN;
             GF.twF = twF;
@@ -12065,20 +11341,13 @@ namespace GroupStep
                pmEndOn.resize(ni, 0);
             }
             pmEnd[k].clear();
-            pmEndOn[k] = (signed char)(ngF == 0 || cidF ? 0 : multiF ? 2 : 1);   // (contact identity: the memory goes on the contacts, cidEnd)
-            if (pmEndJoin.size() < (size_t)ni)
-            {
-               pmEndJoin.resize(ni, 0);
-               pmEndSplit.resize(ni, 0);
-            }
-            pmEndJoin[k] = (signed char)(ngF > 0 && !cpt && !cidF ? std::min(fgJoins, 127) : 0);   // (compact_contact: one start and one end patch, neither)
-            pmEndSplit[k] = (signed char)(ngF > 0 && !cpt && !cidF ? std::min(fgSplits, 127) : 0);
+            pmEndOn[k] = (signed char)(ngF == 0 || cidF ? 0 : 1);   // (contact identity: the memory goes on the contacts, cidEnd)
             if (ngF > 0 && !cpt && trLines < 400 && PatchTraceWin(pfMs))   // (VPX_PATCH_TRACE: this Eval's friction groups)
             {
                trLines++;
                char b[512];
-               snprintf(b, sizeof b, "PTEV ms %u evc %ld att %ld rnd %d fd %d h %.6g us k %d a %d s %d c %.9g %.9g %.9g pm0 %d pmMulti %d n0 %d n1 %d nm %d ngF %d",
-                        pfMs, evalCount, trAtt, trRound, trFd, h * 1e6, k, it.a, it.s, b1[it.a].c.x, b1[it.a].c.y, b1[it.a].c.z, (int)it.pm.size(), (int)it.pmMulti,
+               snprintf(b, sizeof b, "PTEV ms %u evc %ld att %ld rnd %d fd %d h %.6g us k %d a %d s %d c %.9g %.9g %.9g pm0 %d n0 %d n1 %d nm %d ngF %d",
+                        pfMs, evalCount, trAtt, trRound, trFd, h * 1e6, k, it.a, it.s, b1[it.a].c.x, b1[it.a].c.y, b1[it.a].c.z, (int)it.pm.size(),
                         h0.npat, h1.npat, hm.npat, ngF);
                std::string s = b;
                for (int g = 0; g < ngF; g++)
@@ -12092,7 +11361,7 @@ namespace GroupStep
                      if (fgEnd[j] == g)
                         se += "[" + TraceIds(h1, h1.pat[j]) + "]";
                   snprintf(b, sizeof b, " | g%d s%s e%s d0 %.6g dm %.6g d1 %.6g cmn %d N %.6g %s found %d xi0 %.6g xi1 %.6g n %.6f %.6f %.6f", g, si.c_str(), se.c_str(),
-                           Gg.d0 * 1e6, Gg.dm * 1e6, Gg.d1 * 1e6, Gg.trCmn, Gg.N, Gg.slipping ? "slip" : "stick", ngF == 1 && !it.pmMulti ? 9 : Gg.trFound,   // (found 9: one group, memory from it.xi)
+                           Gg.d0 * 1e6, Gg.dm * 1e6, Gg.d1 * 1e6, Gg.trCmn, Gg.N, Gg.slipping ? "slip" : "stick", ngF == 1 ? 9 : Gg.trFound,   // (found 9: one group, memory from it.xi)
                            Gg.xi0.Length() * 1e6, Gg.xi1.Length() * 1e6, Gg.n.x, Gg.n.y, Gg.n.z);
                   s += b;
                }
@@ -12124,23 +11393,6 @@ namespace GroupStep
                   const double bookR = it.touching && set.rollModel == 1 ? it.RollE(d0) : 0.0;
                   const double diff = heldSum + e.memLossS + e.memLossR - (bookS + bookR);   // (held plus the memory loss booked in this step)
                   RubberContact::HeldCheck()[0]++;
-                  if (ngF == 1 && blS[0].on)   // lev1 of the one B-lin group against the end probe's own level form (MergeBars' peaks and passes, Hit::pk; one peak: its depth)
-                  {
-                     double lp = 0.0;
-                     if (h1.np > 0)
-                        for (int j = 0; j < h1.np; j++)
-                           lp += h1.pk[j].s * L.PowRate(h1.pk[j].d).p05;
-                     else
-                        lp = L.PowRate(h1.delta).p05;
-                     const double lb = blS[0].lev1.p05;
-                     RubberContact::HeldCheck()[4]++;
-                     if (std::fabs(lb - lp) > 1e-12 * std::max(std::fabs(lb), std::fabs(lp)))
-                     {
-                        const long long cL = ++RubberContact::HeldCheck()[5];
-                        if (cL <= 20)
-                           PLOGI << "LEV1CHK ms " << pfMs << " item " << k << " s " << it.s << " B-lin lev1 " << lb << " probe " << lp << " (u^0.5, m^0.5) peaks/passes " << h1.np << " d1 " << h1.delta * 1e6 << " um";
-                     }
-                  }
                   for (int g = 0; g < ngLoop; g++)   // kind C: a group's start stiffness against the stiffness its memory was stored at (plan 2.4)
                   {
                      const FG &Gg = fgS[g];
@@ -12150,7 +11402,7 @@ namespace GroupStep
                      if (cC > 20)
                         continue;
                      std::ostringstream o;
-                     o << "KINDC ms " << pfMs << " item " << k << " s " << it.s << " ngF " << ngF << " g " << g << " blin " << Gg.blin << " pmLev " << it.pmLev << " pmMulti " << it.pmMulti
+                     o << "KINDC ms " << pfMs << " item " << k << " s " << it.s << " ngF " << ngF << " g " << g
                        << " kStored " << it.kStored << " island " << (islandRing ? "ring" : "cord") << " reff " << L.reff << " storedReff " << it.kReff << " firstStep " << (books.steps == 0)
                        << " | k0 " << Gg.k0 << " ks " << Gg.ks << " kr0 " << Gg.kr0p << " krs " << Gg.krs << " kw0 " << Gg.kw0p << " kws " << Gg.kws << " | start pieces";
                      for (int i = 0; i < h0.npat; i++)
@@ -12179,13 +11431,13 @@ namespace GroupStep
                      if (c <= 20)
                      {
                         std::ostringstream o;
-                        o << "HELDCHK ms " << pfMs << " item " << k << " s " << it.s << " ball " << it.a << " ngF " << ngF << " pmLev " << it.pmLev << " pmMulti " << it.pmMulti << " memLoss " << (e.memLossS + e.memLossR) * 1e6 << " uJ"
+                        o << "HELDCHK ms " << pfMs << " item " << k << " s " << it.s << " ball " << it.a << " ngF " << ngF << " memLoss " << (e.memLossS + e.memLossR) * 1e6 << " uJ"
                           << " d0 " << d0 * 1e6 << " um, Kt(d0) " << L.Kt(d0) << " held " << heldSum * 1e6 << " uJ (shear+roll per group below), book " << (bookS + bookR) * 1e6
                           << " uJ (ShearE " << bookS * 1e6 << ", rolling " << bookR * 1e6 << ", RollE " << (it.touching ? it.RollE(d0) * 1e6 : 0.0) << "), diff " << diff * 1e6 << " uJ |";
                         for (int g = 0; g < ngLoop; g++)
                         {
                            const FG &Gg = fgS[g];
-                           o << " g" << g << " blin " << Gg.blin << " k0 " << Gg.k0 << " Kt(g d0) " << L.Kt(Gg.d0) << " d0 " << Gg.d0 * 1e6 << " xi0 " << Gg.xi0.Length() * 1e6
+                           o << " g" << g << " k0 " << Gg.k0 << " Kt(g d0) " << L.Kt(Gg.d0) << " d0 " << Gg.d0 * 1e6 << " xi0 " << Gg.xi0.Length() * 1e6
                              << " um heldS " << Gg.heldS * 1e6 << " heldR " << Gg.heldR * 1e6 << " pieces";
                            for (int i = 0; i < h0.npat; i++)   // (its start patches' pieces: id, depth um; t = 0 roles over each patch's own pieces)
                            {
@@ -12250,12 +11502,12 @@ namespace GroupStep
                }
                for (int j = 0; !cidF && j < h1.npat; j++)
                {
-                  const int g = cpt ? (h1.pat[j].d > 0.0 ? 0 : -1) : fgEnd[j];   // (compact_contact: FrictionGroups' answer, its one group while the end patch presses)
+                  const int g = cpt ? (h1.pat[j].d > 0.0 ? 0 : -1) : fgEnd[j];   // (compact_contact: its one group while the end patch presses)
                   if (g < 0)
                      continue;
                   const HitPatch &P = h1.pat[j];
                   for (int q = 0; q < P.pn; q++)
-                     pmEnd[k].push_back({ h1.pc[P.p0 + q], fgS[g].xi1, fgS[g].ra1, fgS[g].k1, fgS[g].blin ? fgS[g].kr1L : L.KrP(fgS[g].P.p1), fgS[g].blin ? fgS[g].kw1L : L.KtwP(fgS[g].P.p1), g, fgS[g].smEnd });
+                     pmEnd[k].push_back({ h1.pc[P.p0 + q], fgS[g].xi1, fgS[g].ra1, fgS[g].k1, L.KrP(fgS[g].P.p1), L.KtwP(fgS[g].P.p1), g, fgS[g].smEnd });
                }
                if (multiF)   // the item's one stretch and angles (the energy book, a following one-group step's start): the groups' by the parallel rule at their end stiffness
                {
@@ -12271,9 +11523,7 @@ namespace GroupStep
                      if (Gg.d1 <= 0.0)
                         continue;
                      // (ring contact, brief_f12 F1: a ring node's shear spring the force's own, Gs ktW (FG::k1), not the point law)
-                     const double kt = Gg.blin || Gg.ktW0 > 0.0 || Gg.ktW1 > 0.0 ? Gg.k1 : L.KtP(Gg.P.p1), kr =Gg.blin ? Gg.kr1L : L.KrP(Gg.P.p1), kw = Gg.blin ? Gg.kw1L : L.KtwP(Gg.P.p1);   // (B-lin: the level form's end stiffness, the next step's start)
-                     e.pmEs += 0.5 * kt * Gg.xi1.Dot(Gg.xi1);   // (plan_p2b1 A4: the book's springs, one per group)
-                     e.pmEr += 0.5 * kr * Gg.ra1.th.Dot(Gg.ra1.th) + 0.5 * kw * Gg.ra1.tw * Gg.ra1.tw;
+                     const double kt = Gg.ktW0 > 0.0 || Gg.ktW1 > 0.0 ? Gg.k1 : L.KtP(Gg.P.p1), kr = L.KrP(Gg.P.p1), kw = L.KtwP(Gg.P.p1);
                      sx = sx + Gg.xi1 * kt;
                      sth = sth + Gg.ra1.th * kr;
                      stw += Gg.ra1.tw * kw;
@@ -12290,15 +11540,8 @@ namespace GroupStep
                e.kStored = !multiF;   // (plan 2.4: the one group's end stiffness, B-lin's or the merged depth's)
                e.kt1 = fgS[0].k1;
                e.kReff = L.reff;
-               e.kr1 = fgS[0].blin ? fgS[0].kr1L : L.KrP(fgS[0].P.p1);
-               e.kw1 = fgS[0].blin ? fgS[0].kw1L : L.KtwP(fgS[0].P.p1);
-               e.pmLev = !multiF && fgS[0].blin;   // level_stiffness, one group on B-lin: the book's springs at its level-form end stiffness (Item::pmLev), not Kt(merged depth)
-               if (e.pmLev)
-               {
-                  const FG &G0 = fgS[0];
-                  e.pmEs = 0.5 * G0.k1 * G0.xi1.Dot(G0.xi1);
-                  e.pmEr = 0.5 * G0.kr1L * G0.ra1.th.Dot(G0.ra1.th) + 0.5 * G0.kw1L * G0.ra1.tw * G0.ra1.tw;
-               }
+               e.kr1 = L.KrP(fgS[0].P.p1);
+               e.kw1 = L.KtwP(fgS[0].P.p1);
             }
             EpLap(epMassless);   // (VPX_EVAL_PROF)
             // (one group, or the first: the code below until the slope reads these; the slope runs per group)
@@ -12386,6 +11629,9 @@ namespace GroupStep
                }
                for (int j = 0; j < nq; j++)
                   g1[3 + j] = h1.c[j].slope * h1.grad;
+               // the push's Newton column (kn gm g1^T: N is a function of d1) from g1: a ball pair under slope_fix, every other contact under level_slope (brief_hinges4); read by
+               // the push block below and the massless work slope
+               const bool endCol = pr ? set.slopeFix : set.levelSlope;
                // peak_slope (P2a-3): a static surface with 2 or more peaks: the push P = N gd (N = fe + fd) by the product rule, in place of today's kn gm gm^T below:
                // h dP/du = kn gd g1^T + h N dgd/du, g1 the end depth's gradient on the ball's centre; Gonzalez gd = gm + lam W u, lam = (dd - gm . u) / (u . W u), so
                // dgd/du = H / 2 + lam W + (W u) dlam^T, dlam = (g1 - gm - (H / 2) u - 2 lam W u) / (u . W u); H / 2 alone where Gonzalez left its correction out
@@ -12487,10 +11733,12 @@ namespace GroupStep
                      if (ix[p] >= 0 && !(p >= na && mlCol[p - na]))
                         for (int q = 0; q < na + nq; q++)
                            if (ix[q] >= 0)
-                              J[ix[p]][ix[q]] += kn * gm[p] * (pr && set.slopeFix ? g1[q] : gm[q]);
+                              J[ix[p]][ix[q]] += kn * gm[p] * (endCol ? g1[q] : gm[q]);
                   // slope_fix, a ball pair: the push is N(d1) along the pair's normal, and N's change is dN = (kn / h) dd1 with dd1 = g1 . du (d1 the END depth, g1 its gradient:
                   // -n1 on ball a's centre, +n1 on ball b's, above). The row keeps gm (the force's direction); the column is g1. gm g1^T differs from gm gm^T by the turn of the
                   // normal over half the step (a pile turning at w: n1 lies w h / 2 ahead of nm), kn n (g1 - gm)^T (slopegap.md item 3). Off: gm on both sides (today)
+                  // level_slope (brief_hinges4, result_suread.md): the same law for every other contact (static, slide, hinge; columns included): its N = fe + fd is a function of
+                  // the END depth d1, so the column is g1 (the end probe's gradient, above), the row gm. Off: gm on both sides (0ed00a6b5)
                }
                else if (!pkOn)   // turning term (2.2R i3 piece 2; paper 24b terms 4, 5): a carried surface whose probe gives the depth's Hessian Hs over (centre, columns): P = N gd, gd Gonzalez on gm,
                {                 // h dP/du = kn gd g1^T + h N (Hs / 2 + lam W + (W u) dlam^T), dlam = (g1 - gm - (Hs / 2) u - 2 lam W u) / (u . W u) (peak_slope's form with the full Hessian)
@@ -12690,7 +11938,7 @@ namespace GroupStep
                const double sg[2] = { 1.0, -1.0 };
                const double knO = kn, kcO = kc;
                const double *const gmO = gm;
-               // the turning term's friction half (per group, below): each friction group's own normal slope GF.tn (FrictionGroups; one group: the fill), formed for a static surface,
+               // the turning term's friction half (per group, below): each friction group's own normal slope GF.tn (FillGroup; one group: the fill), formed for a static surface,
                // a ball pair, a surface its part translates along one column (SlideMesh: V constant, W 0) and a probe that gives the slopes of n, V and W (Hit::nh: the jet bumper)
                for (int gF = 0; gF < ngLoop; gF++)   // patch_friction: the friction's slope per group (one: today's inputs)
                {
@@ -12754,7 +12002,7 @@ namespace GroupStep
                      fd1 = fh * (L.ShearLimC() * dN) + Pg * r;
                   }
                   M3 Dn = M3::Outer(fd1, nD);   // (nD: the end depth's gradient direction, n1 grad1; several groups: the group's own)
-                  if (GF.blin || GF.ringG)   // level_stiffness (B-lin): kS and ct change with the end position through each piece (kSpV, ctSpV), h dF/dc1 = a1 kSpV^T + a2 ctSpV^T, on Dn's -h (brief_ring2 S3: a ring node's, the same form)
+                  if (GF.ringG)   // kS and ct change with the end position through each piece (kSpV, ctSpV), h dF/dc1 = a1 kSpV^T + a2 ctSpV^T, on Dn's -h (brief_ring2 S3: a ring node's, the same form)
                   {
                      const V3 base = (kS > k0 ? V3() : xi0) + ut * (0.5 * h);
                      V3 a1, a2;
@@ -12944,14 +12192,12 @@ namespace GroupStep
                }
                // twistSlope: the twist torque's change with the depth, h dMw/du_j = h g1_j twD1 + h gm_j twA / 2 + twN h dN/du_j (d d1/du = g1, the end probe's gradient;
                // d dm/du = gm / 2, the middle probe's; h dN/du = kn g1). Ball p's spin row holds h s_p n Mw, a carried part's row -h (n . W_i) Mw
-               if (set.twistSlope && (twD1 != 0.0 || twA != 0.0 || twN != 0.0 || twF != 0.0 || GF.blin))
+               if (set.twistSlope && (twD1 != 0.0 || twA != 0.0 || twN != 0.0 || twF != 0.0))
                   for (int j = 0; j < na + nq; j++)
                   {
                      if (ix[j] < 0)
                         continue;
                      double c = h * (gE[j] * twD1 + gm[j] * 0.5 * twA) + twN * (kn * gE[j]);   // (gE: d1's gradient; gm: dm's, half the move)
-                     if (GF.blin && j < 3)   // level_stiffness (B-lin): the sticking twist's change with the ball's end position, its vector slope (a patch_friction contact: one ball, no part)
-                        c += h * (j == 0 ? GF.twD1V.x : j == 1 ? GF.twD1V.y : GF.twD1V.z);
                      if (di)   // damping_integral: dMw/dfe on h dfe/du (h kc g1)
                         c += twF * (h * kc * gE[j]);
                      for (int p = 0; p < nbod; p++)
@@ -13009,8 +12255,6 @@ namespace GroupStep
                }
                // fix2b piece 1b: the rolling torque's change with the end depth (roll_model 1), h dMr/du_j = h g1_j rlD1 (d d1/du = g1, the end probe's gradient; paper 32):
                // ball p's spin row h s_p rlD1 g1_j, a carried surface's row -h (W_i . rlD1) g1_j, as the twist's twD1 above (several groups: gE the group's own end gradient).
-               // B-lin: dMr/dc1 is the 3 x 3 rlD1M (rlD1 0), on the ball's columns j < 3 only, as the twist's twD1V: ball p's spin row h s_p rlD1M[k][j], a carried surface's
-               // row -h (W_i . column j of rlD1M); no slope on a part's angle column (B-lin's slopes are turned to world at the end angle)
                if (rollS && (GF.rlD1.x != 0.0 || GF.rlD1.y != 0.0 || GF.rlD1.z != 0.0))
                   for (int j = 0; j < na + nq; j++)
                   {
@@ -13028,25 +12272,6 @@ namespace GroupStep
                         const int qi = cUnk[qc0 + hm.c[i].coord];
                         if (qi >= 0)
                            J[qi][ix[j]] += -c * GF.rlD1.Dot(hm.c[i].W());
-                     }
-                  }
-               if (rollS && GF.blin)
-                  for (int j = 0; j < 3 && j < na + nq; j++)
-                  {
-                     if (ix[j] < 0)
-                        continue;
-                     const V3 col(GF.rlD1M.a[0][j], GF.rlD1M.a[1][j], GF.rlD1M.a[2][j]);
-                     for (int p = 0; p < nbod; p++)
-                     {
-                        const int iw = 6 * bi[p] + 3;
-                        const double cs = h * sg[p];
-                        J[iw][ix[j]] += cs * col.x; J[iw + 1][ix[j]] += cs * col.y; J[iw + 2][ix[j]] += cs * col.z;
-                     }
-                     for (int i = 0; i < nq; i++)
-                     {
-                        const int qi = cUnk[qc0 + hm.c[i].coord];
-                        if (qi >= 0)
-                           J[qi][ix[j]] += -h * col.Dot(hm.c[i].W());
                      }
                   }
                // leverRollSlope: rolling at the limit, ball p's spin row h s_p mhR lim changes with N by s_p mhR muRr R (h dN/du_j); h dN/du = kn g1 (g1 the end depth's
@@ -13207,7 +12432,7 @@ namespace GroupStep
                         for (int q = 0; q < na + nq; q++)
                            if (ix[q] >= 0)
                            {
-                              const double a = kn * gm[p3] * gm[q];
+                              const double a = kn * gm[p3] * (endCol ? g1[q] : gm[q]);   // (the push block's column: g1 under level_slope)
                               wg[ix[q]] -= wq * a / h;
                            }
                      wg[qi] += qf[j];
@@ -15022,7 +14247,7 @@ namespace GroupStep
          for (int k = 0; k < ni; k++)
          {
             Item &it = item[k];
-            if (it.b >= 0 || it.s < 0 || shape[it.s] == nullptr || (shape[it.s]->part >= 0 && !set.partContacts))
+            if (it.b >= 0 || it.s < 0 || shape[it.s] == nullptr)
                continue;
             if (k < (int)cidSt.size() && cidSt[(size_t)k].ev == evalSerial)   // (2b-3: the accepted Eval ran this item's contact groups)
             {
@@ -15066,7 +14291,6 @@ namespace GroupStep
                pieceStats.cidBornMiss += s.bornMiss;
                pieceStats.cidBornShare += s.bornShare;
             }
-            const bool fgRan = k < (int)fgEv.size() && fgEv[(size_t)k] == evalSerial;   // (counters: the accepted Eval ran FrictionGroups on this item)
             const Hit *const w = !farNow[k] && ie[k].d1 > 0.0 ? WrittenPeek(k) : nullptr;
             if (w == nullptr && !farNow[k] && ie[k].d1 > 0.0)
                continue;   // (pressing, no end read: the list stands)
@@ -15100,7 +14324,6 @@ namespace GroupStep
                fprintf(tf, "\n");
             }
             const bool had = !it.cl.empty();
-            pieceStats.fgFormed += fgRan && (had || !cur.empty()) ? 1 : 0;   // (2b-3b: FrictionGroups on an item with contacts before or after: target 0)
             it.cl.assign(cur.begin(), cur.end());
             if (had && cur.empty())   // (its last contact ended: the item's one stretch, the contacts' shadow, lets go with it)
             {
@@ -15158,7 +14381,7 @@ namespace GroupStep
             FG G;
             G.P.p0 = L.At(np == 1 ? d1p : std::pow(s, 0.4));
             G.ktW0 = np == 1 ? ktW : 0.0;
-            GroupStartK(L, nullptr, G);
+            GroupStartK(L, G);
             k0[i] = { G.k0p, G.kr0p, G.kw0p };
          }
       }
@@ -15243,7 +14466,7 @@ namespace GroupStep
                if (k < (int)pmEndOn.size() && pmEndOn[k] > 0)   // patch_friction: the memory on the end pieces (plan 2.1); a piece not pressed now loses it
                {
                   {
-                     static std::atomic<long long> nJoin { 0 }, nSplit { 0 }, nDrop { 0 };
+                     static std::atomic<long long> nDrop { 0 };
                      long long dropped = 0;
                      for (const RubberContact::PieceMem &om : it.pm)
                      {
@@ -15256,35 +14479,18 @@ namespace GroupStep
                            }
                         dropped += kept ? 0 : 1;
                      }
-                     PfCount(nJoin, pmEndJoin[k], "joins in accepted steps", pfMs);
-                     PfCount(nSplit, pmEndSplit[k], "splits in accepted steps", pfMs);
                      PfCount(nDrop, dropped, "memory pieces dropped unpressed", pfMs);
-                     if (k < (int)lwAdd.size())   // the link windows: the start-end patch links its windows added (the accepted Eval's)
-                        LwCount(LinkCounters().added, lwAdd[k], "links added beyond shared pieces in accepted steps", pfMs);
                   }
                   it.pm = pmEnd[k];
-                  it.pmMulti = pmEndOn[k] == 2;
-                  it.pmEs = e.pmEs;
-                  it.pmEr = e.pmEr;
-                  it.pmLev = e.pmLev;
                   it.kStored = e.kStored;   // (plan 2.4: one group's end stiffness with its memory)
                   it.kt1 = e.kt1;
                   it.kReff = e.kReff;
                   it.kr1 = e.kr1;
                   it.kw1 = e.kw1;
-                  if (it.pmMulti)   // (VPX_GROUP_STATS-free count: accepted steps with 2 or more friction groups, running totals at 1, 2, 4, ...; the bench never closes the table)
-                  {
-                     static std::atomic<long long> nMulti { 0 };
-                     const long long c = ++nMulti;
-                     if ((c & (c - 1)) == 0)
-                        PLOGI << "patch_friction: " << c << " accepted contact steps with 2 or more friction groups (this one at table time " << pfMs << " ms, ball " << it.a << ")";
-                  }
                }
                else
                {
                   it.pm.clear();
-                  it.pmMulti = false;
-                  it.pmLev = false;
                   it.kStored = false;
                }
             }
@@ -15296,8 +14502,6 @@ namespace GroupStep
                it.sm = RubberContact::SlipMem();
                it.ra = RubberContact::RollAngle();
                it.pm.clear();
-               it.pmMulti = false;
-               it.pmLev = false;
                it.kStored = false;
             }
             books.normalLossJ += e.normalLoss;
@@ -15333,8 +14537,7 @@ namespace GroupStep
                wSt[k] = stamp;
             }
          }
-         if (set.contactIdentity)   // (contact identity 2b-1: the contacts formed and matched at the step's end, from the written end reads above; traced only)
-            ContactListAccept();
+         ContactListAccept();   // (contact identity 2b-1: the contacts formed and matched at the step's end, from the written end reads above)
          books.driveJ += driveW;
          books.steps++;
          books.rounds += lastRounds;
@@ -15444,7 +14647,7 @@ namespace GroupStep
                o << "BOOKRISE ms " << g.pfMs << " step " << g.books.steps << " rise " << rise * 1e6 << " uJ, items";
                for (int k = 0; k < g.ni; k++)
                   if (g.item[k].touching)
-                     o << " [" << k << " s " << g.item[k].s << " pmMulti " << g.item[k].pmMulti << " pmLev " << g.item[k].pmLev << " pm " << g.item[k].pm.size() << "]";
+                     o << " [" << k << " s " << g.item[k].s << " pm " << g.item[k].pm.size() << "]";
                PLOGI << o.str();
             }
          }

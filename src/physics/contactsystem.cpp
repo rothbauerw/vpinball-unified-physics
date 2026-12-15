@@ -2464,13 +2464,6 @@ struct ContactSystemImpl
       ContactMovingPart *mp = nullptr;   // a part on the group: its own surface, which moves with it
       int surface = 0;
       std::string Name() const override { return r != nullptr ? r->Name() : std::string(); }
-      void LinkWindows(const V3 &c0, const V3 &c1, std::vector<RubberContact::LinkWindow> &out) const override   // link_windows (rule T): a static surface's; a part's on its rest-frame segment (RestCentre; none without one)
-      {
-         if (mp != nullptr)
-            mp->GroupLinkWindows(surface, c0, c1, bs.R, out);
-         else
-            r->LinkWindows(bs, *it, c0, c1, out);
-      }
       bool RestCentre(const V3 &c, const double *move, V3 &out) const override { return mp != nullptr && mp->GroupRestCentre(surface, c, move, out); }
       bool CycleNear(const V3 &c, const double R, const double reach, GroupStep::NearList &list, int &n) const override { return mp != nullptr && mp->GroupCycleNear(surface, c, R, reach, it != nullptr ? it->lbMove : 0.0, list, n); }   // (step 2b: the part's surface move bound this cycle)
       int CycleMisses(const V3 &c, const double R, const double dq, const std::vector<int> &list) const override { return mp != nullptr ? mp->GroupCycleMisses(surface, c, R, dq, list) : 0; }
@@ -2505,7 +2498,7 @@ struct ContactSystemImpl
          return HeldMesh(rho, false) != nullptr && HeldMeshList(l, c0, reach) != nullptr;
       }
       // the held set for the cycle. The one path's chooser for a feature-read mesh (CoreSurf::HeldSetReach: every listed feature within R + reach of c0, a hump, its links;
-      // the list's length, -1 none): a fixed mesh's links (contact identity 2b-1); a moving part's with [Contact] part_contacts (a slide mesh's, its rest frame's: piece ids, the
+      // the list's length, -1 none): a fixed mesh's links (contact identity 2b-1); a moving part's with contact identity step 2 (a slide mesh's, its rest frame's: piece ids, the
       // same in any frame; a hinge side's are written but unread, its reads write no nodes), else none (as 793d562f7)
       int HeldSet(std::vector<int> &held, V3 &c0, double &reach, const GroupStep::NearList *const l) const override
       {
@@ -2515,15 +2508,13 @@ struct ContactSystemImpl
          if (o == nullptr)
             return -1;
          const std::vector<int> *const ids = HeldMeshList(l, c0, reach);
-         if (ids == nullptr || !CoreSurf::HeldSetReach(*o, c0, bs.R, reach, ids, held, (mp == nullptr || ContactSettings::Get().partContacts) && (o->feat.freeEdges == 0 || ContactSettings::Get().pressedAll) ? &ContactList::HeldLinks() : nullptr))   // (build 2: a bare-edge object's (a rubber's) links only with pressed_all)
+         if (ids == nullptr || !CoreSurf::HeldSetReach(*o, c0, bs.R, reach, ids, held, &ContactList::HeldLinks()))
             return -1;
          return (int)ids->size();
       }
       // the step start of a held record (heldplan piece B): StartEntries' entries over the held features alone (ContactSurface::HeldStepPieces), from Probe's answer h at c
       void HeldStartEntries(const V3 &c, const double R, const std::vector<int> &held, GroupStep::Hit &h) const override
       {
-         if (mp != nullptr && !ContactSettings::Get().partContacts)
-            return;
          EntriesOf(c, R, h, &held);
       }
       // the held read (compact_contact, piece A): ProbeSeg's body with the read over the held set (CoreSurf::HeldMeshRead) in place of ProbePatches, the same tail;
@@ -2597,8 +2588,6 @@ struct ContactSystemImpl
       // ProbeStart's entries from Probe's answer h at c (its seg): the same entries whether the probe was made here or is a written result (reads piece 1)
       void StartEntries(const V3 &c, const double R, GroupStep::Hit &h) const override
       {
-         if (mp != nullptr && !ContactSettings::Get().partContacts)
-            return;
          EntriesOf(c, R, h, nullptr);
       }
       // the entries from h's patches and passes: over the ball's list (held null) or a held record's features (ContactSurface::StepPieces / HeldStepPieces); a moving part's
@@ -3257,8 +3246,6 @@ struct ContactSystemImpl
                            m->kStored = false;
                         }
                         st.pm.clear();
-                        st.pmMulti = false;
-                        st.pmLev = false;
                      }
                w.c = x[(size_t)q];
                moved = moved || dx.Length() > 0.0;
@@ -3657,8 +3644,6 @@ struct ContactSystemImpl
                      m->reff = 0.0;
                   }
                   it.gs.pm.clear();
-                  it.gs.pmMulti = false;
-                  it.gs.pmLev = false;
                   continue;
                }
                if (it.partOut)   // (island reach: a part out of this ball's reach is solved elsewhere)
@@ -3831,11 +3816,8 @@ struct ContactSystemImpl
             kh.epoch = g_keptEpoch;
             held = kh.r;
          }
-         g.SetShapeItem(k, km.xi, km.ra, pmKeep ? &kept.pm : nullptr, kept.pmMulti, keptWhy < 0 ? &keptNow : nullptr, held, km.touching ? &km.sm : nullptr);
+         g.SetShapeItem(k, km.xi, km.ra, pmKeep ? &kept.pm : nullptr, keptWhy < 0 ? &keptNow : nullptr, held, km.touching ? &km.sm : nullptr);
          it.lasting = it.touching && km.touching && km.lasting;   // (lasting_rule: kept with the stretch)
-         it.pmEs = kept.pmEs;   // (patch_friction: read only while pmMulti)
-         it.pmEr = kept.pmEr;
-         it.pmLev = pmKeep && kept.pmLev;   // (level_stiffness: with the piece memory)
          it.kStored = pmKeep && km.kStored;   // (plan 2.4: the stiffness the memory was stored at)
          it.kt1 = km.kt1;
          it.kReff = km.kReff;
@@ -4572,12 +4554,12 @@ struct ContactSystemImpl
                fprintf(f, "cycles %ld us/cycle %.2f max %.0f steps %ld rounds %ld halvings %ld energysteps %ld failed %ld balls %d\n", n, us / n, usMax, steps, rounds, halv, eSteps, fails, g.nb);
                fprintf(f, "pieces lookups %ld entries %ld stepsset %ld cid_touch %ld\n", GroupStep::pieceStats.lookups, GroupStep::pieceStats.entries, GroupStep::pieceStats.set,
                        GroupStep::pieceStats.cidTouch);   // (shared_step_only counters; contact_identity piece 2a: steps set by a touching item's entry)
-               {   // (contact identity 2b-3: FrictionGroups' calls and those on items with contacts; contact groups per accepted step with any, mean and most; patches in two contacts,
+               {   // (contact identity 2b-3: contact groups per accepted step with any, mean and most; patches in two contacts,
                    // pressed in none and the deepest; the events' springs: events, rises, the largest rise at any match and the losses booked)
                   const GroupStep::PieceStats &ps = GroupStep::pieceStats;
-                  fprintf(f, "cid fg_calls %ld fg_calls_cid %ld group_steps %ld groups_mean %.3f groups_max %ld two %ld none %ld none_deep_um %.4f match_events %ld match_rises %ld match_rise_max_uJ %.6g match_loss_uJ %.6g fg_calls_slide %ld\n",
-                          ps.fgCalls, ps.fgCid, ps.cidSteps, ps.cidSteps > 0 ? (double)ps.cidGroups / (double)ps.cidSteps : 0.0, ps.cidGroupsMax, ps.cidTwo, ps.cidNone, ps.cidNoneD * 1e6,
-                          ps.cidEvents, ps.cidRises, ps.cidRiseMax > -1e299 ? ps.cidRiseMax * 1e6 : 0.0, ps.cidLossJ * 1e6, ps.fgSlide);
+                  fprintf(f, "cid group_steps %ld groups_mean %.3f groups_max %ld two %ld none %ld none_deep_um %.4f match_events %ld match_rises %ld match_rise_max_uJ %.6g match_loss_uJ %.6g\n",
+                          ps.cidSteps, ps.cidSteps > 0 ? (double)ps.cidGroups / (double)ps.cidSteps : 0.0, ps.cidGroupsMax, ps.cidTwo, ps.cidNone, ps.cidNoneD * 1e6,
+                          ps.cidEvents, ps.cidRises, ps.cidRiseMax > -1e299 ? ps.cidRiseMax * 1e6 : 0.0, ps.cidLossJ * 1e6);
                   fprintf(f, "soft_cut reads_cut %lld cut_dents %lld beyond %lld\n", CoreSurf::g_softCutReads.load(), CoreSurf::g_softCutDents.load(), CoreSurf::g_softCutBeyond.load());   // (soft_cut, P3a: reads with a cut dent, cut dents, regions beyond their crease)
                   if (CoreSurf::SoftCutProfOn())   // (VPX_EVAL_PROF: soft_cut's own time, cycle counter cycles / calls: SoftCutBeyond in the full and the held read, SoftCutNodes, its Cut3)
                      fprintf(f, "soft_cut_prof beyond_full %lld/%lld beyond_held %lld/%lld nodes %lld/%lld cut3 %lld/%lld\n", CoreSurf::g_softCutCyc[0].load(), CoreSurf::g_softCutCalls[0].load(),
@@ -4593,10 +4575,10 @@ struct ContactSystemImpl
                   if (CoreSurf::SoftCutProfOn())
                      fprintf(f, "soft_sink_prof solve %lld/%lld\n", CoreSurf::g_softSinkCyc.load(), CoreSurf::g_softSinkCalls.load());
                   // (2b-3b: born groups per accepted step with contact groups, mean and most, and the steps with any; first-touch steps on the contact path; pressed start / end
-                  // patches in no group (target 0) and middle ones; born pieces with no node; steps whose Eval ran FrictionGroups on an item with contacts before or after (target 0))
-                  fprintf(f, "cid3b born_mean %.3f born_max %ld born_steps %ld first_touch_steps %ld nogroup %ld nogroup_mid %ld born_miss %ld born_contact_shares %ld fg_on_contact_items %ld\n",
+                  // patches in no group (target 0) and middle ones; born pieces with no node)
+                  fprintf(f, "cid3b born_mean %.3f born_max %ld born_steps %ld first_touch_steps %ld nogroup %ld nogroup_mid %ld born_miss %ld born_contact_shares %ld\n",
                           ps.cidSteps > 0 ? (double)ps.cidBorn / (double)ps.cidSteps : 0.0, ps.cidBornMax, ps.cidBornSteps, ps.cidFirst, ps.cidNoGroup, ps.cidNoGroupMid, ps.cidBornMiss,
-                          ps.cidBornShare, ps.fgFormed);
+                          ps.cidBornShare);
                }
                {   // (friction_edge, KinkDesign 4: accepted steps' edge stops (moves cut at a bend) and the most in one step, switches grip -> slip and slip -> grip, back-crossings held on grip,
                   // grip groups trimmed at mu N and their excess impulse (N s), negative slip losses (energy made: count, uJ, most in one step), the largest force change at a switch / mu N,
@@ -4878,10 +4860,6 @@ struct ContactSystemImpl
          km.ra = gi.ra;
          km.lasting = gi.touching && gi.lasting;
          kept.pm = gi.pm;   // patch_friction: the piece memory, and where the ball was (a move outside a step clears it at the next cycle's start)
-         kept.pmMulti = gi.pmMulti;
-         kept.pmEs = gi.pmEs;
-         kept.pmEr = gi.pmEr;
-         kept.pmLev = gi.pmLev;
          km.kStored = gi.kStored;
          km.kt1 = gi.kt1;
          km.kReff = gi.kReff;
@@ -6527,10 +6505,7 @@ namespace
          h = FnvV(h, m.sg);
          h = FnvSlipMem(h, m.sm);
       }
-      h = FnvV(h, s.pmMulti);   // (sm, kStored, kt1, kr1, kw1, kReff: the ball's contact list, hashed with it; contact identity P1)
-      h = FnvV(h, s.pmEs);
-      h = FnvV(h, s.pmEr);
-      h = FnvV(h, s.pmLev);
+      // (sm, kStored, kt1, kr1, kw1, kReff: the ball's contact list, hashed with it; contact identity P1)
       h = FnvV(h, s.pmC);
       return FnvKept(h, s.kr);   // (the kept read, new to the hash: the o8 check, C14)
    }
@@ -6637,6 +6612,7 @@ namespace
                }
                h = FnvV(h, q.p);
                h = FnvV(h, q.n);
+               h = FnvV(h, q.nr);
                h = FnvV(h, q.c);
                h = FnvV(h, q.d);
                h = FnvV(h, q.xi);
@@ -6724,11 +6700,8 @@ namespace
    struct SurfMem
    {
       std::vector<RubberContact::PieceMem> pm;
-      bool pmMulti = false;
-      double pmEs = 0.0, pmEr = 0.0;
       bool kStored = false;
       double kt1 = 0.0, kr1 = 0.0, kw1 = 0.0, kReff = 0.0;
-      bool pmLev = false;
       RubberContact::V3 pmC;
       RubberContact::SlipMem sm;   // (friction_edge's record)
       bool had = false;            // contact identity P1: sm, kStored, kt1 .. kReff are the ball's contact list's (BallContact::mem): its entry was there (else they are the defaults),
@@ -6743,8 +6716,8 @@ namespace
       m.obj = obj;
       m.sm = k.sm;
       m.cl = k.cl;
-      m.pm = s.pm; m.pmMulti = s.pmMulti; m.pmEs = s.pmEs; m.pmEr = s.pmEr; m.kStored = k.kStored; m.kt1 = k.kt1; m.kr1 = k.kr1; m.kw1 = k.kw1; m.kReff = k.kReff;
-      m.pmLev = s.pmLev; m.pmC = s.pmC;
+      m.pm = s.pm; m.kStored = k.kStored; m.kt1 = k.kt1; m.kr1 = k.kr1; m.kw1 = k.kw1; m.kReff = k.kReff;
+      m.pmC = s.pmC;
    }
    void MemPut(SurfaceState &s, BallContact &e, const int surf, const SurfMem &m)
    {
@@ -6755,8 +6728,8 @@ namespace
          k->cl = m.cl;
          k->kStored = m.kStored; k->kt1 = m.kt1; k->kr1 = m.kr1; k->kw1 = m.kw1; k->kReff = m.kReff;
       }
-      s.pm = m.pm; s.pmMulti = m.pmMulti; s.pmEs = m.pmEs; s.pmEr = m.pmEr;
-      s.pmLev = m.pmLev; s.pmC = m.pmC;
+      s.pm = m.pm;
+      s.pmC = m.pmC;
    }
    struct MemScratch
    {
