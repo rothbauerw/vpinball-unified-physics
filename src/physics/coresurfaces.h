@@ -5004,11 +5004,12 @@ namespace CoreSurf
             return;   // (surface bundle B: a polygon edge or corner a curved feature takes)
          if (i < NR)
          {
+            // (brief_cuts 3: the region test uncached, RegionHoldsEval: faster here than RegionHolds' per-thread cache, whose stored value is RegionHoldsEval's)
             const Region &rg = ft.regions[i];
             const double h = rg.n.Dot(c) - rg.d, a = std::abs(h);
             if (const double rr = ft.Round(i); rr > 0.0)   // build 3: a rounded region (a hinge plate, two-sided): its surface rr out, its distance a - rr (negative inside)
             {
-               if (a - rr >= best || !RegionHolds(o, i, c))
+               if (a - rr >= best || !RegionHoldsEval(rg, c))
                   return;
                best = a - rr;
                n = h < 0.0 ? rg.n * -1.0 : rg.n;
@@ -5016,7 +5017,7 @@ namespace CoreSurf
                id = i;
                return;
             }
-            if (a >= best || !RegionHolds(o, i, c))
+            if (a >= best || !RegionHoldsEval(rg, c))
                return;
             best = a;
             q = c - rg.n * h;
@@ -5056,7 +5057,7 @@ namespace CoreSurf
          else if (i >= CB)   // surface bundle B: a curved feature: an edge's nearest point (off its arc: the arc's end), a surface where it holds c
          {
             RubberContact::CurveFoot cf;
-            if (!RubberContact::CurveFootOf(ft.curves[i - CB], c, cf, true, arc))
+            if (!RubberContact::CurveFootOf(ft.curves[i - CB], c, cf, true, arc, true))   // (brief_cuts 5: the foot's nearest values only, all this read uses)
                return;
             const double d = std::abs(cf.f);
             if (d >= best)

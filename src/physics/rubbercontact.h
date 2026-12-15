@@ -1339,8 +1339,9 @@ namespace RubberContact
    // c's foot on the shape (false: none: a wall not holding c, or with ends false an edge's foot off its arc). ends: an edge's foot off its arc taken at the arc's
    // nearer end (the nearest point: PieceGeo and FeatureNearest). brief_axis: c within kRingAxis of the axis: the foot at the frame's e1 (azimuth 0), as the ring read's axis
    // limit (every azimuth at one distance there, so the choice does not change f). arc (a closed edge's part, CurveArcOf; with ends): the foot over that arc only, off it
-   // at its nearer end (a circle edge) or the loop's nearest point over that length (a rim loop)
-   inline bool CurveFootOf(const CurveShape &s, const V3 &c, CurveFoot &o, const bool ends = false, const CurveArc *const arc = nullptr)
+   // at its nearer end (a circle edge) or the loop's nearest point over that length (a rim loop). nearOnly (brief_cuts 5: the nearest read, CoreSurf::NearestOne, reads only
+   // the return, q, f, n): stop once those are set (t, r, k2s, k2, k1s, the side / cone tests left unset); no skipped value decides the return or q, f, n in any kind
+   inline bool CurveFootOf(const CurveShape &s, const V3 &c, CurveFoot &o, const bool ends = false, const CurveArc *const arc = nullptr, const bool nearOnly = false)
    {
       constexpr double k2Pi = 6.283185307179586;
       o = CurveFoot();
@@ -1358,6 +1359,8 @@ namespace RubberContact
          if (!(o.f > 1e-12))
             return false;
          o.n = dv / o.f;
+         if (nearOnly)
+            return true;
          o.t = tg;
          o.r = o.f;
          o.sharp = true;
@@ -1408,6 +1411,8 @@ namespace RubberContact
          if (!(o.f > 1e-12))
             return false;
          o.n = dv / o.f;
+         if (nearOnly)
+            return true;
          o.t = ep;
          o.r = o.f;
          o.sharp = true;
@@ -1438,6 +1443,8 @@ namespace RubberContact
             o.q = ConeAt(s, er, rq, zq);
             o.f = (rho - rq) * mr + (zc - zq) * mz;
             o.n = er * mr + ax * mz;
+            if (nearOnly)
+               return true;
             o.t = ep;
             o.r = 0.0;
             o.k2s = mr / rq;
@@ -1451,6 +1458,8 @@ namespace RubberContact
          o.q = s.c + ax * zq + er * rq;   // (not ConeAt: its frame form sums in the other order, an ulp apart)
          o.f = std::abs(dp);
          o.n = (er * mr + ax * mz) * -sg;
+         if (nearOnly)
+            return true;
          o.t = (er * gr + ax * gz) / gl;
          o.r = sg * (rq / -mr + sg * o.f);   // (the normal line's distance to the axis: rq / cos + f outside, -(rq / cos - f) inside; a cylinder's rho)
          o.k1s = sg * -mr / rq;              // (around: cos(half-angle) / rq; along the generator 0)
@@ -1466,6 +1475,8 @@ namespace RubberContact
       o.q = s.kind == 5 ? s.c + s.u * tz + er * s.a : ConeAt(s, er, s.a, tz);   // (an author's: its own order, as the cone's foot)
       o.f = sg * (rho - s.a);
       o.n = er * sg;
+      if (nearOnly)
+         return true;
       o.t = ConeAx(s);
       o.r = sg * rho;
       o.k1s = sg / s.a;
