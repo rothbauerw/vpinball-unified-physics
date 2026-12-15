@@ -3,6 +3,9 @@
 #include "core/stdafx.h"
 #include "kicker.h"
 #include "physics/contactsurfacehost.h"
+#include "physics/contactsettings.h"
+#include "physics/coresurfaces.h"
+#include <array>
 
 #include "core/VPApp.h"
 #include "math/matrix.h"
@@ -109,6 +112,120 @@ namespace
       if (g_pplayer != nullptr && g_pplayer->m_liveUI != nullptr)
          g_pplayer->m_liveUI->PushNotification(msg, 10000);
    }
+
+   // P2c ([Contact] cup_shapes 1; KickerDesign 'Sys7 cup as drawn', HeldReadDesign 5; runs/2026-12-14-lead31/brief_p2c.md PIECES, p2c0.md): the Sys7 cup as declared pieces of the
+   // existing kinds only, every value from kickerCupSys7.h (kicker frame mm, MEASURED on the drawing), placed at org (world SI) and turned by the kicker's orientation (ex, ey: the
+   // frame's x and y in the world). Curves (world SI, boxes set; each with its rounding, the one shared rounding of its feature): the lip (circle edge, rounded LipRound) and the
+   // hole's rim (sharp), each a whole circle (read as every playfield hole's rim; user 12-14): across the slot (32 deg of the lip, 75 deg of the rim) they hold a ball the real
+   // cup does not, and the lip's push toward the slot (about 9 % of the weight) is lost; per slot wall its edge on the seat (the wall plane cut with
+   // the seat sphere: an exact circle), sharp, sides the wall and the seat; no edge over the lip (the lip's and the seat edges' seam ends hold a ball there; user 12-14); per ear its end toward the seat (a cylinder along x, kind 5, from its top to the shelf) with its two square end circles; the arm tip (a cylinder along x,
+   // kind 5) with its two end circles, no end caps. No corners (the rim is whole: nothing ends at the slot walls). Faces (outward normal (b - a) x (c - a)): each ear's
+   // flat top (its edge toward the seat the end's top line, with its corners). Not read: the seat sphere, the shelf, the ears' sides and far ends (no ball reaches them, p2c0 Q2)
+   struct Sys7Cup
+   {
+      RubberContact::DeclPieces decl;
+      std::vector<std::array<RubberContact::V3, 3>> tris;   // (kicker frame mm)
+   };
+   Sys7Cup BuildSys7Cup(const RubberContact::V3 &org, const RubberContact::V3 &ex, const RubberContact::V3 &ey)
+   {
+      using RubberContact::V3;
+      using RubberContact::CurveShape;
+      constexpr double kPi = 3.141592653589793, k2Pi = 6.283185307179586, mm = 1e-3, kBand = 1e-4;   // (kBand: a box's margin, m)
+      Sys7Cup out;
+      const V3 ez(0.0, 0.0, 1.0);
+      const auto W = [&](const V3 &p) { return org + (ex * p.x + ey * p.y + ez * p.z) * mm; };   // kicker frame mm -> world SI
+      const auto Wd = [&](const V3 &d) { return ex * d.x + ey * d.y + ez * d.z; };
+      const auto unit = [](const V3 &v) { return v / v.Length(); };
+      const auto put = [&](CurveShape &s, const double round) {
+         s.regionOut = 0;   // (it decides no region's outline)
+         out.decl.curves.push_back(s);
+         out.decl.round.push_back(round * mm);
+      };
+      // a circle edge (kind 0): centre c, plane normal u, start e1 (kicker frame, mm; e2 = u x e1), radius a, arc a0 .. a0 + da from e1 toward e2, sides (sr, sz, nr, nz) on
+      // (e_rho, u), its rounding (mm); its box holds its rounded surface
+      const auto circle = [&](const V3 &c, const V3 &u, const V3 &e1, const double a, const double a0, const double da, std::initializer_list<std::array<double, 4>> sides, const double round) {
+         CurveShape s = CoreSurf::CircleIn(W(c), Wd(u), Wd(e1), Wd(u.Cross(e1)), a * mm, a * mm, a0, da, sides);
+         const double ext = (a + round) * mm + kBand;
+         s.lo = s.c - V3(ext, ext, ext);
+         s.hi = s.c + V3(ext, ext, ext);
+         put(s, round);
+      };
+      // a cylinder (kind 5): its axis from c along unit u over length L (mm), frame e1, e2 = u x e1, radius a, arc a0 .. a0 + da; its two end circles (sides: into it along +-u;
+      // its face's normal sn e_rho, toward the open side: +1 convex, -1 concave)
+      const auto cylinder = [&](const V3 &c, const V3 &u, const V3 &e1, const double a, const double L, const double a0, const double da, const double sn) {
+         CurveShape w = CoreSurf::CurveIn(5, W(c), Wd(u), Wd(e1), Wd(u.Cross(e1)), a * mm, a0, da);
+         w.z0 = 0.0;
+         w.z1 = L * mm;
+         const V3 c1 = c + u * L, p0 = W(c), p1 = W(c1);
+         const double m = a * mm + kBand;
+         w.lo = V3(std::min(p0.x, p1.x) - m, std::min(p0.y, p1.y) - m, std::min(p0.z, p1.z) - m);
+         w.hi = V3(std::max(p0.x, p1.x) + m, std::max(p0.y, p1.y) + m, std::max(p0.z, p1.z) + m);
+         put(w, 0.0);
+         circle(c, u, e1, a, a0, da, { { 0.0, 1.0, sn, 0.0 } }, 0.0);
+         circle(c1, u, e1, a, a0, da, { { 0.0, -1.0, sn, 0.0 } }, 0.0);
+      };
+      const double ax = kickerSys7AxisX, ay = kickerSys7AxisY, D = kickerSys7SlotDraft, SR = kickerSys7SeatR;
+      const V3 S(ax, ay, kickerSys7SeatZ), ex0(1.0, 0.0, 0.0), ey0(0.0, 1.0, 0.0);
+      const auto slotW = [&](const double z) { return kickerSys7SlotW + D * z; };   // (a slot wall's |x - AxisX| at height z)
+      // the lip: its seam with the seat (the rounding's point toward the seat sphere's centre, where both are tangent), the slot's half angle about +y there
+      const double Lr = kickerSys7LipRho, Lz = kickerSys7LipZ, Lt = kickerSys7LipRound;
+      const double sgl = std::sqrt(Lr * Lr + (kickerSys7SeatZ - Lz) * (kickerSys7SeatZ - Lz)), snr = -Lr / sgl, snz = (kickerSys7SeatZ - Lz) / sgl;
+      const double rs = Lr + Lt * snr, zs = Lz + Lt * snz, hLip = std::asin(slotW(zs) / rs);
+      circle(V3(ax, ay, Lz), ez, ex0, Lr, 0.5 * kPi + hLip, k2Pi, { { 1.0, 0.0, 0.0, 1.0 }, { -snz, snr, snr, snz } }, Lt);   // (sides: the shelf, the seat; a whole circle)
+      // the hole's rim: sides the seat (outward and up, its normal toward the sphere's centre) and the hole's wall (down, its normal toward the axis)
+      const double Hr = kickerSys7RimRho, Hz = kickerSys7RimZ;
+      const double hgl = std::sqrt(Hr * Hr + (kickerSys7SeatZ - Hz) * (kickerSys7SeatZ - Hz)), hnr = -Hr / hgl, hnz = (kickerSys7SeatZ - Hz) / hgl, hRim = std::asin(slotW(Hz) / Hr);
+      circle(V3(ax, ay, Hz), ez, ex0, Hr, 0.5 * kPi + hRim, k2Pi, { { hnz, -hnr, hnr, hnz }, { 0.0, -1.0, -1.0, 0.0 } }, 0.0);   // (a whole circle)
+      for (const double sg : { 1.0, -1.0 })
+      {
+         const V3 N = unit(V3(sg, 0.0, -D)), nw = N * -1.0;   // the wall plane's normal out of the slot (sg (x - ax) - D z = SlotW); the wall's normal into the slot
+         // the slot edge on the seat: the plane cut with the sphere, from the rim's end to the seam's
+         const V3 P0(ax + sg * kickerSys7SlotW, ay, 0.0);
+         const V3 Pr(ax + sg * slotW(Hz), ay + std::sqrt(Hr * Hr - slotW(Hz) * slotW(Hz)), Hz), Ps(ax + sg * slotW(zs), ay + std::sqrt(rs * rs - slotW(zs) * slotW(zs)), zs);
+         {
+            const double d = N.Dot(S - P0), a = std::sqrt(SR * SR - d * d);
+            const V3 C = S - N * d;
+            const auto inPlane = [&](const V3 &p) { const V3 v = p - C; return unit(v - N * v.Dot(N)); };
+            V3 u = N;
+            const V3 e1 = inPlane(Pr);
+            double da = std::atan2(inPlane(Ps).Dot(u.Cross(e1)), inPlane(Ps).Dot(e1));
+            if (da < 0.0)
+            {
+               u = u * -1.0;
+               da = -da;
+            }
+            const V3 q = C + e1 * a, ns = unit(S - q), t = u.Cross(e1);   // (at its start: the seat's normal toward the centre, the edge's tangent)
+            V3 ss = t.Cross(ns);   // (into the seat, away from the slot)
+            if (ss.Dot(N) < 0.0)
+               ss = ss * -1.0;
+            circle(C, u, e1, a, 0.0, da, { { ss.Dot(e1), ss.Dot(u), ns.Dot(e1), ns.Dot(u) }, { 1.0, 0.0, nw.Dot(e1), nw.Dot(u) } }, 0.0);
+         }
+      }
+      // faces: each triangle turned so its normal (b - a) x (c - a) points along o
+      const auto tri = [&](const V3 &a, const V3 &b, const V3 &c, const V3 &o) {
+         if ((b - a).Cross(c - a).Dot(o) >= 0.0)
+            out.tris.push_back({ a, b, c });
+         else
+            out.tris.push_back({ a, c, b });
+      };
+      // the ears: the flat top (its edge toward the seat the end's top line), the end toward the seat a cylinder along x from the top to the shelf, square ends where the drafted
+      // sides meet the top (p2c0 Q2)
+      {
+         const double Yc = kickerSys7EarEndY, Zc = kickerSys7EarEndZ, Re = kickerSys7EarEndR, Zt = kickerSys7EarTopZ, Zb = kickerSys7ShelfZ;
+         const double yT = Yc - std::sqrt(Re * Re - (Zt - Zc) * (Zt - Zc)), th0 = std::atan2(Zt - Zc, yT - Yc), th1 = std::atan2(Zb - Zc, -std::sqrt(Re * Re - (Zb - Zc) * (Zb - Zc)));
+         const double xIn = kickerSys7EarIn + kickerSys7EarDraft * Zt, xOut = kickerSys7EarOut - kickerSys7EarDraft * Zt;
+         for (const double sg : { 1.0, -1.0 })
+         {
+            cylinder(V3(ax + (sg > 0.0 ? xIn : -xOut), Yc, Zc), ex0, ey0, Re, xOut - xIn, th0, th1 - th0, -1.0);   // (concave: its normal toward the axis)
+            const auto at = [&](const double xr, const double y) { return V3(ax + sg * xr, y, Zt); };
+            tri(at(xIn, yT), at(xOut, yT), at(xOut, kickerSys7EarFarOut), ez);
+            tri(at(xIn, yT), at(xOut, kickerSys7EarFarOut), at(xIn, kickerSys7EarFarIn), ez);
+         }
+      }
+      // the arm tip at rest: a cylinder along x, |x| <= TipHalf, convex
+      cylinder(V3(-kickerSys7TipHalf, kickerSys7TipY, kickerSys7TipZ), ex0, ey0, kickerSys7TipR, 2.0 * kickerSys7TipHalf, 0.0, k2Pi, 1.0);
+      return out;
+   }
 }
 
 // Physical kicker (docs/unified-physics/KickerDesign.txt sections 1, 2, 5, 7; Requirements F 1-8), on the unified engine with type physical: no KickerHitCircle. The ball meets the cup, a static hard-surface host built from the cup data compiled in (meshes/kickerCupSys7.h: the cup and the hole's wall below the rim, mm, kicker
@@ -179,17 +296,44 @@ void Kicker::PhysicalSetup(PhysicsEngine *const physics)
    m_placedZ = height;   // (the drawn plate and cup, RenderSetup, and CreateBall)
    constexpr double U = ContactSystem::kMetresPerUnit;
    const double mmU = 1e-3 / U;   // mm -> VPX units
-   // the cup host: the cup's faces turned by the kicker's orientation about its centre, at the surface height (as a wall's hard-surface host, parts/surface.cpp)
+   // the cup host: the cup turned by the kicker's orientation about its centre, at the surface height (as a wall's hard-surface host, parts/surface.cpp). [Contact] cup_shapes 1 (P2c):
+   // its declared pieces (BuildSys7Cup): the ears' tops as faces, its curves and corners on the host (m_decl, built into its object by the cut rims' entry), the host's box the union of
+   // its pieces' boxes; 0: the polar sample's faces
    const Matrix3D rot = Matrix3D::MatrixRotateZ(ANGTORAD(m_d.m_orientation));
-   std::vector<Vertex3Ds> v(kickerCupSys7NumVertices);
-   for (unsigned int i = 0; i < kickerCupSys7NumVertices; i++)
-   {
-      const Vertex3Ds q = rot.MultiplyVectorNoTranslate(Vertex3Ds { (float)(kickerCupSys7Vertices[i][0] * mmU), (float)(kickerCupSys7Vertices[i][1] * mmU), (float)(kickerCupSys7Vertices[i][2] * mmU) });
-      v[i] = Vertex3Ds { m_d.m_vCenter.x + q.x, m_d.m_vCenter.y + q.y, height + q.z };
-   }
+   const bool cupShapes = ContactSettings::Get().cupShapes;
    auto faces = std::make_shared<RubberSurface>();
-   for (unsigned int t = 0; t < kickerCupSys7NumTriangles; t++)
-      faces->Add(v[kickerCupSys7Indices[t][0]], v[kickerCupSys7Indices[t][1]], v[kickerCupSys7Indices[t][2]]);
+   Sys7Cup decl;
+   if (cupShapes)
+   {
+      const Vertex3Ds fx = rot.MultiplyVectorNoTranslate(Vertex3Ds { 1.0f, 0.0f, 0.0f }), fy = rot.MultiplyVectorNoTranslate(Vertex3Ds { 0.0f, 1.0f, 0.0f });
+      decl = BuildSys7Cup(RubberContact::V3((double)m_d.m_vCenter.x * U, (double)m_d.m_vCenter.y * U, (double)height * U), RubberContact::V3(fx.x, fx.y, 0.0), RubberContact::V3(fy.x, fy.y, 0.0));
+      const auto vpu = [&](const RubberContact::V3 &p) { return Vertex3Ds { (float)(m_d.m_vCenter.x + (fx.x * p.x + fy.x * p.y) * mmU), (float)(m_d.m_vCenter.y + (fx.y * p.x + fy.y * p.y) * mmU), (float)(height + p.z * mmU) }; };
+      for (const auto &t : decl.tris)
+         faces->Add(vpu(t[0]), vpu(t[1]), vpu(t[2]));
+      for (const RubberContact::CurveShape &s : decl.decl.curves)   // (the host's box: the union of its pieces' boxes)
+         for (int k = 0; k < 3; k++)
+         {
+            faces->lo[k] = std::min(faces->lo[k], (float)(RubberContact::V3c(s.lo, k) / U));
+            faces->hi[k] = std::max(faces->hi[k], (float)(RubberContact::V3c(s.hi, k) / U));
+         }
+      int rounded = 0;
+      for (const double r : decl.decl.round)
+         rounded += r > 0.0;
+      PLOGI << "Kicker " << name << ": cup sys7 as declared pieces (cup_shapes 1): " << decl.decl.curves.size() << " curves (" << rounded << " rounded: the lip, " << kickerSys7LipRound
+            << " mm, a whole circle; the hole's rim, a whole circle; 2 slot edges on the seat, 2 ear ends and the arm tip as cylinders with 2 end circles each), " << decl.decl.corners.size()
+            << " corners, " << decl.tris.size() << " faces (the ears' tops)";
+   }
+   else
+   {
+      std::vector<Vertex3Ds> v(kickerCupSys7NumVertices);
+      for (unsigned int i = 0; i < kickerCupSys7NumVertices; i++)
+      {
+         const Vertex3Ds q = rot.MultiplyVectorNoTranslate(Vertex3Ds { (float)(kickerCupSys7Vertices[i][0] * mmU), (float)(kickerCupSys7Vertices[i][1] * mmU), (float)(kickerCupSys7Vertices[i][2] * mmU) });
+         v[i] = Vertex3Ds { m_d.m_vCenter.x + q.x, m_d.m_vCenter.y + q.y, height + q.z };
+      }
+      for (unsigned int t = 0; t < kickerCupSys7NumTriangles; t++)
+         faces->Add(v[kickerCupSys7Indices[t][0]], v[kickerCupSys7Indices[t][1]], v[kickerCupSys7Indices[t][2]]);
+   }
    // the material: a hard surface as a wall's, [Surfaces] then [Kicker:<name>] over the plastic row (materials.h, MaterialDesign 3; the real Sys7 cup is metal, UNVERIFIED)
    const double kE = Materials::Get(Materials::Plastic).e, kMu = Materials::Get(Materials::Plastic).mu;
    RubberObjectSettings rs;
@@ -199,6 +343,7 @@ void Kicker::PhysicalSetup(PhysicsEngine *const physics)
    host->m_elasticity = (float)kE;
    host->SetFriction((float)kMu);
    host->m_enabled = true;   // the cup is always there (a physical kicker has no Enabled, F 9)
+   host->m_decl = std::move(decl.decl);   // (cup_shapes 1: its declared curves and corners; 0: none)
    physics->AddCollider(host, false);
    // the hole cut into the mesh under it at load (meshholes.h): the real cutout's radius at the playfield top (part of the cup data), not the VPX kicker radius, as a tangent polygon
    const double holeMm = kickerCupSys7HoleRadiusMm;

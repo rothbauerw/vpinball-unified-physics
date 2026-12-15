@@ -224,6 +224,7 @@ public:
    // it holds the faces, the settings and steps the contact. kind: "wall" or "primitive".
    ContactSurfaceHost(IEditable *editable, std::shared_ptr<RubberSurface> surface, const RubberObjectSettings &settings, const std::filesystem::path &iniPath, const std::string &name, const char *kind);
    ~ContactSurfaceHost() override;
+   RubberContact::DeclPieces m_decl;   // P2c: the part's declared pieces (the Sys7 cup, KickerDesign "Sys7 cup as drawn"; world SI, boxes set), built into its object by the cut rims' entry (CoreSurf::Input::decl)
    // The height (VPX units) of the highest upward-facing face of this surface at table point (x, y); false if there is none there. Used to seat a turntable in the playfield.
    bool SurfaceHeightAt(double xU, double yU, double &zU) const override;
    // ContactSurface

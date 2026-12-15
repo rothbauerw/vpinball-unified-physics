@@ -2440,7 +2440,7 @@ namespace CoreSurf
          }
       }
    }
-   inline void BuildFeatures(Object &o)
+   inline void BuildFeatures(Object &o, const std::vector<int> *const declCorners = nullptr)   // (P2c: declCorners, a part's declared corner points: welded ids in no face)
    {
       Features &ft = o.feat;
       const std::vector<SurfaceTri> &tris = o.faces;
@@ -2755,6 +2755,13 @@ namespace CoreSurf
          std::vector<char> seen(nv, 0);
          for (const EdgeFeat &e : ft.edges)
             for (const int v : { e.v0, e.v1 })
+               if (!seen[v])
+               {
+                  seen[v] = 1;
+                  ft.corners.push_back(v);
+               }
+         if (declCorners != nullptr)   // P2c: a declared corner with no face (no edges: its cone every direction), after the edges' ends
+            for (const int v : *declCorners)
                if (!seen[v])
                {
                   seen[v] = 1;
@@ -5505,6 +5512,7 @@ namespace CoreSurf
       std::vector<GrooveFeat> grooves;   // piece 5a: the groove cuts in this mesh (meshholes.h DrawnHole::groove; name, a0, u, Rg, len, top)
       std::vector<RimIn> rims;           // surface bundle B (static_curves): the one-outline cuts' round parts in this mesh (meshholes.h DrawnHole::curves)
       std::vector<LoopIn> loops;         // brief_ring2 L1: the one-outline cuts' rim loops in this mesh (meshholes.h DrawnHole::loop)
+      RubberContact::DeclPieces decl;    // P2c: a part's declared pieces on this mesh (the Sys7 cup: ContactSurfaceHost::m_decl): curves with their rounding, corners with no face
    };
    inline std::vector<std::string> BuildAll(const std::vector<Input> &in)
    {
@@ -5530,6 +5538,16 @@ namespace CoreSurf
                o.feat.loops = x.loops;   // (brief_ring2 L1)
                MarkCurveFaces(o);
             }
+            // P2c: a part's declared curves, by the cut rims' entry (PutCurve, no rim), after MarkCurveFaces (it clears the curves) and before the author shapes; its declared
+            // corners as vertices in no face, made corners by BuildFeatures; each curve's rounding into Features::round after BuildFeatures (the ids are known then)
+            std::vector<int> declCurve, declV;
+            for (const RubberContact::CurveShape &s : x.decl.curves)
+               declCurve.push_back(PutCurve(o.feat, s, -1));
+            for (const V3 &p : x.decl.corners)
+            {
+               declV.push_back((int)o.vtx.size());
+               o.vtx.push_back(p);
+            }
             if (g_meshCurves)   // author shapes P1a: on the faces the groove and rims left, before the regions; P1b: the read ones take their faces' place
             {
                const auto sa = std::chrono::steady_clock::now();
@@ -5539,7 +5557,16 @@ namespace CoreSurf
                o.shapeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sa).count();
                w.shapeMs += o.shapeMs;
             }
-            BuildFeatures(o);
+            BuildFeatures(o, &declV);
+            for (size_t k = 0; k < declCurve.size() && k < x.decl.round.size(); k++)   // P2c: the declared roundings (every other feature 0: its reads unchanged bit for bit)
+               if (const double r = x.decl.round[k]; r > 0.0)
+               {
+                  Features &ft = o.feat;
+                  if (ft.round.empty())
+                     ft.round.assign((size_t)ft.Count(), 0.0);
+                  ft.round[(size_t)(ft.CurveBase() + declCurve[k])] = r;
+                  ft.roundMax = std::max(ft.roundMax, r);
+               }
             o.feat.buildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fa).count();
             w.featMs += o.feat.buildMs;
          }

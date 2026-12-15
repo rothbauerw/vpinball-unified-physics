@@ -1156,6 +1156,15 @@ namespace RubberContact
       return std::abs(s.u0x - std::cos(s.a0)) > 1e-15 || std::abs(s.u0y - std::sin(s.a0)) > 1e-15 || std::abs(s.u1x - std::cos(s.a0 + s.da)) > 1e-15
           || std::abs(s.u1y - std::sin(s.a0 + s.da)) > 1e-15;
    }
+   // P2c (HeldReadDesign 5; runs/2026-12-14-lead31/brief_p2c.md): a part's declared pieces, as a cut declares its rims (world SI, boxes set): curves (existing kinds, CircleIn /
+   // CurveIn) and, per curve, the rounding it sets in its feature's Features::round (the one shared rounding: its reads take S = R + rounding; 0 sharp); corners, points with no
+   // face (the existing corner kind). Handed to the static build by its host (ContactSurfaceHost::m_decl -> CoreSurf::Input::decl); the Sys7 cup's (parts/kicker.cpp BuildSys7Cup)
+   struct DeclPieces
+   {
+      std::vector<CurveShape> curves;
+      std::vector<double> round;
+      std::vector<V3> corners;
+   };
    // a curved feature's foot at c: q its nearest point, f = |c - q| (a wall: a - rho), n (surface -> c), the node's r, t and k2' (BarNode), the surface's principal curvatures for
    // the Hertz radius (k1s across, k2s along, + convex toward the ball; a sharp edge's across left to the caller's blend over the side normals nf[0 .. nSide)), cone: c inside its
    // normal cone (an edge: every side's test; a wall: on its open side)

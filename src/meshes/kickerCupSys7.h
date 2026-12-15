@@ -14,6 +14,18 @@ constexpr float kickerCupSys7HoleRadiusMm = 18.932f;
 constexpr float kickerCupSys7RestDepthMm = 10.65f;
 constexpr float kickerCupSys7SwitchCloseDepthMm = 10.15f;
 constexpr float kickerCupSys7SwitchOpenDepthMm = 7.15f;
+// [Contact] cup_shapes 1 (P2c, KickerDesign 'Sys7 cup as drawn'): the cup as declared pieces (parts/kicker.cpp BuildSys7Cup), kicker frame mm, z up, playfield top z = 0; every value
+// MEASURED on the drawing (runs/2026-12-11-cup-cost cupfit.md, cupP1.md; runs/2026-12-14-lead31/p2c0.md). The polar sample below is cup_shapes 0's.
+constexpr double kickerSys7AxisX = 0.0173, kickerSys7AxisY = 1.3786;   // the seat's vertical axis; the slot's and the ears' mid plane is x = AxisX
+constexpr double kickerSys7SeatZ = 2.6741, kickerSys7SeatR = 13.4725;  // the seat sphere's centre height and radius (not read: it gives the lip's, the rim's and the slot edges' sides)
+constexpr double kickerSys7LipRho = 9.4173, kickerSys7LipZ = -7.713, kickerSys7LipRound = 0.550;   // the lip, a convex fillet from the seat to the shelf: its centre circle about the axis, its rounding
+constexpr double kickerSys7RimRho = 4.034, kickerSys7RimZ = -10.1776;  // the open centre hole's sharp rim on the seat
+constexpr double kickerSys7SlotW = 2.6252, kickerSys7SlotDraft = 0.0175;   // the arm's slot toward +y: walls |x - AxisX| = SlotW + SlotDraft z (1.0 deg draft)
+constexpr double kickerSys7ShelfZ = -7.1628;   // the shelf plane (not read); the ears stand on it
+constexpr double kickerSys7EarIn = 6.348, kickerSys7EarOut = 7.698, kickerSys7EarDraft = 0.0175;   // the two bracket ears toward -y: from |x - AxisX| = EarIn + EarDraft z to EarOut - EarDraft z
+constexpr double kickerSys7EarTopZ = -3.353, kickerSys7EarFarIn = -13.782, kickerSys7EarFarOut = -13.01;   // their flat top; their far end's y at the inner and the outer side
+constexpr double kickerSys7EarEndY = 1.5681, kickerSys7EarEndZ = 2.7457, kickerSys7EarEndR = 12.1251;   // their end toward the seat: a cylinder along x (cupA: fit to the 29 drawn vertices)
+constexpr double kickerSys7TipY = 12.956, kickerSys7TipZ = -6.356, kickerSys7TipR = 0.766, kickerSys7TipHalf = 0.76;   // the arm's tip at rest in the slot: a cylinder along x, |x| <= TipHalf
 constexpr unsigned int kickerCupSys7NumVertices = 151;
 static constexpr float kickerCupSys7Vertices[151][3] =
 {

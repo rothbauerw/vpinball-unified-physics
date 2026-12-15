@@ -2973,6 +2973,7 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
          {
             x.tris = &h->m_surface->tris;
             x.vid = &h->m_surface->vid;
+            x.decl = h->m_decl;   // (P2c: a part's declared pieces: the Sys7 cup)
             for (const MeshHoles::DrawnHole &d : MeshHoles::Drawn())   // piece 2e: the round holes cut in this mesh, from the cutting part's declared size (meshholes.h DrawnHole::round)
                if (d.round && d.onTop && d.hostKind == x.kind && d.hostName == x.name)
                {
