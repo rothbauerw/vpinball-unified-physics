@@ -10583,8 +10583,19 @@ namespace GroupStep
             // P3 (runs/2026-11-23-hinge-patch q0..q4; wireplan 3a): also a hinge side read as bars and joints (one rotating column), keyed on the hinge read itself: its shape has
             // a body frame (RestCentre: only a hinge side today), so a rotating part that someday writes patches in another frame (a bat, a disc) does not take this path unnoticed
             // (turnplan 4); its patches and their geometry in the body frame (ProbeTable); one group: today's arithmetic
+            // brief_batcid: the same for a part whose one SOLVED column turns and whose other columns are GIVEN (no unknown, no spin: the bat's pivot, CoordInfo.given): a
+            // contact's slip is the ball's surface point speed less the part's at that point over EVERY column (a given one's point speed its V, no spin); only the solved column
+            // is a Newton unknown (cUnk). oneTurn: column 0 is the turning one, each group's own point speed on it (GF.Vg), the given columns' V the same at every point
+            bool restGiven = nq >= 2;
+            for (int j = 1; restGiven && j < nq; j++)
+            {
+               const V3 Wj = hm.c[j].W();
+               restGiven = cUnk[qc0 + hm.c[j].coord] < 0 && Wj.x == 0.0 && Wj.y == 0.0 && Wj.z == 0.0;
+            }
             V3 rcBody;
-            const bool hingeCol = nq == 1 && !slideCol && shape[it.s] != nullptr && shape[it.s]->RestCentre(A.c, nullptr, rcBody);
+            const bool hingeCol = (nq == 1 || (restGiven && (hm.c[0].w[0] != 0.0 || hm.c[0].w[1] != 0.0 || hm.c[0].w[2] != 0.0)))
+                                  && !slideCol && shape[it.s] != nullptr && shape[it.s]->RestCentre(A.c, nullptr, rcBody);
+            const bool oneTurn = nq == 1 || hingeCol;   // (one column with its own per-group point speed: column 0)
             const bool pfPath = !pr && (nq == 0 || slideCol || hingeCol) && (h0.npat > 0 || h1.npat > 0);
             // contact identity 2b-3 (ContactIdentityDesign 5.4; brief_cidp2b3): a fixed static surface with contacts (Item::cl, formed and matched at events) takes each contact as
             // its own friction group (CidGroups: the patches holding its surfaces, filled by FillGroup; its load on its own path, GroupLoad; its memory
@@ -10758,13 +10769,16 @@ namespace GroupStep
             // P3 (q2_power, q3_jac): several groups on a rotating column: each group's own point speed V_g = V_m + W x (x_g - x_m), x_m the column's point (the merged probe's
             // pb), x_g the group's (rA); its depth slope nD . V_g. One group, or no spin: V_m (bit for bit)
             GF.Vg = nq > 0 ? hm.c[0].V() : V3();
-            if (multiF && nq == 1)
+            if (multiF && oneTurn)
             {
                const V3 W = hm.c[0].W();
                if (W.x != 0.0 || W.y != 0.0 || W.z != 0.0)
                {
                   GF.Vg = GF.Vg + W.Cross(rA - hm.n * (-(A.R - 0.5 * std::max(hm.delta, 0.0))));
-                  GF.gm[3] = GF.nD.Dot(GF.Vg);
+                  // brief_batcid3: d1 is the END depth, so its slope on the column is nD . (the part's point speed at the end centre c1): the end read's column speed at its own
+                  // point (c1 + h1.n (-(R - d1+ / 2))) carried to c1 by W1 x (c1 - that point). Any point on the line through c1 along nD gives the same (nD . (W x nD) = 0); the
+                  // middle point (Vg) is off by nD . (W x (c1 - cm - rA)): the ball's half-step move and rA's tilt from nD (batcid2)
+                  GF.gm[3] = GF.nD.Dot(h1.c[0].V() - h1.c[0].W().Cross(h1.n * (-(A.R - 0.5 * std::max(h1.delta, 0.0)))));
                   GF.gmM[3] = GF.mD.Dot(GF.Vg);   // (soft_cut: dm's own; soft_cut 0 mD = nD)
                }
             }
@@ -10772,7 +10786,7 @@ namespace GroupStep
             if (pr)
                u = u - (dc[it.b] * (1.0 / h) + wm[it.b].Cross(rB));
             for (int j = 0; j < nq; j++)
-               u = u - (multiF && nq == 1 ? GF.Vg : hm.c[j].V()) * (dq[3 + j] / h);
+               u = u - (multiF && oneTurn && j == 0 ? GF.Vg : hm.c[j].V()) * (dq[3 + j] / h);   // (a given column: its V, no spin; dq its given move)
             const V3 ut = u - nm * u.Dot(nm);
             GF.un = u.Dot(nm);   // (the turning term's slope of ut: its normal part)
             // the shear spring: its stretch turned into the contact plane (length kept), the midpoint force, the Coulomb limit
@@ -10896,7 +10910,7 @@ namespace GroupStep
                         {
                            const Column &cS = h0c ? h0.c[j] : hm.c[j];
                            V3 Vs = cS.V();
-                           if (multiF && nq == 1)   // (the group's own point on a rotating column)
+                           if (multiF && oneTurn)   // (the group's own point on a rotating column; a given column has no spin: its V)
                            {
                               const V3 W = cS.W();
                               if (W.x != 0.0 || W.y != 0.0 || W.z != 0.0)
@@ -11000,7 +11014,7 @@ namespace GroupStep
             }
             // on a carried surface's coordinates: the same work with the other sign
             for (int j = 0; j < nq; j++)
-               qf[j] += Ft.Dot(multiF && nq == 1 ? GF.Vg : hm.c[j].V());   // (P3: the group's own point speed)
+               qf[j] += Ft.Dot(multiF && oneTurn && j == 0 ? GF.Vg : hm.c[j].V());   // (P3: the group's own point speed)
             if (nq > 0)
                loadF[shape[it.s]->part] = loadF[shape[it.s]->part] + Ft;
             EpLap(epTangTrace);   // (VPX_EVAL_PROF)
@@ -11502,7 +11516,7 @@ namespace GroupStep
                   for (int g = 1; multiF && g < ngLoop; g++)
                      FtAll = FtAll + fgS[g].Ft;
                   qF[cj] += MasslessPush(L, h1, j, d0, d1, h, FtAll, mlSlope[j]);
-                  if (multiF && nq == 1)   // P3: a rotating column's lever per group at the end column: sum Ft_g . W x (x_g - x_m1) (no spin: 0)
+                  if (multiF && oneTurn)   // P3: a rotating column's lever per group at the end column: sum Ft_g . W x (x_g - x_m1) (no spin: 0)
                   {
                      const V3 W1 = h1.c[j].W(), rM1 = h1.n * (-(A.R - 0.5 * std::max(h1.delta, 0.0)));
                      if (W1.x != 0.0 || W1.y != 0.0 || W1.z != 0.0)
@@ -11880,7 +11894,7 @@ namespace GroupStep
                {
                const FG &GF = fgS[gF];
                const bool turnOn = GF.tOn;
-               const bool ownV = multiF && nq == 1;   // (P3: each group's own point speed V_g; no spin: V_m)
+               const bool ownV = multiF && oneTurn;   // (P3: each group's own point speed V_g on column 0; no spin: V_m; a given column j > 0: its V)
                const V3 &nm = GF.n, &nD = GF.nD, &Ft = GF.Ft, &xi0 = GF.xi0, &ut = GF.ut, &FsTr = GF.FsTr, &rA = GF.rA, &rB = GF.rB, &wr = GF.wr, &wtR = GF.wtR, &mhR = GF.mhR;
                const M3 &RmS = GF.RmS;
                const double dm = GF.dm, d1 = GF.d1, N = GF.N, kn = multiF ? GF.kn : knO, kc = multiF ? GF.kc : kcO;
@@ -12012,7 +12026,7 @@ namespace GroupStep
                      er.nq = nq;
                      for (int j = 0; j < nq; j++)
                      {
-                        er.cV[j] = ownV ? GF.Vg : hm.c[j].V();
+                        er.cV[j] = ownV && j == 0 ? GF.Vg : hm.c[j].V();
                         er.qU[j] = ix[3 + j];
                      }
                      er.nn = 0;   // N's slope over the unknowns (h dN/du = kn gE: the end depth's gradient), over h
@@ -12040,7 +12054,7 @@ namespace GroupStep
                   for (int i = 0; i < nq; i++)
                   {
                      const int qi = cUnk[qc0 + hm.c[i].coord];
-                     const V3 vi = ownV ? GF.Vg : hm.c[i].V();
+                     const V3 vi = ownV && i == 0 ? GF.Vg : hm.c[i].V();
                      if (qi >= 0)   // its row against the ball: -vi^T Cm + h (vi . fd1) n^T; against the spin: -1/2 h vi^T Cm Skew(r)^T
                      {
                         const V3 cTv = MulV(Cm.T(), vi);
@@ -12050,7 +12064,7 @@ namespace GroupStep
                         J[qi][ia] += rc.x; J[qi][ia + 1] += rc.y; J[qi][ia + 2] += rc.z;
                         J[qi][ia + 3] += rw.x; J[qi][ia + 4] += rw.y; J[qi][ia + 5] += rw.z;
                      }
-                     const double li = multiF ? nD.Dot(vi) : gE[3 + i];   // (d1's slope on column i: the end probe's slope x grad1; P3b piece 2: several groups, each its own depth slope nD . v, peak3.py)
+                     const double li = gE[3 + i];   // (d1's slope on column i: the end probe's slope x grad1; several groups: each its own, GF.gm: nD . v, its turning column at the end centre)
                      if (qi >= 0)   // the ball's rows against it: h dFt / dq = -Cm v + h slope fd1
                      {
                         const V3 dFq = MulV(Cm, vi) * -1.0 + fd1 * (h * li);
@@ -12063,7 +12077,7 @@ namespace GroupStep
                      {
                         const int qj = cUnk[qc0 + hm.c[j].coord];
                         if (qj >= 0)
-                           J[qi][qj] += vi.Dot(MulV(Cm, ownV ? GF.Vg : hm.c[j].V())) - (multiF ? h * vi.Dot(fd1) * nD.Dot(ownV ? GF.Vg : hm.c[j].V()) : h * vi.Dot(fd1) * gE[3 + j]);   // (d1's slope on column j: the end probe's; several groups: each its own depth slope nD . v)
+                           J[qi][qj] += vi.Dot(MulV(Cm, ownV && j == 0 ? GF.Vg : hm.c[j].V())) - h * vi.Dot(fd1) * gE[3 + j];   // (d1's slope on column j: gE, as li above)
                      }
                   }
                   // leverRollSlope: the contact point moves with the mid depth, d rr_p / du_j = s_p (gm_j / 4) n (dm moves half the depth's change), so the slip takes

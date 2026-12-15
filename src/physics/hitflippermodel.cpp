@@ -223,11 +223,23 @@ ContactPartHost *FlipperMoverObject::MakePart(HitFlipper *const owner, const flo
    static const bool batTableCheck = [] { const char *e = std::getenv("VPX_BAT_TABLE_CHECK"); return e != nullptr && e[0] == '1'; }();   // (P3 step 1, diagnostic only: read once)
    if (batTableCheck)   // the bat's shape table (BuildTable, built in Configure) against today's read, and both reads' cost (the bat's angle is put back; play never reads the table)
       part->TableCheck(m_pflipper->GetName());
+   if (part->topNoInset)   // bat step 2b: a plastic top asked for (bat_top_mm > 0) but its inset radius is <= 0: told once per table start (rule 8; the part's WARN has no flipper name)
+   {
+      const double t = part->bat.set.rubberThicknessMm, rbMm = part->gp.geo.ol.rb * 1e3, reMm = part->gp.geo.ol.re * 1e3;
+      const std::string msg = std::string("Flipper ") + m_pflipper->GetName() + ": no plastic top: [Flippers] rubber_thickness_mm " + std::to_string(t) + " leaves the base radius "
+         + std::to_string(rbMm - t) + " mm, tip radius " + std::to_string(reMm - t) + " mm (both must be > 0); set [Flippers] rubber_thickness_mm below " + std::to_string(std::min(rbMm, reMm))
+         + " mm, or bat_top_mm = 0 for no top";
+      PLOGW << msg;
+      if (g_pplayer != nullptr && g_pplayer->m_liveUI != nullptr)
+         g_pplayer->m_liveUI->PushNotification(msg, 6000);
+   }
    m_part = part;
-   // the box the bat can sweep: the circle of its reach about the pivot (VPX units)
+   // the box the bat can sweep: the circle of its reach about the pivot (VPX units). Its top: the flipper's own height, or the bat's highest point if higher (the plastic top when
+   // built, else the rubber's top: HighestM, from the playfield), so a ball resting on the top is never outside the host's box
    const float reachU = (float)(part->TipReach() / U) + 1.f;
+   const float zTopU = std::max(zhigh, zlow + (float)(part->HighestM() / U));
    const float lo[3] = { m_hitcircleBase.center.x - reachU, m_hitcircleBase.center.y - reachU, zlow };
-   const float hi[3] = { m_hitcircleBase.center.x + reachU, m_hitcircleBase.center.y + reachU, zhigh };
+   const float hi[3] = { m_hitcircleBase.center.x + reachU, m_hitcircleBase.center.y + reachU, zTopU };
    auto adapter = std::make_unique<FlipperPartAdapter>(this, owner);
    FlipperPartAdapter *const a = adapter.get();
    // (no ini path for the host: the adapter reads the bat's keys and passes the host its settings)
@@ -236,6 +248,6 @@ ContactPartHost *FlipperMoverObject::MakePart(HitFlipper *const owner, const flo
    PLOGI << "Flipper " << m_pflipper->GetName() << " geometry for tests: pivot " << m_hitcircleBase.center.x << " " << m_hitcircleBase.center.y << " start " << RADTOANG(m_angleStart) << " end " << RADTOANG(m_angleEnd) << " L " << m_flipperradius << " rb " << m_hitcircleBase.radius << " re " << m_endradius << " dir " << dirSign;
    host->m_enabled = m_enabled;
    PLOGI << "Flipper " << m_pflipper->GetName() << ": unified part (bat inertia " << part->bat.der.iFlipper << " kg m^2, reach " << part->TipReach() * 1e3 << " mm, rubber e_mpa "
-         << part->bat.set.rubberEMpa << ", largest acceleration " << part->alphaMax << " rad/s^2)";
+         << part->bat.set.rubberEMpa << ", largest acceleration " << part->alphaMax << " rad/s^2, box z " << zlow << " to " << zTopU << " U, flipper's top " << zhigh << " U)";
    return host;
 }

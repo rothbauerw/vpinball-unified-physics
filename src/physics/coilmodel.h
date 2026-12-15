@@ -48,6 +48,7 @@ struct FlipperSettings
    double rubberTanDelta = Materials::Get(Materials::BatRubber).tanDelta;   // rubber loss tangent for the rolling resistance, 0 = off
    double rubberZLoMm = 9.144;          // rubber bottom above the playfield surface (0.36 in)
    double rubberHeightMm = 11.176;      // rubber height (0.44 in)
+   double batTopMm = 24.5;              // bat_top_mm: the plastic bat's top face above the playfield, mm (MEASURED, PartData R1b: the plastic bat 0.4 to 24.5 mm above the playfield); the top is the rubber's outline set in by rubber_thickness_mm, on the 'plastic' row (contactbatpart.h BuildTop). 0 = no plastic top
    // flipper nudge: when this flipper's plunger hits the coil stop, the named flipper's pivot is displaced along x, away from this one, by a
    // single pulse (fast rise, slow return) of nudgeGain * (angular momentum at the stop, kg m^2/s) millimetres. nudgeGain 0 = off.
    std::string nudgeTarget;             // name of the flipper that is nudged ("" = none)

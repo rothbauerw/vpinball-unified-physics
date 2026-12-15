@@ -39,7 +39,7 @@ namespace FlipperModel
       { "rubber_thin_layer_beta", &FlipperSettings::rubberBetaLayer }, { "rubber_mu", &FlipperSettings::rubberMu },
       { "rubber_sideways_stiffness", &FlipperSettings::rubberShearScale },
       { "rubber_z_lo_mm", &FlipperSettings::rubberZLoMm }, { "rubber_height_mm", &FlipperSettings::rubberHeightMm },
-      { "rubber_tan_delta", &FlipperSettings::rubberTanDelta },
+      { "rubber_tan_delta", &FlipperSettings::rubberTanDelta }, { "bat_top_mm", &FlipperSettings::batTopMm },
       { "nudge_gain", &FlipperSettings::nudgeGain }, { "nudge_rise_ms", &FlipperSettings::nudgeRiseMs }, { "nudge_fall_ms", &FlipperSettings::nudgeFallMs },
    };
    static const BoolKey BOOL_KEYS[] = {
@@ -161,6 +161,7 @@ namespace FlipperModel
       clampKey("rubber_z_lo_mm", s.rubberZLoMm, 0.0, 60.0);
       clampKey("rubber_height_mm", s.rubberHeightMm, 1.0, 60.0);
       clampKey("rubber_tan_delta", s.rubberTanDelta, 0.0, 2.0);
+      clampKey("bat_top_mm", s.batTopMm, 0.0, 60.0);
       clampKey("nudge_gain", s.nudgeGain, 0.0, 10000.0);
       clampKey("nudge_rise_ms", s.nudgeRiseMs, 0.1, 100.0);
       clampKey("nudge_fall_ms", s.nudgeFallMs, 0.1, 500.0);
@@ -195,5 +196,5 @@ void ContactBat::LoadSettings(const std::string &who, const std::filesystem::pat
    Derive(set, der);
    PLOGI << "Flipper settings for " << who << " loaded from " << iniPath.string() << ": " << (s.single ? "single" : (s.series ? "series" : "parallel"))
          << ", K_spring " << der.kSpringNPerMm << " N/mm, preload " << s.preloadN << " N, rest stop K " << s.restKNmPerRad
-         << " zeta " << s.restZeta << " n " << s.restN << ", tan delta " << s.rubberTanDelta;
+         << " zeta " << s.restZeta << " n " << s.restN << ", tan delta " << s.rubberTanDelta << ", bat top " << s.batTopMm << " mm";
 }

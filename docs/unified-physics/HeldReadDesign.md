@@ -187,9 +187,40 @@ play identical, trap 112 digits only; snapshot 0; cost not above today's.
   DONE step 1 + 2a (lead 34, 2026-12-15, user OK; runs/2026-12-15-lead34: bat2a.md, bat2a3.md, dcdiag.md): the bat's table (8 pieces, bottom rims dropped) read by play on
   the held path ([Contact] bat_table, default 1; 0 = ProbeRubber), turn column with the turning Hessian (nh = 3 + nc), pivot column slope only (a given coordinate).
   Per-contact check 0 overs on the bat (today's read failed it: no turning term); compact and snapshot checks 0; bat drive 0 failed / halvings / energy steps; 10 of 12
-  shots within 0.6 % of the old read, drop catches 2.4 % (splits at the solve's tolerance, amplified by the catch [inf]). Open: the 4 rubber top edges are sharp (user
-  12-15: rounded ~0.5 mm, PartData R1c) until the shared curve rounding exists (lead 31's P2c piece); bat contacts off the per-contact friction path (one friction group,
+  shots within 0.6 % of the old read, drop catches 2.4 % (splits at the solve's tolerance, amplified by the catch [inf]). The rubber's top edges are sharp (user 12-15, PartData R1c);
+  the plastic top's edges are rounded ~0.5 mm, which needs the shared curve rounding (lead 31's P2c piece). bat contacts off the per-contact friction path (one friction group,
   as before); step 2b the plastic top (face + 4 top edges, 'plastic' row); then delete ProbeRubber and bat_table 0 (S3).
+  COST CUTS (proposal, lead 34, 2026-12-15; IN REVIEW with the user, change by change). Measured (runs/2026-12-15-lead34/batprof.md, batprof2.md; 40-flip Gorgar drive):
+  a ball on the bat costs 2.2 us per cycle in bat reads with ProbeRubber, 12.8 with 2a (5.7x), 16.3 with 2b (7.3x). The force call (held read, 18 per touching cycle):
+  519 ns vs ProbeRubber's 78 = piece reading ~255 + the untouched-piece list ~120 + slope terms ~100. 2b also reads its top every bat step, ball near it or not.
+  Change 1, the untouched-piece list (step-start entries) as agreed in section 6 Q3 (user 2026-12-13), for every object, one shared rule:
+  - What the list is for: a ball pressing one piece of an object can start pressing a second piece of the same object within a step only at an inward join (a groove,
+    a concave corner); the list gives those pieces' gaps and closing speeds so the step ends before the second touch.
+  - At load the shape build marks each object's inward joins (it already knows each join's angle). An object with none (the bat's rubber and top, a hinge plate,
+    a post) writes no list, ever. An object with some lists only the pieces at its inward joins, with gap and closing speed at the step's start.
+  - Today [code]: PartStepEntries (contactmovingpart.h ~105) lists every untouched piece, inside the bat's and hinge's read on every force call; fixed surfaces
+    (EntriesOf, contactsystem.cpp ~2602) once per step, over all pieces.
+  - Saves ~120 ns per bat force call [inf: batprof2 'rest of TableHit']; on fixed meshes, fewer entries per step. No physics change where no inward join exists.
+  - What breaks (rule 7): an inward join the build fails to mark: a second contact found late (a step too long into it). Gate: the finder check (VPX_FINDER_CHECK)
+    and a ball rolled into each inward join of the test tables (cup, grooves) against today's entries; byte-equal on objects with none.
+  Change 2, nearest piece only on a convex surface:
+  - Law: a ball against a convex body overlaps it by R - d, d the distance to the body's nearest point, pushed along that point's normal. Two pieces press at once
+    only at an inward join; the merge (the energy sum over pressed pieces) exists for those.
+  - At load an object (or a part's surface) whose joins all turn outward is marked convex. Its full and held reads take the nearest piece alone: its depth,
+    normal and curvature; no merge, no peak list. Other objects unchanged.
+  - Saves part of the ~255 ns piece reading [inf; measured after the build]. Paper first: flat side, round end, the tangent join, the sharp top edge, numbers
+    from the code's formulas: the nearest-only answer equals the merged one (depth, normal, Hessian) at each.
+  - What breaks (rule 7): a surface wrongly marked convex (an author mesh with a hidden fold) reads one piece where two press: too little force. Gate: a load check
+    (merged vs nearest-only at sampled centres on every convex-marked object, 0 differences) and the per-contact check on a bat contact.
+  Not cut: the slope terms (~100 ns): the per-contact check needs them (the old read failed it without). Expected after both [inf]: ~250-300 ns per force call,
+  still 3-4x ProbeRubber; measured after each change, one change per build. Change 1's scope (user 12-15): the flipper bat only, convex by construction (declares no
+  inward corners). Change 2 not yet reviewed.
+  DONE 2b + bat friction per contact (lead 34, 2026-12-15, user OK; runs/2026-12-15-lead34: bat2b.md, egain.md, batcid.md - batcid4.md): the plastic top ([Flippers]
+  bat_top_mm 24.5, its own surface on the 'plastic' row, top face + 4 sharp edges; host box up to the top; notice when no top fits). The energy book read the bat's friction
+  springs as 0 (its nodes filled its contact list, its friction off the per-contact path): now the bat writes patches as the hinge's and the per-contact path takes one turning
+  column plus given columns (the pivot's rate in the slip). Shared fix found there: d1's slope on a turning column used the mid read's point speed; now the end centre's
+  (li and the q-q entry read it too; hinges take the same branch). Gates on 4934f88e3: bat per-contact check 0 overs; book within 2 uJ; no gain warning; compact / snapshot 0.
+  Open: cost (COST CUTS above); rounded plastic edges (curve rounding now on the branch, 9ab3fd85a).
   P4 jet skirt and ring, button cap, plunger and autoplunger tips (the star-tip check first).  P5 disc and turntable, cord
   posts, plate tube.  P6 the remaining refusals (event mode, the record rules of section 1).
 
