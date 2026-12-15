@@ -1071,9 +1071,10 @@ namespace
          else if (i >= ft.CurveBase())   // surface bundle B: a curved feature where c's foot is on it and c in its normal cone, not pressed: its gap and normal
          {
             RubberContact::CurveFoot cf;
-            if (!RubberContact::CurveFootOf(ft.curves[i - ft.CurveBase()], c, cf) || !cf.cone || R - cf.f > 0.0 || cf.f <= 1e-12)
+            const double S = R + ft.Round(i);   // (P2c: a rounded curve's reach, the foot moved out by its rounding; S == R bit for bit at rounding 0)
+            if (!RubberContact::CurveFootOf(ft.curves[i - ft.CurveBase()], c, cf) || !cf.cone || S - cf.f > 0.0 || cf.f <= 1e-12)
                return;
-            out.push_back({ R - cf.f, cf.n });
+            out.push_back({ S - cf.f, cf.n });
          }
          else if (i >= ft.GrooveBase())   // piece 5a: a groove where it holds c and does not press: its gap and normal (toward the axis)
          {
@@ -3887,7 +3888,7 @@ bool ContactSurfaceHost::OnePlane(const RubberContact::BallSI &bs, const Surface
             continue;   // (surface bundle B: a curved feature takes it)
          if (i >= ft.CurveBase())   // surface bundle B: a curved feature within reach of c (its nearest point): not one plane
          {
-            if (RubberContact::CurveFoot cf; !RubberContact::CurveFootOf(ft.curves[i - ft.CurveBase()], c, cf, true) || std::abs(cf.f) <= r)
+            if (RubberContact::CurveFoot cf; !RubberContact::CurveFootOf(ft.curves[i - ft.CurveBase()], c, cf, true) || std::abs(cf.f - ft.Round(i)) <= r)   // (P2c: a rounded one's distance f - rounding)
                return false;
             continue;
          }

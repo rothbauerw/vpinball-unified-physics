@@ -3754,13 +3754,16 @@ namespace CoreSurf
       if (id >= ft.CurveBase())   // surface bundle B (D2): 1/R_i = 1/R + k_i; a sharp edge across: today's blend against its nearer side's face (BlendInv1, as an edge's)
       {
          const RubberContact::CurveShape &cs = ft.curves[id - ft.CurveBase()];
+         // P2c: a rounded curve (Features::round rr > 0) presses within S = R + rr of its centre line (its spans and nodes at S); its across radius the face-edge blend with
+         // rho = rr (BlendReff's law, the rounded hinge plate edge's rule, user 12-13; to-do 66); S == R and rho unchanged bit for bit at rounding 0
+         const double rr = ft.Round(id), S = R + rr, rhoC = rr > 0.0 ? rr : rho;
          if (RubberContact::CurveRingAt(cs, c))   // ring contact: the ring read's radius (the read below, same spans and nodes; P1c: an author's cone on its concave side)
          {
             thread_local std::vector<RubberContact::RingNode> rn;
             rn.clear();
             RubberContact::RingSpan sp[RubberContact::kRingSpans];
             bool fail = false;
-            const int ns = RubberContact::RingSpansOf(cs, c, R, sp, rn, fail);
+            const int ns = RubberContact::RingSpansOf(cs, c, S, sp, rn, fail);
             int deep = -1;
             double dMax = 0.0;
             for (int j = 0; j < ns; j++)
@@ -3771,7 +3774,7 @@ namespace CoreSurf
                      deep = sp[j].n0 + k;
                   }
             reffFar = R;   // (as the read's: probeOf)
-            return deep >= 0 ? RingNodeReff(cs, rn[(size_t)deep], c, R, rho) : R;
+            return deep >= 0 ? RingNodeReff(cs, rn[(size_t)deep], c, R, rhoC) : R;
          }
          RubberContact::CurveFoot cf;
          if (!RubberContact::CurveFootOf(ft.curves[id - ft.CurveBase()], c, cf, true))
@@ -3787,7 +3790,7 @@ namespace CoreSurf
                if (const double cs = n.Dot(nf); cs > best)
                {
                   best = cs;
-                  inv1 = BlendInv1(R, rho, n, nf);
+                  inv1 = BlendInv1(R, rhoC, n, nf);
                }
             }
          }
@@ -4454,7 +4457,9 @@ namespace CoreSurf
    // cell edge is fixed), W_g = hw w_g J, F_g = LineF(cL, W_g, delta_g), delta_g = R - sqrt(h(th_g, c)), each with its exact slope on c (as the span's ringDkg: d delta = -(h_c +
    // h_th dth) / 2f, dW = w_g (dhw J + hw (J_c + J_th dth))). The cell: W = sum W_g, F = sum F_g, its load centroid th_c = sum F_g th_g / F, its normal n = h_c / 2f at th_c
    // (the unit vector from the rim point, or a cone's generator, to c), dn = (h_cc + h_cth dth_c^T) / 2f - h_c (h_c + h_th dth_c)^T / 4f^3; dk = F^(2/3), ktW = LineKt W
-   inline void RimCellsAt(const RubberContact::CurveShape &cs, const int i, const V3 &c, const double R, const double cL, const RubberContact::RingSpan *sp, const int ns,
+   // P2c port (lead 33 rule 2): a rounded curve's cells use exactly what its span nodes use: depth delta_g = RS - sqrt(h) (RS = R + rounding, the spans' RingSpansOf reach;
+   // the ball touches the round, so every depth on the feature is measured to R + round), load cL = LineC(1, RS) (the caller's), grip kt1 = LineKt(1, R, R) as the spans'
+   inline void RimCellsAt(const RubberContact::CurveShape &cs, const int i, const V3 &c, const double R, const double RS, const double cL, const RubberContact::RingSpan *sp, const int ns,
                           const std::vector<RubberContact::RingNode> &rn, const double *gtq, const double *gwq, FeatAnswer &out, const size_t ring0)
    {
       constexpr double kTwoPi = 6.283185307179586, w = kTwoPi / kRimCells;
@@ -4473,7 +4478,7 @@ namespace CoreSurf
             const V3 dth = da * al + db * be;
             RubberContact::RingLoc Lc;
             RubberContact::RingLocAt(cs, -1, th, c, Lc);
-            const double f = std::sqrt(Lc.h), dl = R - f;
+            const double f = std::sqrt(Lc.h), dl = RS - f;
             if (!(dl > 0.0) || !(f > 1e-12))
                continue;
             const double Wg = hw * gwq[g] * Lc.J, Fg = ContactLaw::LineF(cL, Wg, dl);
@@ -4580,13 +4585,16 @@ namespace CoreSurf
       }
       // surface bundle B: a curved feature, where c's foot is on it and c inside its normal cone (one contact per pressing direction; D1: r, t, k2')
       const RubberContact::CurveShape &cs = ft.curves[i - CB];
+      // P2c: a rounded curve (Features::round rr > 0, the one shared rounding) is read at S = R + rr in place of R: its spans' half-angles and node depths S - |c - q|, its line law
+      // LineC(1, S), a point read's depth S - f; its fade radius the face-edge blend with rho = rr. S == R bit for bit at rounding 0
+      const double rr = ft.Round(i), RS = R + rr, rhoC = rr > 0.0 ? rr : rho;   // (RS: the spans below are named S)
       if (RubberContact::CurveRingAt(cs, c))   // (P1c: an author's cone on its concave side, settled 3) ring contact (StaticSurfaceDesign 8 R1-R5): a circle edge (brief_ring2 L: a rim loop; K: a cone) is a line: each touching span one contact, the line law summed over its Gauss nodes (3 per half span)
       {
          RubberContact::RingSpan sp[RubberContact::kRingSpans];
          bool fail = false;
          thread_local std::vector<RubberContact::RingNode> rn;
          rn.clear();
-         const int ns = RubberContact::RingSpansOf(cs, c, R, sp, rn, fail);
+         const int ns = RubberContact::RingSpansOf(cs, c, RS, sp, rn, fail);
          if (fail && o.coneFail.v.fetch_add(1) == 0)   // (brief_ring2 K, rule 8: a cone span's Newton not converged: counted, logged and shown once)
          {
             PLOGW << "static_curves: object " << o.name << ": a cone's span end (closed form in cos(azimuth)) had a negative discriminant or a root outside its range at c (" << c.x << ", " << c.y << ", " << c.z
@@ -4597,18 +4605,18 @@ namespace CoreSurf
          // c = LineC(1, R): the fade held per touch (P6Design C12) through the hit's reff (the span's fade radius at its deepest node: probeOf below; held from touch start by the
          // surface's held radius, the energy then 0.4 kH(reff) s25); no per-node live fade. Force = -kH grad(0.4 s25), its gradient exact: each node's motion through its span's
          // ends (RingEnd: a free end by its implicit form, a cut end fixed) enters by the chain rule; m = Hess(0.4 s25) = 0.4 d(grad s25)/dc, symmetric
-         const double reffRef = R, cL = ContactLaw::LineC(1.0, R);
+         const double reffRef = R, cL = ContactLaw::LineC(1.0, RS);
          const size_t ring0 = out.rings.size();   // (rim_cells: this feature's first span entry)
          static const double gtq[3] = { -0.7745966692414834, 0.0, 0.7745966692414834 }, gwq[3] = { 5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0 };
          // the span's fade radius: today's edge blend across against its nearer side's face (FeatReff's rule for a sharp curved edge) at node nd; a cone: none (reff R)
-         const auto nodeReff = [&](const RubberContact::RingNode &nd) { return RingNodeReff(cs, nd, c, R, rho); };
+         const auto nodeReff = [&](const RubberContact::RingNode &nd) { return RingNodeReff(cs, nd, c, R, rhoC); };
          // a span's stored s25 at another centre (the gate's central difference, VPX_GROUP_JAC_MODE=1): the same read, span j; NaN where the read's spans differ
          const auto s25At = [&](const V3 &c2, const int j, const int ns0) {
             thread_local std::vector<RubberContact::RingNode> rn2;
             rn2.clear();
             RubberContact::RingSpan sp2[RubberContact::kRingSpans];
             bool f2 = false;
-            if (RubberContact::RingSpansOf(cs, c2, R, sp2, rn2, f2) != ns0)
+            if (RubberContact::RingSpansOf(cs, c2, RS, sp2, rn2, f2) != ns0)
                return std::numeric_limits<double>::quiet_NaN();
             double s = 0.0;
             for (int k = 0; k < sp2[j].nn; k++)
@@ -4772,13 +4780,13 @@ namespace CoreSurf
             out.rings.push_back(rg);
          }
          if (g_rimCells && cs.kind != 4 && out.rings.size() > ring0)
-            RimCellsAt(cs, i, c, R, cL, sp, ns, rn, gtq, gwq, out, ring0);
+            RimCellsAt(cs, i, c, R, RS, cL, sp, ns, rn, gtq, gwq, out, ring0);
          return;
       }
       RubberContact::CurveFoot cf;
-      if (!RubberContact::CurveFootOf(cs, c, cf) || !cf.cone || cf.f >= R || cf.f <= 1e-12)
+      if (!RubberContact::CurveFootOf(cs, c, cf) || !cf.cone || cf.f >= RS || cf.f <= 1e-12)
          return;
-      add(i, cf.f, cf.n, 0, cf.r, cf.t, cf.k2);
+      add(i, cf.f - rr, cf.n, 0, cf.r, cf.t, cf.k2);   // (P2c: depth R - (f - rr) = S - f, the foot rr out along n)
    }
    // soft_cut: SoftCutBeyond's own first test, the one copy both reads use: crease edge feature e (an edge id, its regions ra, rb) has one region holding its foot and the other
    // not (regNode: by region its node, -1 none)
@@ -5189,6 +5197,16 @@ namespace CoreSurf
             RubberContact::CurveFoot cf;
             if (!RubberContact::CurveFootOf(ft.curves[i - CB], c, cf, true, arc, true))   // (brief_cuts 5: the foot's nearest values only, all this read uses)
                return;
+            if (const double rr = ft.Round(i); rr > 0.0)   // P2c: a rounded curve (a circle edge: f > 0): the surface rr out, its distance f - rr (negative inside)
+            {
+               if (cf.f - rr >= best)
+                  return;
+               best = cf.f - rr;
+               n = cf.n;
+               q = cf.q + cf.n * rr;
+               id = i;
+               return;
+            }
             const double d = std::abs(cf.f);
             if (d >= best)
                return;
