@@ -262,13 +262,15 @@ public:
    static void FinderBind(const HitBall *ball, std::vector<SurfaceContact> &items, bool cycleItems);   // cycleItems: the engaged ball's own set (kept for the re-query's count)
    static void FinderBindOne(const HitBall *ball, SurfaceContact &it);
    // the ball's inside check: the inside check of the ball's own cycle query at c (the same rule as FinderInside, which calls it), for a ball whatever its items; a ball with no query does nothing
-   // c: the attempt's start, move: its move (the end is c + move; the stray is formed as (c - c0) + move, FinderInsideQ)
-   static void FinderInsideBall(const HitBall *ball, const RubberContact::V3 &c, const RubberContact::V3 &move);
+   // called at a converged attempt's end only (the group step's midJoin, solved). c: the attempt's start, move: its move (the end is c + move; the stray is formed as
+   // (c - c0) + move, FinderInsideQ); true: the ball's query was made again (its fixed
+   // surfaces' lists remade inside the cycle: the group step empties their items' sets, GroupStep::FixedSetsRemade)
+   static bool FinderInsideBall(const HitBall *ball, const RubberContact::V3 &c, const RubberContact::V3 &move);
    // the inside check's rounding room: the group step's count of additions to the ball's kept position (live: GroupStep::Ball::adds while it steps the ball; nullptr at its end,
    // the count kept for the rest of the cycle); returns the count so far since the query's centre (0 for a ball with no query)
    static int FinderAddsBind(const HitBall *ball, const int *live);
    // the energy reach's fault test at an accepted ball position (the group step's kept centre after a step: GroupStep::Group::acceptedAt): q the ball's query (FinderQOf; nullptr: none), c the
-   // kept centre. Outside the energy bound (q->reach, with the rounding room): a fault, logged (rule 8). Nothing is re-queried: the trial checks (FinderInsideQ) did that
+   // kept centre. Outside the energy bound (q->reach, with the rounding room): a fault, logged (rule 8). Nothing is re-queried: the solved-end check (FinderInsideQ) did that
    static void FinderAccepted(void *q, const RubberContact::V3 &c);
    static void *FinderQOf(const HitBall *ball);   // the ball's cycle query (a FinderBallQ) for FinderAccepted, nullptr when the finder is off or the ball has none
    static void FinderHosts(const HitBall *ball, std::vector<ContactHost *> &out);
@@ -378,9 +380,11 @@ private:
    // with radius R + 2 x the stray (counted; nothing reads the result in P2a)
    // (move: a point given as start c plus a move, as FinderInsideBall; zero for a point)
    void FinderInside(const SurfaceContact &it, const RubberContact::V3 &c, const RubberContact::V3 &move = RubberContact::V3()) const;
-   // the inside check itself (q: a FinderBallQ), one rule for FinderInside and FinderInsideBall: every point they check is a solver trial (a probe, a path test, an attempt's end), not a
-   // ball state: outside the query it is re-queried and, for an energy query, counted (trial re-queries); a fault is only an accepted position outside the bound (FinderAccepted)
-   static void FinderInsideQ(void *q, const RubberContact::V3 &c, const RubberContact::V3 &move);
+   // the inside check itself (q: a FinderBallQ), one rule for FinderInside and FinderInsideBall. An energy query: a solver trial (FinderInside: a probe, a path test) outside it is
+   // counted only (RubberContact::g_trialOut), read with the cycle's list as it is, not re-queried; a converged attempt's end (FinderInsideBall, solved) outside it (the reach
+   // itself, q->reach) is a fault of the bound, counted and told, and re-queried as the safety net where it is beyond the query's extent too. Any other query: re-queried
+   // beyond its extent. true: the query was made again
+   static bool FinderInsideQ(void *q, const RubberContact::V3 &c, const RubberContact::V3 &move, bool solved);
    static bool FinderSame(const HitBall *ball);   // reads piece 4: the ball's query this cycle found the same objects and faces as its last one (no re-query since)
    static void FinderRun(void *q, double r, bool cand = false);   // cand (contact table): walk only the ball's candidate mesh objects of this cycle's TableQuery, not the tree   // the query itself (q: a FinderBallQ), radius r around its centre
    std::shared_ptr<RubberSurface> m_surface;   // a wall / primitive host: its faces (m_pts is then empty)

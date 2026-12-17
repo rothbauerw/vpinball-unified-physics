@@ -2497,8 +2497,8 @@ struct ContactSystemImpl
          double rho = 0.0;
          return HeldMesh(rho, false) != nullptr && HeldMeshList(l, c0, reach) != nullptr;
       }
-      // the held set for the cycle. The one path's chooser for a feature-read mesh (CoreSurf::HeldSetReach: every listed feature within R + reach of c0, a hump, its links;
-      // the list's length, -1 none): a fixed mesh's links (contact identity 2b-1); a moving part's with contact identity step 2 (a slide mesh's, its rest frame's: piece ids, the
+      // the item's set's roles for the cycle. The one path's chooser for a feature-read mesh (CoreSurf::HeldSetReach: every feature of its list with its role, a hump, its
+      // links; c0, reach: the list's query centre and travel bound; the list's length, -1 none): a fixed mesh's links (contact identity 2b-1); a moving part's with contact identity step 2 (a slide mesh's, its rest frame's: piece ids, the
       // same in any frame; a hinge side's are written but unread, its reads write no nodes), else none (as 793d562f7)
       int HeldSet(std::vector<int> &held, V3 &c0, double &reach, const GroupStep::NearList *const l) const override
       {
@@ -2508,7 +2508,7 @@ struct ContactSystemImpl
          if (o == nullptr)
             return -1;
          const std::vector<int> *const ids = HeldMeshList(l, c0, reach);
-         if (ids == nullptr || !CoreSurf::HeldSetReach(*o, c0, bs.R, reach, ids, held, &ContactList::HeldLinks()))
+         if (ids == nullptr || !CoreSurf::HeldSetReach(*o, ids, held, &ContactList::HeldLinks()))
             return -1;
          return (int)ids->size();
       }
@@ -2634,7 +2634,7 @@ struct ContactSystemImpl
                   rsS.passes.push_back(h.pp[j]);
                const std::vector<int> *const ids = held != nullptr ? held : startList != nullptr ? &startList->ids : nullptr;
                const int kind = mp->GroupTableStartEntries(surface, c, trial, R, h.pseg, rsS, ids, held != nullptr, h);
-               if (kind > 0 && GroupStep::FinderCheckEnv())   // (the counts: VPX_FINDER_CHECK only)
+               if (kind > 0 && GroupStep::FinderCheckEnv() && !RubberContact::g_entriesEndAll)   // (the counts: VPX_FINDER_CHECK only; not the touch check's end measure)
                {
                   CoreSurf::g_startBuilds[kind]++;
                   CoreSurf::g_startWhole[kind] += ids == nullptr ? 1 : 0;
@@ -2653,12 +2653,15 @@ struct ContactSystemImpl
             r->HeldStepPieces(bs, *it, c, seg, rsS, *held, ent);
          else
             r->StepPieces(bs, *it, c, seg, rsS, ent);
-         GroupStep::pieceStats.lookups++;
-         GroupStep::pieceStats.entries += (long)ent.size();
+         if (!RubberContact::g_entriesEndAll)   // (entries_carried: the touch check's end measure is not a step-start list: not counted)
+         {
+            GroupStep::pieceStats.lookups++;
+            GroupStep::pieceStats.entries += (long)ent.size();
+         }
          h.ne = (int)ent.size();
          h.en.Fit(h.ne);
          for (int j = 0; j < h.ne; j++)
-            h.en[j] = GroupStep::HitEntry { ent[j].d, ent[j].n };
+            h.en[j] = GroupStep::HitEntry { ent[j].d, ent[j].n, 0.0, false, ent[j].id, ent[j].keep };
       }
       // Probe's body; seg: the face or segment its answer comes from (-1 none, or a moving part's surface)
       void ProbeSeg(const V3 &c, const double R, GroupStep::Hit &h, int &seg, const bool startPressed) const   // (startPressed: the end read of a contact pressing at its step's start, StaticSurfaceDesign 11.3 rule c)
@@ -4362,13 +4365,14 @@ struct ContactSystemImpl
       g.timeJoins = ContactProf::CheckOn();
       g.joinRerunNs = 0.0;
       g.joinReruns = 0;
-      g.midJoin = [&](const bool allow) -> int {
-            // the ball's inside check: every ball of the group is checked against its own cycle query at the attempt's end, whatever its items (design.md section 4: the
-            // inside check first). The attempt moves the ball's centre on the straight segment c -> c + MoveOf, whose farthest point from the query's centre is one of its ends;
-            // the start passed the last check, so the end covers the move. A ball with no BallContact entry has no cycle query (FinderQuery runs per entry): nothing to check.
-            for (int ib = 0; ib < g.nb; ib++)
-               if (bodyOf[ib] != nullptr && bodyOf[ib]->e != nullptr)
-                  ContactSurfaceHost::FinderInsideBall(balls[ib], g.ball[ib].c, g.MoveOf(ib));
+      g.midJoin = [&](const bool allow, const bool solved) -> int {
+            // the ball's inside check: every ball of the group is checked against its own cycle query at a converged attempt's end (solved; a failed attempt's x is a
+            // leftover trial, thrown away by the halving: not checked), whatever its items (design.md section 4: the inside check first). The attempt moves the ball's
+            // centre on the straight segment c -> c + MoveOf, whose farthest point from the query's centre is one of its ends; the start passed the last check, so the end
+            // covers the move. A ball with no BallContact entry has no cycle query (FinderQuery runs per entry): nothing to check.
+            for (int ib = 0; solved && ib < g.nb; ib++)
+               if (bodyOf[ib] != nullptr && bodyOf[ib]->e != nullptr && ContactSurfaceHost::FinderInsideBall(balls[ib], g.ball[ib].c, g.MoveOf(ib)))
+                  g.FixedSetsRemade(ib);   // (its query made again: its fixed surfaces' lists are new, their items' sets emptied with them)
             if (!ContactSurfaceHost::FinderPendAny())
                return 0;
             if (!allow)
@@ -4577,6 +4581,28 @@ struct ContactSystemImpl
                fprintf(f, "cycles %ld us/cycle %.2f max %.0f steps %ld rounds %ld halvings %ld energysteps %ld failed %ld balls %d\n", n, us / n, usMax, steps, rounds, halv, eSteps, fails, g.nb);
                fprintf(f, "pieces lookups %ld entries %ld stepsset %ld cid_touch %ld\n", GroupStep::pieceStats.lookups, GroupStep::pieceStats.entries, GroupStep::pieceStats.set,
                        GroupStep::pieceStats.cidTouch);   // (shared_step_only counters; contact_identity piece 2a: steps set by a touching item's entry)
+               {
+                  const GroupStep::PieceStats &ps = GroupStep::pieceStats;
+                  fprintf(f, "entries_carried touch_check: measures %ld matched %ld not_own %ld past %ld; kept_end: from_touch_check %ld measured_there %ld;"
+                          " step_start: carried %ld; cycle_start: kept_read_full %ld no_kept_read %ld",
+                          ps.endMeasures, ps.endMatched, ps.endNotOwn, ps.endPast, ps.endTouch, ps.endKept, ps.carList, ps.cycKept, ps.cycNew);   // (piece S3 counters: GroupStep::PieceStats)
+                  fprintf(f, "; item_sets: built %ld remade_ball_out %ld remade_part_range %ld pressed_reads %ld pieces_walked %ld trial_out_read %ld",
+                          ps.setBuilt, ps.setRemade[0], ps.setRemade[1], ps.setReads, ps.setPieces, ps.trialOut);   // (StepListDesign 9: one set per item per cycle)
+                  for (int w = 0; w < GroupStep::ReadStats::kWhys && w < 16; w++)
+                     if (ps.notOk[w] != 0)
+                        fprintf(f, "; kept_end_not_carried why%d %ld", w, ps.notOk[w]);   // (a written result not kOk, by ReadStats::Why)
+                  for (int w = 0; w < GroupStep::ReadStats::kWhys && w < 16; w++)
+                     if (ps.notRead[w] != 0)
+                        fprintf(f, "; start_read_no_entry why%d %ld", w, ps.notRead[w]);   // (a start not written that read and built no entry)
+                  long any = 0;
+                  for (int w = 0; w < 16; w++)
+                     any += ps.anyway[w];
+                  fprintf(f, "; START_MEASURED_ANYWAY %ld", any);   // (StepListDesign 3d's gate: 0)
+                  for (int w = 0; w < GroupStep::ReadStats::kWhys && w < 16; w++)
+                     if (ps.anyway[w] != 0)
+                        fprintf(f, " why%d %ld", w, ps.anyway[w]);   // (by ReadStats::Why; 0 a written result not carried)
+                  fprintf(f, "\n");
+               }
                if (GroupStep::FinderCheckEnv())   // (piece S2, VPX_FINDER_CHECK only: step-start entry builds per kind and those over the whole shape, no cycle list; a rubber's list is always built)
                {
                   static const char *const kindName[4] = { "fixed_mesh", "slide_mesh", "hinge_side", "flipper_surface" };

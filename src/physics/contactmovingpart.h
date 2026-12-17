@@ -119,7 +119,7 @@ inline void PartStepEntries(const CoreSurf::Object &o, const double R, const Gro
    CoreSurf::FeatureStepPiecesShared(o, R, cb, seg, rs, eids, ent);
    for (const RubberContact::StepPiece &e : ent)
    {
-      if (e.d > 0.0)
+      if (e.d > 0.0 && !RubberContact::g_entriesEndAll)   // (entries_carried: the touch check's end measure keeps a pressed piece, its signed depth)
          continue;
       const GroupStep::V3 &nb = e.n, pb = cb - nb * R;
       h.en.Fit(h.ne + 1);
@@ -128,6 +128,8 @@ inline void PartStepEntries(const CoreSurf::Object &o, const double R, const Gro
       en.n = f.ex * nb.x + f.ey * nb.y + f.ez * nb.z;
       en.slope = nb.Dot(f.lin) + f.ang.Dot(pb.Cross(nb));
       en.own = true;
+      en.id = e.id;
+      en.keep = e.keep;
    }
 }
 
@@ -479,7 +481,7 @@ public:
       if (o != nullptr && GroupRestCentre(surface, c, trial, cr))
       {
          sm->StartEntries(*o, cr, R, seg, rs, ids, held, h);
-         if (GroupStep::FinderCheckEnv())   // (piece S2 counts, diagnostics: a slide mesh's step-start builds and those over the whole shape, no held set)
+         if (GroupStep::FinderCheckEnv() && !RubberContact::g_entriesEndAll)   // (piece S2 counts, diagnostics: a slide mesh's step-start builds and those over the whole shape, no held set)
          {
             CoreSurf::g_startBuilds[1]++;
             CoreSurf::g_startWhole[1] += ids == nullptr ? 1 : 0;

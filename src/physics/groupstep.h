@@ -251,12 +251,28 @@ namespace GroupStep
       V3 n;          // its normal (surface -> ball centre): the closing speed is -v . n
       double slope = 0.0;   // (wireplan 3f): a hinge part's piece, its depth's slope on the part's coordinate (the Hit's column 0): the closing speed -v . n + slope * rate (own set)
       bool own = false;     // slope is the entry's own (a hinge read's piece); false: the item's point speed as before (a fixed surface's, a slide mesh's entries)
+      int id = -1;          // entries_carried (piece S3): its piece's feature index in the item's table (a ridge: its edge's; StepPiece::id), -1 a pass: the touch check's end match
+      bool keep = true;     // (StepPiece::keep: false only in the touch check's end measure, a piece pressed there or in the end read's answer)
    };
    // step pieces counters (always on, cheap; written to the VPX_GROUP_STATS file): step-start lookups of a static surface, entries they built, steps an entry set
    struct PieceStats
    {
       long lookups = 0, entries = 0, set = 0;
       long cidTouch = 0;   // contact_identity (piece 2a): steps set by a touching item's entry's predicted touch
+      // entries_carried (piece S3, StepListDesign 3d: gaps measured at a solve's end and a cycle's start only). The touch check: its end measures (one per item it checks
+      // per solve), entries matched there, those whose piece is not its own at the end (no touch), those past (true end gap below 0). The kept end (Accept), per written
+      // item: carried from the touch check's measure (endTouch), measured there (endKept: no touch check measured it); a written result not kOk (notOk[why]: no entries
+      // carried, the start's own read). Step starts: carried gaps taken (carList); a cycle's start: a kept read's full build over the new list (cycKept), no kept read
+      // (cycNew, a read); every other start that measured (anyway[why], ReadStats::Why, 0 a written result not carried: a fault of the rule, one WARN per route) and the
+      // not-read starts that read but built no entry (notRead[why])
+      long carList = 0, endMeasures = 0, endMatched = 0, endNotOwn = 0, endPast = 0, endTouch = 0, endKept = 0;
+      long cycKept = 0, cycNew = 0, notOk[16] = {}, anyway[16] = {}, notRead[16] = {};
+      // one set per item per cycle (StepListDesign 9): the item's set is its search's list for the cycle; its roles, humps and links built the first time the item presses in
+      // the cycle (setBuilt), kept to the cycle's end; built again inside a cycle (setRemade, a fault of the reach bound: the safety net after a solved step beyond the reach,
+      // by cause: 0 a ball beyond its cycle reach or its fixed surfaces' query made again, 1 a part beyond its cycle range); pressed reads over the set (setReads) and the
+      // pieces they walked (setPieces); Newton rounds whose Eval read a solver trial beyond a ball's reach (trialOut: counted only, read with the cycle's list as it is, no
+      // re-query, no rejection)
+      long setBuilt = 0, setRemade[2] = {}, setReads = 0, setPieces = 0, trialOut = 0;
       // contact identity 2b-3: accepted steps with contact groups, the groups summed and
       // the most in one step; patches holding pieces of two contacts, pressed patches in none and the deepest (m); at the events (ContactListAccept) the books' springs: events,
       // those that rose, the largest rise (any match, J) and the losses booked (J)
@@ -452,7 +468,8 @@ namespace GroupStep
       InList<ContactList::Link, 4> lk;
       int ne = 0;              // step pieces: the step-start probe's entries (en): the object's other convex pieces and ridges for the step rule; 0 from every other probe
       InList<HitEntry, 8> en;
-      int seg = -1;            // a static surface's probe: the face or segment its answer comes from (-1 none), so its step-start entries can be built from a written result (Shape::StartEntries)
+      bool enEnd = false;      // entries_carried (piece S3): en is the kept solve's end measure (the touch check's, or made at that same end by Accept for an item it did not check), the next step's start takes it as it is
+      int seg = -1;           // a static surface's probe: the face or segment its answer comes from (-1 none), so its step-start entries can be built from a written result (Shape::StartEntries)
       // entries_one_place (piece S2): a flipper surface's or hinge side's read (TableHit), the part-only store its step-start entries are built from at the step's start: its
       // passes (npp, pp: the read's PeakTerms, body frame; storage grown, not a limit) and its seg (pseg: the read's nearest or deepest piece, -1 none); 0 / -1 every other read
       int npp = 0;
@@ -494,6 +511,7 @@ namespace GroupStep
          en.Fit(ne);
          for (int j = 0; j < ne; j++)
             en[j] = o.en[j];
+         enEnd = o.enEnd;   // (entries_carried: carried with its entries)
          npat = o.npat;
          pat.Fit(npat);
          for (int j = 0; j < npat; j++)
@@ -561,13 +579,13 @@ namespace GroupStep
          return *this;
       }
    };
-   // compact_contact's record of one item (Group::CompactBegin; its fields there). Step 3a piece 3 (brief_held4.md, StaticSurfaceDesign 11.5): a held record (held set,
-   // open) is a fixed surface contact's kept state between steps and cycles (SurfaceState::held, owned there; the group binds it, SetShapeItem), built only after an event: none yet,
-   // touching changed (touch), a trial outside its reach, the ball placed or the settings reloaded (contactsystem.cpp at the bind); the ball's radius R is an input too
-   // the held read for any number of features (heldplan 3a of 2026-12-11; brief_heldA2: taken once per cycle): held, the held set (id * 4 + role in the read's node order,
-   // Shape::HeldSet: every listed feature within R + reach of c0; no count limit, its storage reused by the record), c0 and gap2 = reach^2 the ball's query centre and travel
-   // bound that cycle; H an open record's start read; heldNow: this Eval's end and mid reads were both held (counted; not the record's state)
-   // links (contact identity 2b-1 matching by adjacency, brief_cidp2b1m): the held set's links (ContactList::HeldLinks, built with held; empty where held is), read by the contacts' matching
+   // compact_contact's record of one item (Group::CompactBegin; its fields there): a fixed surface contact's or slide mesh's kept state (SurfaceState::held, owned there; the
+   // group binds it, SetShapeItem, and empties its set there: one set per item per cycle, StepListDesign 9), else the group's own. The item's state, set at every attempt's
+   // start: on (pressed and touching at the start: its reads over the set), open, openEnd, touch, R, c0 and gap2 = reach^2 (the list's query centre and travel bound; an open
+   // record's: the ball's centre and its start gap^2), H an open record's start read; heldNow: this Eval's end and mid reads were both held (counted; not the record's state).
+   // The set: held, every feature of the item's search list for the cycle with its role (id * 4 + role in the read's node order, Shape::HeldSet; no count limit, its storage
+   // reused), built the first time the item presses in the cycle and kept to the cycle's end; empty: not built this cycle
+   // links (contact identity 2b-1 matching by adjacency, brief_cidp2b1m): the set's links (ContactList::HeldLinks, built with held; empty where held is), read by the contacts' matching
    // a hinge side (brief_wireB; Shape::HeldWire): c0 and the held set in its body frame (RestCentre), its table's feature ids and roles (CoreSurf::HeldSetReach)
    struct CompactRec { bool on = false, open = false, openEnd = false, touch = false, heldNow = false; Hit H; V3 c0; double gap2 = 0.0, R = 0.0; std::vector<int> held; std::vector<std::pair<int, int>> links; };
    // peak_slope (plan runs/2026-11-22-per-peak 2.5a): the merged depth's Hessian for a level form of peaks and passes, e = s25^0.4, s25 = sum s_i d_i^2.5:
@@ -949,6 +967,13 @@ namespace GroupStep
       // entriesOnePlace ([Contact] entries_one_place, piece S2; CoreSurf::g_entriesOnePlace the same key): each part item's cycle list is built before the step's start
       // reads it (CycleListsNow), so every step start takes this cycle's list; false = built at the attempt only (bb248603b)
       bool entriesOnePlace = true;
+      // entriesCarried ([Contact] entries_carried, piece S3, StepListDesign 3d, 5): the touch check (TouchEnd) takes a listed piece's end gap as its true distance at the solve's
+      // end (EndMeasure: the step-start entry code at the end centre and pose from the end read, once per item it checks per solve, over the held set where a held record
+      // stands at the end, else the cycle's list; matched by the piece's id; no touch where its nearest point is not its own there). Gaps are measured at two points only
+      // (StepListDesign 3d): a solve's end (the touch check; when the solve is kept, Accept measures at that same end every written item the touch check did not, a held
+      // record's over its held set) and a cycle's start; the kept measure is carried in the written result (Hit::enEnd), which the next step's start takes, measuring
+      // nothing (counted, PieceStats; a start that measures anyway is a fault: one WARN per route); false = 3b3e23406's path
+      bool entriesCarried = true;
       // hitEvent ([Contact] hit_event; runs/2026-11-23-long-step/design.md 3.11 F1-F4): a predicted touch ends the group step at gap 0 (ChooseStep, TouchEnd); its hit is stepped
       // through as an event (EventRun: the whole group at tc / hitPoints per point, no step choice inside, a touch inside landed on its point and joined) until every member is open
       // or lasting; hit or lasting judged only at touches and event ends (JudgeItem); an open contact sets a step only by its predicted touch, a closed one by no clock.
@@ -3389,9 +3414,9 @@ namespace GroupStep
          joinStamp = stamp;   // (reads piece 1: the counters' reason)
          return k0;
       }
-      // the owner's mid-step join, after each attempt: the number of shapes it added (> 0: the attempt runs again); allow false (past kJoinRounds): add none, -1 if one is waiting.
-      // Unset: none (every use but the contact system's islands)
-      std::function<int(bool)> midJoin;
+      // the owner's mid-step join, after each attempt: the number of shapes it added (> 0: the attempt runs again); allow false (past kJoinRounds): add none, -1 if one is waiting;
+      // solved: the attempt converged (only then its end is checked against the balls' reach). Unset: none (every use but the contact system's islands)
+      std::function<int(bool, bool)> midJoin;
       // the owner's check of each accepted ball position (a step's kept centre: the energy reach's fault test), with the ball's Ball::finderQ; called only when both are set
       void (*acceptedAt)(void *q, const V3 &c) = nullptr;
       // the move of ball i in the current attempt (its centre's displacement over the step), m
@@ -5523,6 +5548,7 @@ namespace GroupStep
          stopLines = 0;
          FILE *const pf = PhaseFile();
          struct CycOff { bool &f; explicit CycOff(bool &b) : f(b) {} ~CycOff() { f = false; } } cycOff(cycOn);   // part finder: the cycle's lists end with it
+         cycFresh = true;   // (entries_carried: no step kept yet this cycle)
          FinderCycleStart(dt);
          SkipCycleStart();
          stopInside = false;
@@ -5742,6 +5768,12 @@ namespace GroupStep
          Hit hp;
          if (held != nullptr)
             cpP[k] = held;
+         {
+            CompactRec &r = Rec(k);   // one set per item per cycle (StepListDesign 9b): the cycle's set is built from this cycle's list, the first time the item presses
+            r.on = r.open = r.openEnd = false;
+            r.held.clear();
+            r.links.clear();
+         }
          it.xi = xi;
          it.sm = sm != nullptr ? *sm : RubberContact::SlipMem();
          it.ra = ra;
@@ -5751,9 +5783,7 @@ namespace GroupStep
             SeedStart(k, hp);
             readStats.taken[ReadStats::kSetShape]++;
          }
-         else if (HeldStart(k, hp, true))   // step 3a piece 3: its held record's read (counted by HeldStart)
-            ;
-         else
+         else   // (the cycle's start read: over this cycle's list, the item's set)
          {
             Probe(it, ball, hp, false);
             readStats.probed[ReadStats::kSetShape]++;
@@ -5917,26 +5947,14 @@ namespace GroupStep
             cpOwn.resize((size_t)ni);
          return cpOwn[(size_t)k];
       }
-      // step 3a piece 3: a held record (open never: built per step) stands at ball positions bs: on, its item's touch state and ball radius those it was built with, the ball's
-      // query this cycle the one it was taken from (brief_heldA2: once per cycle) and the centre within its reach (|c - c0| < reach: the same one comparison as its reads).
-      // why (optional, where it does not stand): 1 a new cycle's query, 2 touch or radius changed, 3 the centre outside the reach
-      bool HeldKeep(const int k, const CompactRec &r, const Ball *bs, int *const why = nullptr) const
+      // a pressed record's read over its set stands at ball positions bs: on (pressed and touching at its attempt's start; open never: built per step), its set built this cycle
+      // (the set is the cycle's: one per item per cycle, StepListDesign 9) and the centre within the list's reach (|c - c0| < reach: the same one comparison as its reads)
+      bool HeldKeep(const int k, const CompactRec &r, const Ball *bs) const
       {
          if (!r.on || r.open || r.held.empty())   // (lead review of phase 1: an open record is built again at every step's start from its fresh read, held2's rule:
             return false;                         // touch prediction reads its gap's value there, so that read stays a full read)
-         const Item &it = item[k];
-         int w = 0;
-         V3 qc;
-         double qr = 0.0;
-         if (it.touching != r.touch || bs[it.a].R != r.R)
-            w = 2;
-         else if (!shape[it.s]->HeldQuery(qc, qr, HeldList(k)) || !(qc.x == r.c0.x && qc.y == r.c0.y && qc.z == r.c0.z) || !(qr * qr == r.gap2))
-            w = 1;
-         else if (const V3 a = HeldC(it, bs[it.a].c, nullptr) - r.c0; !(a.Dot(a) < r.gap2))
-            w = 3;
-         if (why != nullptr)
-            *why = w;
-         return w == 0;
+         const V3 a = HeldC(item[k], bs[item[k].a].c, nullptr) - r.c0;
+         return a.Dot(a) < r.gap2;
       }
       // brief_heldC: item k's cycle list (a slide mesh's held query: CycleList's, this cycle's), null none (not built this cycle, a fixed surface or a ball pair)
       const NearList *HeldList(const int k) const
@@ -5979,32 +5997,27 @@ namespace GroupStep
          if (was == 0 || (c ^ was) > was)
             PLOGI << "compact_contact: " << c << " " << what << " (table time " << ms << " ms)";
       }
-      // compact_contact: item k's record from its start read h0 (fromNow: the step-start read with the other pieces' entries): open (below) or held: a fixed surface touching
-      // and pressed at the start (any patches and pieces; no union, no columns), its held set for the cycle from the surface (Shape::HeldSet: every listed feature within R +
-      // the cycle's travel bound of the ball's query centre), kept while the cycle's query and the touch stand (HeldKeep). The check mode tests every read against today's (VPX_COMPACT_CHECK)
+      // compact_contact: item k's record at an attempt's start from its start read h0 (fromNow: the step-start read with the other pieces' entries): its state open (below)
+      // or pressed: a fixed surface or slide mesh touching and pressed at the start (any patches and pieces; no union, no columns), read over its set for the cycle (one per item
+      // per cycle, StepListDesign 9: Shape::HeldSet, every feature of its search list with its role, built the first time it presses in the cycle and kept to the cycle's
+      // end; a touch or release changes the state, never the set). The state stands while the read stands (HeldKeep) and the touch state is the one it was set with. The
+      // check mode tests every read against today's (VPX_COMPACT_CHECK)
       void CompactBegin(const int k, const Hit &h0, const bool fromNow)
       {
          CompactRec &r = Rec(k);
          const Item &it = item[k];
-         static std::atomic<long long> nKept { 0 }, nEnd { 0 }, nCyc { 0 }, nOut { 0 }, nBuilt { 0 }, nList { 0 }, nFeat { 0 }, nNone { 0 };
-         int why = 0;
-         if (set.compactContact && HeldKeep(k, r, ball, &why))   // step 3a piece 3: a held record carried over (no event since it was built): kept, not built again
+         static std::atomic<long long> nKept { 0 }, nEnd { 0 }, nBuilt { 0 }, nList { 0 }, nFeat { 0 }, nNone { 0 };
+         if (set.compactContact && HeldKeep(k, r, ball) && it.touching == r.touch)   // the state stands: nothing to set
          {
-            CpCount(nKept, 1, "held records carried over at an attempt's start (step 3a piece 3)", pfMs);
+            CpCount(nKept, 1, "pressed records standing at an attempt's start", pfMs);
             return;
          }
          if (r.on && !r.open)
-            CpCount(why == 1 ? nCyc : why == 3 ? nOut : nEnd, 1,
-                    why == 1   ? "held records ended at an attempt's start by a new cycle's query (taken again once per cycle)"
-                    : why == 3 ? "held records ended at an attempt's start with the ball outside its cycle's reach (a fault of the reach bound; target 0)"
-                               : "held records ended at an attempt's start (touch changed, ball radius changed)",
-                    pfMs);
+            CpCount(nEnd, 1, "pressed records whose state changed at an attempt's start (touch, or the centre outside the reach: its set kept)", pfMs);
          r.on = false;
          r.open = false;
-         r.openEnd = false;   // (every field a record is hashed by is set at every build, none left from an earlier record: brief_snap.md item 1)
+         r.openEnd = false;   // (every field a record is hashed by is set at every attempt, none left from an earlier state: brief_snap.md item 1)
          r.heldNow = false;
-         r.held.clear();
-         r.links.clear();
          r.touch = it.touching;
          r.R = ball[it.a].R;
          if (!set.compactContact || !fromNow)
@@ -6039,26 +6052,38 @@ namespace GroupStep
             return;
          if (!(h0.delta > 0.0))
             return;
-         // brief_heldA2: the set for the cycle, every listed feature within R + reach of the ball's query centre c0 (reach: the cycle's travel bound); the ball within it.
-         // brief_heldC: a slide mesh's from its cycle list (its rest frame; reach widened by the part's own slide move in the cycle, lbMove)
+         // the item's set (StepListDesign 9b-9c): its search's list for the cycle (a fixed mesh's finder list: c0 its query centre, reach its travel bound; a slide mesh's or
+         // hinge side's cycle list, its rest or body frame, reach with the part's own move in the cycle), its roles, humps and links built here the first time the item
+         // presses in the cycle (held empty: not built yet; SetShapeItem and a list remade inside the cycle empty it), kept to the cycle's end. The ball within the reach.
          V3 c0;
          double reach = 0.0;
-         ContactList::HeldLinks().clear();   // (contact identity 2b-1: a fixed surface's held set writes its links)
-         const int nl = shape[it.s]->HeldSet(r.held, c0, reach, HeldList(k));
-         const V3 a = HeldC(it, ball[it.a].c, nullptr) - c0;
-         if (nl < 0 || r.held.empty() || !(a.Dot(a) < reach * reach))
+         if (r.held.empty())
          {
-            r.held.clear();
-            CpCount(nNone, 1, "held records not built (no list, none in reach, or the ball outside its cycle's reach)", pfMs);
+            ContactList::HeldLinks().clear();   // (contact identity 2b-1: the set writes its links)
+            const int nl = shape[it.s]->HeldSet(r.held, c0, reach, HeldList(k));
+            if (nl < 0 || r.held.empty())
+            {
+               r.held.clear();
+               CpCount(nNone, 1, "pressed records with no set (no list, or nothing in it)", pfMs);
+               return;
+            }
+            r.links.assign(ContactList::HeldLinks().begin(), ContactList::HeldLinks().end());
+            pieceStats.setBuilt++;
+            CpCount(nBuilt, 1, "item sets built (roles, humps, links: once per item per cycle)", pfMs);
+            CpCount(nList, nl, "listed features of the object at the set builds (sum)", pfMs);
+            CpCount(nFeat, (long long)r.held.size(), "features in the sets built (sum, humps included)", pfMs);
+         }
+         else if (!shape[it.s]->HeldQuery(c0, reach, HeldList(k)))   // (the set's list: its query centre and reach, unchanged inside the cycle)
+            return;
+         const V3 a = HeldC(it, ball[it.a].c, nullptr) - c0;
+         if (!(a.Dot(a) < reach * reach))
+         {
+            CpCount(nNone, 1, "pressed records not on: the ball outside its list's reach at an attempt's start (a fault of the reach bound)", pfMs);
             return;
          }
          r.on = true;
          r.c0 = c0;
          r.gap2 = reach * reach;
-         r.links.assign(ContactList::HeldLinks().begin(), ContactList::HeldLinks().end());
-         CpCount(nBuilt, 1, "held records built (open: built per step, not counted)", pfMs);
-         CpCount(nList, nl, "listed features of the object at the held builds (sum)", pfMs);
-         CpCount(nFeat, (long long)r.held.size(), "held features in the records built (sum, humps included)", pfMs);
       }
       // a probe's resets of a kept and reused hit (Probe's, and the held read's before it writes)
       static void ProbeClear(Hit &hp)
@@ -6098,43 +6123,33 @@ namespace GroupStep
             part[shape[it.s]->part]->nearNow = nullptr;
          shape[it.s]->trial = nullptr;
          static std::atomic<long long> nRd { 0 }, nTest { 0 }, nPress { 0 };
-         CpCount(nRd, 1, "held reads (end, mid, step and cycle starts)", pfMs);
+         pieceStats.setReads++;   // (one set per item per cycle: the pressed reads and the pieces they walk)
+         pieceStats.setPieces += (long)r.held.size();
+         CpCount(nRd, 1, "held reads (end, mid and step starts)", pfMs);
          CpCount(nTest, (long long)r.held.size(), "held features tested in the held reads (sum, humps included)", pfMs);
          CpCount(nPress, on ? (long long)h.npc : 0, "held features pressing in the held reads (sum of pieces, humps included)", pfMs);
          return on ? 1 : 2;
       }
       // the check class of a held read h: 0 one piece, 2 several pieces in one patch, 3 several patches (1: open)
       static int HeldClass(const Hit &h) { return h.npat > 1 ? 3 : h.npc > 1 ? 2 : 0; }
-      // step 3a piece 3 (brief_held4.md): item k's read at the positions now (a step's start, SlowForces; the cycle's start, SetShapeItem: anyTouch, its touch state not set yet) IS
-      // its held record's read while the record stands (HeldKeep; the cycle's start: the last cycle's record, its set exact within its reach): no full read. Heldplan piece B
-      // (brief_heldA2): every record, a step start's entries over its held set (Shape::HeldStartEntries); the cycle start's read writes none (as Probe's). An open item's start read
-      // stays a read (touch prediction reads its gap's value). False: none, today's read
-      bool HeldStart(const int k, Hit &h, const bool anyTouch = false) const
+      // step 3a piece 3 (brief_held4.md): item k's read at a step's start (SlowForces) IS its pressed record's read over its set while that stands (HeldKeep): no full read.
+      // Heldplan piece B (brief_heldA2): its step start's entries over the set (Shape::HeldStartEntries). An open item's start read stays a read (touch prediction reads its
+      // gap's value). The cycle's start reads in full (SetShapeItem: the set is not built yet). False: none, today's read
+      bool HeldStart(const int k, Hit &h) const
       {
          if (!set.compactContact)
             return false;
-         CompactRec &r = Rec(k);
-         if (!r.on || r.open)
-            return false;
-         const Item &it = item[k];
-         if (anyTouch)   // (the cycle's start: the touch state comes from this read; the record's radius makes its depth's sign the full read's)
-         {
-            if (ball[it.a].R != r.R)
-               return false;
-            const V3 a = HeldC(it, ball[it.a].c, nullptr) - r.c0;
-            if (!(a.Dot(a) < r.gap2))
-               return false;
-         }
-         else if (!HeldKeep(k, r, ball))
+         const CompactRec &r = Rec(k);
+         if (!HeldKeep(k, r, ball))
             return false;
          if (CompactRead(k, ball, h) != 1)
             return false;
          static std::atomic<long long> nStart { 0 };
-         CpCount(nStart, 1, "held start reads (step 3a piece 3; cycle starts and step starts)", pfMs);
-         if (!anyTouch)
-            shape[it.s]->HeldStartEntries(ball[it.a].c, ball[it.a].R, r.held, h);
+         CpCount(nStart, 1, "held start reads (step starts)", pfMs);
+         const Item &it = item[k];
+         shape[it.s]->HeldStartEntries(ball[it.a].c, ball[it.a].R, r.held, h);
          if (CompactCheckOn())
-            CompactCheck(it, ball, h, anyTouch ? "cycle start" : "step start", HeldClass(h), !anyTouch);
+            CompactCheck(it, ball, h, "step start", HeldClass(h), true);
          return true;
       }
       // heldplan piece B (brief_heldA2): item k's step-start entries from its written result h over its held set (the record standing at the positions now: HeldKeep), in place
@@ -6749,16 +6764,31 @@ namespace GroupStep
             const NearList *const sl = it.b < 0 ? HeldList(k) : nullptr;   // (entries_one_place: a part's step-start entries over this cycle's list of the item; null: the whole shape)
             if (it.b < 0)
                shape[it.s]->startList = sl;
+            const int whyS = it.b < 0 && set.entriesCarried ? WhyNotWritten(k) : -1;   // (entries_carried: this start's route, counted below)
             if (const Hit *const w = Written(k, ReadStats::kStepStart))   // reads piece 1: the last Accept's written result, its step-start entries built from it (no probe)
             {
                hp = *w;
-               if (it.b < 0 && !HeldEntries(k, hp))   // (heldplan piece B: a held record standing here: its entries over its held set)
-                  shape[it.s]->StartEntries(ball[it.a].c, ball[it.a].R, hp);
+               if (it.b < 0 && hp.enEnd && !cycFresh)   // (entries_carried: the kept end's measure inside the cycle: nothing measured again; a cycle's start measures over its new set)
+                  pieceStats.carList++;
+               else
+               {
+                  if (whyS >= 0)
+                     CarriedStartBuilt(whyS);
+                  if (it.b < 0 && !HeldEntries(k, hp))   // (heldplan piece B: a held record standing here: its entries over its held set)
+                     shape[it.s]->StartEntries(ball[it.a].c, ball[it.a].R, hp);
+               }
             }
-            else if (HeldStart(k, hp))   // step 3a piece 3: a held record standing here: its read and its entries over its held set (counted by HeldStart)
-               ;
             else
-               Probe(it, ball, hp, false, true);   // (the step-start probe: a static surface's entries, step pieces)
+            {
+               if (HeldStart(k, hp))   // step 3a piece 3: a held record standing here: its read and its entries over its held set (counted by HeldStart)
+                  ;
+               else
+                  Probe(it, ball, hp, false, true);   // (the step-start probe: a static surface's entries, step pieces)
+               if (whyS >= 0 && (cycFresh || hp.ne > 0))
+                  CarriedStartBuilt(whyS);
+               else if (whyS >= 0)
+                  pieceStats.notRead[whyS & 15]++;   // (a start that read but built no entry: nothing in its list)
+            }
             if (it.b < 0)
                shape[it.s]->startList = nullptr;
             if (it.touching && hp.delta > 0.0)
@@ -7241,6 +7271,92 @@ namespace GroupStep
          return -1.0;
       }
 
+      // entries_carried (piece S3, StepListDesign 3d): entry e0 of item k (its step-start list, hNow[k]) at this solve's end: its piece's true gap gEnd, by the step-start
+      // entry code (Shape::StartEntries over this cycle's list, in its end measure, RubberContact::g_entriesEndAll: every piece whose nearest point is its own, pressed or not, its
+      // signed depth) at the ball's end centre c1, a moving part at its solved end pose (the solve's coordinates, as SetTrials), with the start read's pressed pieces, passes and
+      // seg (the entry's role as at the start: a ridge measured as a ridge), matched by the piece's id. Built once per item per solve (endSerial). False: the piece's nearest
+      // point is not its own at the end (not a separate press there: no touch from it)
+      bool EndEntryGap(const int k, const HitEntry &e0, const V3 &c1, double &gEnd)
+      {
+         const Hit &s = EndMeasure(k, c1);
+         for (int j = 0; j < s.ne; j++)
+            if (s.en[j].id == e0.id)
+            {
+               gEnd = -s.en[j].d;
+               return true;
+            }
+         return false;
+      }
+      // entries_carried (piece S3 round 2, StepListDesign 3d, user 2026-12-16: 'each listed piece's gap measured once per step, at the step's end, by the touch check; the
+      // next step starts from that number'): item k's end measure for this solve (endSerial), built once: from this Eval's end read when it wrote one (its pressed pieces,
+      // ridges and passes: the read the next step reuses; endEv = evalSerial, the measure Accept carries), else from the step-start read (a far item: checked, never carried)
+      const Hit &EndMeasure(const int k, const V3 &c1)
+      {
+         if (endSer.size() < (size_t)ni)
+         {
+            endSer.resize((size_t)ni, -1);
+            endEv.resize((size_t)ni, -1);
+            hEndS.resize((size_t)ni);
+         }
+         Hit &s = hEndS[(size_t)k];
+         if (endSer[(size_t)k] != endSerial)
+         {
+            const Item &it = item[k];
+            const Shape *const sh = shape[it.s];
+            const bool wr = wEv[k] == evalSerial && rdWhy[k] == ReadStats::kOk;
+            s = wr ? hW[k] : hNow[k];
+            s.ne = 0;
+            endEv[(size_t)k] = wr ? evalSerial : -1;
+            if (sh->part >= 0)
+            {
+               if (qTe.size() < (size_t)nCoord)
+                  qTe.resize((size_t)nCoord);
+               for (int c = 0; c < nCoord; c++)
+                  qTe[(size_t)c] = cUnk[c] >= 0 ? x[cUnk[c]] : ci[c].given;
+               sh->trial = qTe.data() + coordOff[sh->part];
+            }
+            sh->startList = HeldList(k);   // (over the item's set: its cycle list, a fixed surface's finder list)
+            RubberContact::g_entriesEndAll = true;
+            sh->StartEntries(c1, ball[it.a].R, s);
+            RubberContact::g_entriesEndAll = false;
+            sh->startList = nullptr;
+            sh->trial = nullptr;
+            endSer[(size_t)k] = endSerial;
+            pieceStats.endMeasures++;
+         }
+         return s;
+      }
+      std::vector<long> endSer;   // (EndEntryGap: the solve each item's end measure belongs to; grown with the items, no allocation once grown)
+      std::vector<long long> endEv;   // (EndMeasure: the Eval whose end read the measure was built from, -1 the step-start read's: Accept carries only this Eval's)
+      // entries_carried: the route of item k's step start (ReadStats::Why, kOk: its written result; Written's test, uncounted)
+      int WhyNotWritten(const int k) const
+      {
+         if (wSt[k] != stamp)
+            return stamp == energyStamp ? ReadStats::kEnergy : stamp == joinStamp ? ReadStats::kJoinStamp : ReadStats::kNoAccept;
+         return wOk[k];
+      }
+      // entries_carried: a step start that measured its gaps: at a cycle's start (no step kept yet this cycle) counted as the cycle's (a kept read's: cycKept; none: cycNew),
+      // else a fault of StepListDesign 3d (anyway[why]; one WARN per route)
+      void CarriedStartBuilt(const int why) const
+      {
+         if (cycFresh)
+         {
+            (why == ReadStats::kOk ? pieceStats.cycKept : pieceStats.cycNew)++;
+            return;
+         }
+         pieceStats.anyway[why & 15]++;
+         static bool warned[16] = {};
+         if (!warned[why & 15])
+         {
+            warned[why & 15] = true;
+            PLOGW << "entries_carried: a step start measured its gaps (route why " << why << ": 0 a written result not carried, ReadStats::Why otherwise), StepListDesign 3d";
+         }
+      }
+      bool cycFresh = true;   // (entries_carried: no step kept yet this cycle (StepsOver sets, Accept clears): a step start's measure is the cycle start's)
+      std::vector<Hit> hEndS;     // (EndEntryGap: each item's end measure)
+      std::vector<double> qTe;    // (EndEntryGap: the solve's end coordinates, as SetTrials writes qEnd)
+      long endSerial = 0;
+
       // touch_predict, the step's end (design 2.3 AMENDED 2026-11-23: ball touches take 3.8c-d's go-back, one rule with stops), after a solve of length h (the step was asked
       // for hTry). stage 0: checking; 1: the net taken (its solves only traced); 2: done. Per prediction: past at the end (touching), or not past and the Hermite cubic of the
       // solved gap (start gap and rate, end gap and rate) below 0 inside the step (a crossing that came back): go back, a re-solve at the cubic's first root aimed
@@ -7271,6 +7387,7 @@ namespace GroupStep
          const bool ev = EvOn();
          evNew.clear();   // (hit_event: this solve's touches; kept only if the step is accepted on it)
          evDisarm = -1;
+         endSerial++;   // (entries_carried: this solve's end measures, EndEntryGap: only the items it checks; Accept measures the rest of a kept solve at the same end)
          const bool counting = stage == 0 && !tpCounted && tpSet >= 0 && hTry == tpH;
          double hBack = std::numeric_limits<double>::infinity(), hNet = hBack, setG = 0.0, setV = 0.0, setD = 0.0;
          bool anyPast = false, anyBack = false, dipBack = false;
@@ -7306,7 +7423,31 @@ namespace GroupStep
             const double d1 = farNow[p.k] ? -1.0 : ie[p.k].d1;
             // the end gap: the object's (fixed or pair: the solve's end depth; a part's surface: its end probe at the part's solved end), an entry's or a term's the larger of that
             // and its own face moved along its start normal
-            const double gEnd = p.e < 0 ? -d1 : std::max(-d1, p.gap + dc.Dot(p.n) - qMove);
+            double gEnd = p.e < 0 ? -d1 : std::max(-d1, p.gap + dc.Dot(p.n) - qMove);
+            // entries_carried (piece S3, StepListDesign 3d): a listed piece's end gap is its true distance to the real piece at the end (EndEntryGap), not a flat plane's through
+            // the start's nearest point (an edge's, a corner's or a curve's could read 0 or less with nothing there); a piece whose nearest point is not its own at the end is
+            // not a separate press there: no touch from it. A pass (no piece, id -1) as before
+            if (set.entriesCarried && p.e >= 0 && p.kind != tkPair && p.e < hNow[p.k].ne && hNow[p.k].en[p.e].id >= 0)
+            {
+               double gT = 0.0;
+               const bool own = EndEntryGap(p.k, hNow[p.k].en[p.e], ball[it.a].c + dc, gT);
+               if (!own)
+               {
+                  pieceStats.endNotOwn++;
+                  if ((int)j == tpSet)
+                  {
+                     setG = std::numeric_limits<double>::infinity();
+                     setV = vEnd;
+                     setD = 0.0;
+                     if (ev && hTry == tpH)
+                        evDisarm = p.k;
+                  }
+                  continue;
+               }
+               pieceStats.endMatched++;
+               gEnd = gT;
+               pieceStats.endPast += gEnd < 0.0 ? 1 : 0;
+            }
             const bool past = gEnd < 0.0, dips = stage == 0 && !past && HermiteDips(p.gap, -p.v, gEnd, -vEnd, h);   // (past: touching at the end)
             if (ev)   // hit_event F1, F3 (paper p15j): the prediction that set the step, or one that went back, at gap <= 1e-15 m or within d (at the end's speed) and closing is
             {         // the touch (no go-back; pressed in is taken: the event's first point covers it); any other past or dipping goes back to its gap-0 crossing (Hermite,
@@ -8414,9 +8555,18 @@ namespace GroupStep
       // reads piece 4: item k's kept read from the last cycle, taken at this cycle's start: its written result at this stamp (the step's start, the books and the raise take it)
       void SeedStart(const int k, const Hit &h)
       {
-         hW[k] = h;
+         hW[k] = h;   // (entries_carried: the cycle's first step start measures its entries over the cycle's new set, SlowForces)
          wSt[k] = stamp;
          wOk[k] = ReadStats::kOk;
+      }
+      // ball ib's fixed surfaces' lists remade inside the cycle (the finder's query made again after a solved end beyond the reach, ContactSurfaceHost::FinderInsideBall; the
+      // finder counts and tells the fault): each of its fixed items' sets emptied with its list, as RemakeSet for a part's; counted as the ball's case (setRemade[0])
+      void FixedSetsRemade(const int ib)
+      {
+         pieceStats.setRemade[0]++;
+         for (int j = 0; j < ni; j++)
+            if (item[j].a == ib && item[j].b < 0 && shape[item[j].s]->part < 0)
+               RemakeSet(j);
       }
       const Hit *Written(const int k, const int caller) const
       {
@@ -8712,6 +8862,22 @@ namespace GroupStep
       // query was made). Outside: the query again from the ball's solved place, its reach ContactReachM over the cycle's length T (at least the time left from this step's start, this
       // step included, so its own middle is inside; the group does not keep the time done) from its solved speed and the acceleration over the step just solved (the end rate 2 dc / h - v); its lists rebuilt, the attempt again.
       // Then the parts' range check (group A): a part whose solved move left the range its lists were sized for takes a new range, every list on it rebuilt, the attempt again
+      // one set per item per cycle (StepListDesign 9d): a list remade inside a cycle is a fault of the reach bound (the safety net after a solved step beyond it), counted
+      // always by cause (PieceStats::setRemade) and told once per cause per table start (one WARN and one on-screen notice, DevelopmentRules 8)
+      static void SetRemade(const int cause, const char *const what)
+      {
+         pieceStats.setRemade[cause]++;
+         ContactSystem::NoticeRetired(std::string("reach bound fault: ") + what + ": its lists remade inside the cycle (counted: the group stats' item_sets remade)");
+      }
+      // item k's set emptied with its list (its roles built again from the new list the next time it presses, CompactBegin); its pressed state ends with it
+      void RemakeSet(const int k)
+      {
+         CompactRec &r = Rec(k);
+         r.held.clear();
+         r.links.clear();
+         if (!r.open)
+            r.on = false;
+      }
       bool CycleStillInside(const double *xv, const double h)
       {
          bool inside = true;
@@ -8730,9 +8896,14 @@ namespace GroupStep
             const V3 v1 = EndRate(dc, A.v, h);
             cycC0[(size_t)it.a] = A.c + dc;
             cycReach[(size_t)it.a] = ContactReachM(v1.Length(), (v1 - A.v).Length() / h, cycT);
+            SetRemade(0, "a solved step ended with a ball beyond its cycle reach");
             for (int j = 0; j < ni; j++)
                if (item[j].a == it.a && (size_t)j < cycHas.size())
+               {
                   cycHas[(size_t)j] = 0;
+                  if (item[j].b < 0 && shape[item[j].s]->part >= 0)   // (a part's cycle list is remade; a fixed surface's finder list is not)
+                     RemakeSet(j);
+               }
             nearVer++;   // (reads piece 1: a listed start read is read again)
             if (partFinderProf)
                partFinderCount[typeid(*part[shape[it.s]->part]).name()].requeries++;
@@ -8756,9 +8927,13 @@ namespace GroupStep
                E = std::max(E, cycE);   // (and never less than the cycle's feed energy)
             }
             part[p]->CycleRegrow(qe, E, cycT);
+            SetRemade(1, "a solved step ended with a part beyond its cycle range");
             for (int j = 0; j < ni; j++)
                if (item[j].b < 0 && shape[item[j].s]->part == p && (size_t)j < cycHas.size())
+               {
                   cycHas[(size_t)j] = 0;
+                  RemakeSet(j);
+               }
             nearVer++;   // (reads piece 1: a listed start read is read again)
             if (partFinderProf)
                partFinderCount[typeid(*part[p]).name()].rangeRuns++;
@@ -10526,7 +10701,10 @@ namespace GroupStep
                wEv[k] = evalSerial;
                rdWhy[k] = why;
                if (why == ReadStats::kOk)
+               {
                   hW[k] = h1;
+                  hW[k].enEnd = false;   // (entries_carried: its entries are built at Accept, once this Eval's end is the step's)
+               }
             }
             EpLap(epOpen);
             const double d0 = d0s[k], d1 = h1.delta, dm = hm.delta;
@@ -13326,7 +13504,7 @@ namespace GroupStep
                return false;
             farOff = false;
             const bool ok0 = SolveOnce(h);
-            Joined();   // (joined as skipped contacts; a failed attempt halves the step with them in)
+            Joined(ok0);   // (joined as skipped contacts; a failed attempt halves the step with them in)
             if (!ok0 || stopInside)
                return false;
             bool again = false;
@@ -13341,7 +13519,7 @@ namespace GroupStep
                   const bool ok = SolveOnce(h);
                   farOff = false;
                   timedRerun(t0);
-                  const bool joinedNow = Joined();
+                  const bool joinedNow = Joined(ok);
                   if (stopInside)
                      return false;
                   if (joinedNow)
@@ -13358,7 +13536,7 @@ namespace GroupStep
                   again = true;
                   break;
                }
-               const bool joinedNow = Joined();
+               const bool joinedNow = Joined(true);   // (the converged attempt's end)
                if (stopInside)
                   return false;
                if (!joinedNow)
@@ -13369,18 +13547,19 @@ namespace GroupStep
                continue;
          }
       }
-      // shared_finder re-engage: the owner's join after an attempt (midJoin); true = a shape was added, run the attempt again. Bounded per step (kJoinRounds): past it, a fault logged once per table use
-      bool Joined()
+      // shared_finder re-engage: the owner's join after an attempt (midJoin); true = a shape was added, run the attempt again. Bounded per step (kJoinRounds): past it, a fault logged once per table use.
+      // solved: the attempt converged (its end is checked against each ball's reach; a failed attempt's is not: its x is a leftover trial)
+      bool Joined(const bool solved)
       {
          if (!midJoin)
             return false;
          if (joinRounds >= kJoinRounds)
          {
-            if (midJoin(false) < 0)
+            if (midJoin(false, solved) < 0)
                joinCapHit++;   // (the owner logs it as a fault after the cycle's steps)
             return false;
          }
-         if (midJoin(true) <= 0)
+         if (midJoin(true, solved) <= 0)
             return false;
          joinRounds++;
          return true;
@@ -13528,7 +13707,9 @@ namespace GroupStep
             touchStats.evRound++;
             const long guessBefore = edAttGuess;
             guessSwitchNow = set.frictionEdge && set.edgeGuessSwitch && round == 1;   // (edge_guess_switch: round 1's Eval, at the first guess, only)
+            const long outBefore = RubberContact::g_trialOut;   // (StepListDesign 9d: a trial point of this Eval beyond a ball's energy reach, counted by the finder's inside check)
             bool evOk = Eval(h, x, Res, J, trialCached);
+            pieceStats.trialOut += RubberContact::g_trialOut != outBefore ? 1 : 0;   // (counted only: the trial is read with the cycle's list as it is)
             guessSwitchNow = false;
             if (evOk && jacNow != 0 && edAttGuess > guessBefore)   // (VPX_GROUP_JAC_MODE only: the differences were of the grip law; again on the switched law, then this Eval again)
             {
@@ -14505,6 +14686,44 @@ namespace GroupStep
             HistoryKeep(h, histS0, histBk0);
          if (hist)
             histClock += h;
+         // entries_carried (piece S3 round 3, StepListDesign 3d: gaps measured at a solve's end and a cycle's start only). The kept solve's end: each written item's
+         // entries (the pieces a step-start list keeps: unpressed, not in the answer) are the touch check's measure of this solve (over the item's set: its search's list
+         // for the cycle); every other written item is measured here, at that same end (the balls and parts are at the step's end: the step-start entry code as the next
+         // start would run it). The next step's start inside the cycle takes them as they are (SlowForces); a cycle's start measures over its new set. Not carried: a
+         // written result not kOk (a far or frozen item, an open held record: the start's own read, counted there)
+         for (int k = 0; set.entriesCarried && k < ni; k++)
+         {
+            const Item &it = item[k];
+            if (it.b >= 0 || it.s < 0 || shape[it.s] == nullptr || wSt[k] != stamp)
+               continue;
+            if (wOk[k] != ReadStats::kOk)
+            {
+               pieceStats.notOk[(int)wOk[k] & 15]++;
+               continue;
+            }
+            Hit &w = hW[k];
+            if ((size_t)k < endSer.size() && endSer[(size_t)k] == endSerial && endEv[(size_t)k] == evalSerial)
+            {
+               const Hit &s = hEndS[(size_t)k];
+               w.ne = 0;
+               for (int j = 0; j < s.ne; j++)
+                  if (s.en[j].keep)
+                  {
+                     w.en.Fit(w.ne + 1);
+                     w.en[w.ne++] = s.en[j];
+                  }
+               pieceStats.endTouch++;
+            }
+            else
+            {
+               pieceStats.endKept++;
+               shape[it.s]->startList = HeldList(k);   // (over the item's set: its cycle list, a fixed surface's finder list)
+               shape[it.s]->StartEntries(ball[it.a].c, ball[it.a].R, w);
+               shape[it.s]->startList = nullptr;
+            }
+            w.enEnd = true;
+         }
+         cycFresh = false;
       }
    };
 

@@ -227,7 +227,9 @@ namespace
       std::unordered_map<const HitBall *, FinderBallQ> balls;   // node-based: an item's pointer to its ball's query stays valid as balls are added
       uint64_t cycle = 0, queries = 0, noPrev = 0, objsFound = 0, facesFound = 0, qCycles = 0, reqCycles = 0, reqTotal = 0;
       uint64_t queriesAt = 0, reqNewObj = 0;   // P2b: queries with no cycle bookkeeping (FinderQueryAt); objects a re-query found that were not among the ball's surfaces
-      uint64_t trialReq = 0, acceptedOut = 0;   // energy queries: re-queries at a solver trial point (FinderInsideQ, not a fault); accepted positions outside the bound (FinderAccepted, faults)
+      // energy queries: solver trial points outside the bound (FinderInsideQ: counted only, read with the cycle's list, never re-queried); converged attempt ends outside it
+      // (FinderInsideQ, faults: re-queried as the safety net when beyond the query's extent too); accepted positions outside the bound (FinderAccepted, faults)
+      uint64_t trialOut = 0, endOut = 0, acceptedOut = 0;
       int reqWorst = 0;
       FinderHist qNs, qObjNs;          // query time per ball-cycle; per ball-cycle and object found
       uint32_t nextTotalsMs = 0;
@@ -248,7 +250,7 @@ namespace
          balls.clear();
          cycle = queries = noPrev = objsFound = facesFound = qCycles = reqCycles = reqTotal = 0;
          queriesAt = reqNewObj = 0;
-         trialReq = acceptedOut = 0;
+         trialOut = endOut = acceptedOut = 0;
          reqWorst = 0;
          qNs = FinderHist();
          qObjNs = FinderHist();
@@ -1033,17 +1035,24 @@ namespace
          return it != pressed.end() && it->first == f ? it->second : -1;
       };
       const auto regionHolds = [&](const int r) { return r >= 0 && CoreSurf::RegionHolds(o, r, c); };
+      // entries_carried (piece S3): the touch check's end measure (g_entriesEndAll) keeps every piece whose nearest point is its own, pressed (depth > 0) or in the answer
+      // (keep false), each with its signed depth by the same formula; the step-start list (all false) only the unpressed ones not in the answer
+      const bool all = RubberContact::g_entriesEndAll;
       const auto one = [&](const int i) {
-         if (i == segF || patchOf(i) >= 0 || ft.Dead(i))
+         if (ft.Dead(i))
             return;   // (surface bundle B: a dead polygon edge or corner: a curved feature takes it)
+         const bool inAns = i == segF || patchOf(i) >= 0;
+         if (inAns && !all)
+            return;
+         const auto put = [&](const double d, const V3 &n) { out.push_back({ d, n, i, !inAns && !(d > 0.0) }); };
          if (i < NR)
          {
             const CoreSurf::Region &rg = ft.regions[i];
             const double h = rg.n.Dot(c) - rg.d, d = std::abs(h);
             const double S = R + ft.Round(i);   // (build 3: a rounded region's reach, a hinge plate's; S == R bit for bit at rounding 0)
-            if (S - d > 0.0 || d <= 1e-12 || (q != nullptr && std::abs(rg.n.Dot(q->c0) - rg.d) - R > q->ext) || !CoreSurf::RegionHolds(o, i, c))
+            if ((S - d > 0.0 && !all) || d <= 1e-12 || (q != nullptr && std::abs(rg.n.Dot(q->c0) - rg.d) - R > q->ext) || !CoreSurf::RegionHolds(o, i, c))
                return;   // (pressed: in the answer; the centre on its plane: no normal; out of the query's reach; its foot outside it: an edge or a corner holds the nearest point)
-            out.push_back({ S - d, h < 0.0 ? rg.n * -1.0 : rg.n });
+            put(S - d, h < 0.0 ? rg.n * -1.0 : rg.n);
          }
          else if (i < NR + NE)
          {
@@ -1057,33 +1066,33 @@ namespace
             const int pa = patchOf(ef.ra), pb = ef.rb >= 0 ? patchOf(ef.rb) : -1;
             if (pa >= 0 && pb >= 0 && pa != pb)   // a ridge: unpressed between two pressed patches, its gap from R
             {
-               if (dist > 1e-12 && dist > S)
-                  out.push_back({ S - dist, dv / dist });
+               if (dist > 1e-12 && (dist > S || all))
+                  put(S - dist, dv / dist);
                return;
             }
             const V3 ab = b - a;
             const double ab2 = ab.Dot(ab), t = ab2 > 0.0 ? (c - a).Dot(ab) / ab2 : -1.0;
-            if (t < 0.0 || t > 1.0 || S - dist > 0.0 || dist <= 1e-12
+            if (t < 0.0 || t > 1.0 || (S - dist > 0.0 && !all) || dist <= 1e-12
                 || (ef.ra >= 0 && (dv.Dot(L.tA[i - NR]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[i - NR]) > 0.0) || (L.gEdge[i - NR] >= 0 && dv.Dot(L.tG[i - NR]) > 0.0))))
                return;   // (its foot off its segment, pressed, or c outside its normal cone; piece 5a: or on a groove's side; build 1: a free line (no region) has no cone)
-            out.push_back({ S - dist, dv / dist });
+            put(S - dist, dv / dist);
          }
          else if (i >= ft.CurveBase())   // surface bundle B: a curved feature where c's foot is on it and c in its normal cone, not pressed: its gap and normal
          {
             RubberContact::CurveFoot cf;
             const double S = R + ft.Round(i);   // (P2c: a rounded curve's reach, the foot moved out by its rounding; S == R bit for bit at rounding 0)
-            if (!RubberContact::CurveFootOf(ft.curves[i - ft.CurveBase()], c, cf) || !cf.cone || S - cf.f > 0.0 || cf.f <= 1e-12)
+            if (!RubberContact::CurveFootOf(ft.curves[i - ft.CurveBase()], c, cf) || !cf.cone || (S - cf.f > 0.0 && !all) || cf.f <= 1e-12)
                return;
-            out.push_back({ S - cf.f, cf.n });
+            put(S - cf.f, cf.n);
          }
          else if (i >= ft.GrooveBase())   // piece 5a: a groove where it holds c and does not press: its gap and normal (toward the axis)
          {
             const CoreSurf::GrooveFeat &g = ft.grooves[i - ft.GrooveBase()];
             double s, rho;
             V3 m;
-            if (!g.Foot(c, s, rho, m) || !g.HoldsAt(s, m) || rho + R - g.Rg > 0.0)
+            if (!g.Foot(c, s, rho, m) || !g.HoldsAt(s, m) || (rho + R - g.Rg > 0.0 && !all))
                return;
-            out.push_back({ rho + R - g.Rg, m * -1.0 });
+            put(rho + R - g.Rg, m * -1.0);
          }
          else
          {
@@ -1092,7 +1101,7 @@ namespace
             const V3 dv = c - p;   // (the cone test's direction)
             double delta, dist;
             V3 n;
-            if (!RubberContact::SphereGap(c, p, R + ft.Round(i), delta, n, dist) || delta > 0.0)   // (S = R + Round, build 1: as an edge's)
+            if (!RubberContact::SphereGap(c, p, R + ft.Round(i), delta, n, dist) || (delta > 0.0 && !all))   // (S = R + Round, build 1: as an edge's)
                return;
             for (int x = L.cOff[k]; x < L.cOff[k + 1]; x++)
             {
@@ -1103,7 +1112,7 @@ namespace
             }
             if (L.gCorner[k] >= 0 && ft.grooves[L.gCorner[k]].Holds(c))
                return;   // (piece 5a: a groove holds c)
-            out.push_back({ delta, n });
+            put(delta, n);
          }
       };
       if (list != nullptr)
@@ -1116,7 +1125,7 @@ namespace
             one(i);
       for (const RubberContact::PeakTerm &t : rs.passes)   // a pass about to let go: its depth falls at v . n
          if (t.s < 0.0 && t.d > 0.0)
-            out.push_back({ -t.d, t.n * -1.0 });
+            out.push_back({ -t.d, t.n * -1.0, -1, true });
    }
    // outward_only (StepListDesign 3 b, piece S1): a surface marked outward-only builds no list (nothing added); every other surface FeatureStepPiecesAll, today's code
    void FeatureStepPieces(const CoreSurf::Object &o, const double R, const RubberContact::V3 &c, const int seg, const RubberContact::RidgeStart &rs, const std::vector<int> *const list,
@@ -2504,7 +2513,7 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
    {
       const std::vector<int> *const list = FeatListOf(it, FinderObjIndex());
       FeatureStepPieces(CoreSurf::TheWorld().objs[m_coreObj], bs.R, c, seg, rs, list, list != nullptr ? static_cast<const FinderBallQ *>(it.finderQ) : nullptr, out);   // (a list: from that query)
-      if (FinderCheckOn())   // (piece S2 counts, diagnostics: a fixed mesh's step-start builds and those over the whole shape, no list)
+      if (FinderCheckOn() && !RubberContact::g_entriesEndAll)   // (piece S2 counts, diagnostics: a fixed mesh's step-start builds and those over the whole shape, no list)
       {
          CoreSurf::g_startBuilds[0]++;
          CoreSurf::g_startWhole[0] += list == nullptr ? 1 : 0;
@@ -3867,17 +3876,16 @@ void ContactSurfaceHost::FinderInside(const SurfaceContact &it, const RubberCont
 {
    const ContactProf::Ticks profInside(ContactProf::CD().inside);   // P3a profile (diagnostics only)
    g_relookHost = this;
-   FinderInsideQ(it.finderQ, c, move);
+   FinderInsideQ(it.finderQ, c, move, false);
 }
 
-void ContactSurfaceHost::FinderInsideBall(const HitBall *const ball, const RubberContact::V3 &c, const RubberContact::V3 &move)
+bool ContactSurfaceHost::FinderInsideBall(const HitBall *const ball, const RubberContact::V3 &c, const RubberContact::V3 &move)
 {
    if (!g_finder.on)
-      return;
+      return false;
    g_relookHost = nullptr;
    const auto f = g_finder.balls.find(ball);   // (a lookup: no allocation in the step loop)
-   if (f != g_finder.balls.end())
-      FinderInsideQ(&f->second, c, move);
+   return f != g_finder.balls.end() && FinderInsideQ(&f->second, c, move, true);
 }
 
 int ContactSurfaceHost::FinderAddsBind(const HitBall *const ball, const int *const live)
@@ -3984,7 +3992,7 @@ void ContactSurfaceHost::HeldStepPieces(const RubberContact::BallSI &bs, const S
          ids.push_back(h >> 2);
    const FinderBallQ *const q = static_cast<const FinderBallQ *>(it.finderQ);
    FeatureStepPieces(CoreSurf::TheWorld().objs[m_coreObj], bs.R, c, seg, rs, &ids, q != nullptr && g_finder.on ? q : nullptr, out);
-   if (FinderCheckOn())   // (piece S2 counts: a fixed mesh's step-start build over its held set)
+   if (FinderCheckOn() && !RubberContact::g_entriesEndAll)   // (piece S2 counts: a fixed mesh's step-start build over its held set)
       CoreSurf::g_startBuilds[0]++;
 }
 
@@ -4068,9 +4076,9 @@ void ContactSurfaceHost::FinderAccepted(void *const qv, const RubberContact::V3 
    const double room = FinderRoom(*q, k);
    if (stray - q->reach <= room)
       return;
-   g_finder.acceptedOut++;   // a fault (rule 8): the ball itself went beyond the travel its energy allows; logged with its numbers
-   static int warned = 0;
-   if (RelookTraceOn() || warned++ < 30)
+   g_finder.acceptedOut++;   // a fault (rule 8): the ball itself went beyond the travel its energy allows; told once per table start (WARN and on-screen), its numbers traced
+   ContactSystem::NoticeRetired("reach bound fault: an accepted ball position beyond its energy reach (counted: the finder's accepted positions outside it)");
+   if (RelookTraceOn())
       PLOGW << "Energy reach re-look: ball query at (" << q->c0.x * 1e3 << ", " << q->c0.y * 1e3 << ", " << q->c0.z * 1e3 << ") mm, t " << (g_pplayer != nullptr ? g_pplayer->m_time_msec : 0u)
             << " ms, stage " << ContactProf::StageCur() << ": the ball (an accepted position) is " << stray * 1e3 << " mm from where it started, its travel bound " << q->reach * 1e3
             << " mm (query " << q->ext * 1e3 << " mm), rounding room " << room * 1e3 << " mm (k " << k << ")";
@@ -4078,11 +4086,11 @@ void ContactSurfaceHost::FinderAccepted(void *const qv, const RubberContact::V3 
       q->relooked = true;   // (its actual move at the cycle's end: the next query's trace line)
 }
 
-void ContactSurfaceHost::FinderInsideQ(void *const qv, const RubberContact::V3 &c, const RubberContact::V3 &move)
+bool ContactSurfaceHost::FinderInsideQ(void *const qv, const RubberContact::V3 &c, const RubberContact::V3 &move, const bool solved)
 {
    FinderBallQ *const q = static_cast<FinderBallQ *>(qv);
    if (q == nullptr || !g_finder.on)
-      return;
+      return false;
    // the stray of the point c + move from the query's centre, formed as (c - c0) + move: c - c0 is exact for nearby doubles (Sterbenz), so the point's own rounding to a
    // position-sized double (c + move) does not enter; + 0 (a point) is exact
    const double stray = ((c - q->c0) + move).Length();
@@ -4093,29 +4101,47 @@ void ContactSurfaceHost::FinderInsideQ(void *const qv, const RubberContact::V3 &
    // m in [0.5, 1): an ulp of every |x| <= P or larger. Derived, not tuned: about 4e-15 m at k = 20, 1 m, against bounds of 10-500 um. stray - ext is exact here (Sterbenz)
    const int k = (q->addsLive != nullptr ? *q->addsLive : q->adds) + 1;
    const double room = FinderRoom(*q, k);
-   if (stray - q->ext <= room)
-      return;
-   if (q->energy)   // the energy reach: the checked point is a solver trial (a Newton round's end or mid, a path test), not the ball: re-queried and counted, not a fault (FinderAccepted)
+   // the energy reach (StepListDesign 9d), compared with the reach itself (q->reach, not the query's extent, which a re-query widens): a solver trial (a Newton round's
+   // end or mid, a path test; !solved) beyond it is a step of the method, not a ball position: counted only (g_trialOut) and read with the cycle's list as it is (no
+   // re-query, no rejection). A converged attempt's end beyond it (solved): a fault of the bound, counted and told once per table start; the query is made again
+   // (below) only as the safety net, where the end is beyond the query's extent too (inside it, the lists already hold the end)
+   if (q->energy)
    {
-      g_finder.trialReq++;
-      if (RelookTraceOn())   // VPX_RELOOK_TRACE: every term, the stray's split (the checked point c + move: c the step's or attempt's start, move its path), the ball's surfaces; no line limit
+      const bool beyond = stray - q->reach > room;
+      if (!solved)
       {
-         const RubberContact::V3 d = c - q->c0;
-         std::ostringstream o;
-         o << "Energy reach re-look (trace, trial point): t " << (g_pplayer != nullptr ? g_pplayer->m_time_msec : 0u) << " ms, stage " << ContactProf::StageCur() << ", checked by "
-           << (g_relookHost != nullptr ? "the path test of " + g_relookHost->Name() : std::string("the group step's attempt end (c + MoveOf)")) << "; stray " << stray * 1e3 << " mm = |(c - c0) + move|, c - c0 ("
-           << d.x * 1e3 << ", " << d.y * 1e3 << ", " << d.z * 1e3 << ") mm |" << d.Length() * 1e3 << "|, move (" << move.x * 1e3 << ", " << move.y * 1e3 << ", " << move.z * 1e3 << ") mm |" << move.Length() * 1e3
-           << "|; bound " << q->reach * 1e3 << " mm, query " << q->ext * 1e3 << " mm, over by " << (stray - q->ext) * 1e3 << " mm, rounding room " << room * 1e3 << " mm (k " << k << ")"
-           << "; v at query ("<< q->vPrev.x << ", " << q->vPrev.y << ", " << q->vPrev.z << ") m/s; surfaces:";
-         if (q->items != nullptr)
-            for (const SurfaceContact &s : *q->items)
-               if (!s.outRow && s.r != nullptr)   // (contact table: free slots and rows out of the solve skipped)
-                  o << " " << s.r->Name();
-         o << "; terms: " << q->terms;
-         PLOGW << o.str();
-         q->relooked = true;
+         if (beyond)
+         {
+            g_finder.trialOut++;
+            RubberContact::g_trialOut++;
+         }
+         return false;
+      }
+      if (beyond)
+      {
+         g_finder.endOut++;
+         ContactSystem::NoticeRetired("reach bound fault: a solved step ended with a ball beyond its energy reach (counted: the finder's solved ends out)");
+         if (RelookTraceOn())   // VPX_RELOOK_TRACE: every term, the stray's split (the checked point c + move: c the attempt's start, move its path), the ball's surfaces; no line limit
+         {
+            const RubberContact::V3 d = c - q->c0;
+            std::ostringstream o;
+            o << "Energy reach re-look (trace, solved end): t " << (g_pplayer != nullptr ? g_pplayer->m_time_msec : 0u) << " ms, stage " << ContactProf::StageCur() << ", checked by "
+              << (g_relookHost != nullptr ? "the path test of " + g_relookHost->Name() : std::string("the group step's attempt end (c + MoveOf)")) << "; stray " << stray * 1e3 << " mm = |(c - c0) + move|, c - c0 ("
+              << d.x * 1e3 << ", " << d.y * 1e3 << ", " << d.z * 1e3 << ") mm |" << d.Length() * 1e3 << "|, move (" << move.x * 1e3 << ", " << move.y * 1e3 << ", " << move.z * 1e3 << ") mm |" << move.Length() * 1e3
+              << "|; bound " << q->reach * 1e3 << " mm, query " << q->ext * 1e3 << " mm, over the bound by " << (stray - q->reach) * 1e3 << " mm, rounding room " << room * 1e3 << " mm (k " << k << ")"
+              << "; v at query ("<< q->vPrev.x << ", " << q->vPrev.y << ", " << q->vPrev.z << ") m/s; surfaces:";
+            if (q->items != nullptr)
+               for (const SurfaceContact &s : *q->items)
+                  if (!s.outRow && s.r != nullptr)   // (contact table: free slots and rows out of the solve skipped)
+                     o << " " << s.r->Name();
+            o << "; terms: " << q->terms;
+            PLOGW << o.str();
+            q->relooked = true;
+         }
       }
    }
+   if (stray - q->ext <= room)   // inside the query's extent: its lists hold the point, nothing made again
+      return false;
    const auto t0 = std::chrono::steady_clock::now();
    q->ext = 2.0 * stray;   // the factor 2 bounds the repeats; completeness comes from this check (design.md section 4)
    FinderRun(q, q->R + q->ext);   // (P2b: every item of the ball reads its object's faces in place, so the lists are refreshed before this evaluation measures)
@@ -4132,6 +4158,7 @@ void ContactSurfaceHost::FinderInsideQ(void *const qv, const RubberContact::V3 &
             g_joinPendAny = true;
          }
    q->reqNs += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
+   return true;
 }
 
 void ContactSurfaceHost::FinderTabTake(uint64_t &checks, uint64_t &fills, uint64_t &reads)
@@ -4180,7 +4207,8 @@ void ContactSurfaceHost::FinderTotals(const bool force)
          << (double)g.facesFound / (double)g.queries << " per query; time per query mean " << g.qNs.sum / (double)g.qNs.n << " ns, p99 " << g.qNs.P(0.99) << ", worst " << g.qNs.worst
          << "; per query and object found mean " << (g.qObjNs.n > 0 ? g.qObjNs.sum / (double)g.qObjNs.n : 0.0) << " ns, p99 " << g.qObjNs.P(0.99) << ", worst " << g.qObjNs.worst << "; re-queries "
          << g.reqTotal << " in " << g.reqCycles << " of " << g.qCycles << " ball-cycles (" << (g.qCycles > 0 ? 100.0 * (double)g.reqCycles / (double)g.qCycles : 0.0) << " %), worst " << g.reqWorst
-         << " in one ball-cycle, time " << reqNs << " ns in all; energy reach: trial re-queries " << g.trialReq << " (a solver trial point outside the bound, re-queried), accepted positions outside it "
+         << " in one ball-cycle, time " << reqNs << " ns in all; energy reach: trial points outside it " << g.trialOut << " (a solver trial, read with the cycle's list, no re-query), solved attempt ends outside it " << g.endOut
+         << " (faults, re-queried), accepted positions outside it "
          << g.acceptedOut << " (faults); P2b: queries at engagement " << g.queriesAt << ", objects a re-query found that were not among the ball's surfaces " << g.reqNewObj
          << [&]() {   // re-engage: the mid-step joins
                std::ostringstream o;

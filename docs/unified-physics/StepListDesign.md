@@ -34,8 +34,13 @@ a. At load, every object is marked outward-only or not, by one shared test (sect
 b. Outward-only: no list, ever. Nothing is built or measured for it.
 c. Not outward-only: the list's pieces are chosen once per cycle: the object's pieces within reach of the ball this cycle (the held set, which exists
    already). A fine mesh is covered: reach decides, not which faces are neighbours.
-d. Each listed piece's gap is measured once per step, at the step's end, by the touch check, as the true distance to the real piece (today's formula).
-   The next step starts from that number; nothing is measured again (user 2026-12-16). The cycle's first step takes the gaps measured when the pieces are chosen.
+d. Gaps are measured by one shared function, as the true distance to the real piece (today's formula), at two points only (user 2026-12-16, changed: 'the goal is to
+   not recalculate anything we've already calculated'; shared code measures in one place, never at the end one time and the start the next):
+   - each solve's end: the touch check judges every solve, kept or retried, so it measures what it needs there; when the solve is kept, the rest is measured at that same
+     end; a retried solve's gaps are dropped, the kept solve's carry to the next step;
+   - a cycle's start: only what changed since the last cycle (the table script runs only between cycles: a ball placed, a part moved; pieces new to this cycle's list);
+     every other gap carries over from the previous cycle's last kept solve, pieces that left the list are dropped.
+   No other step start measures anything. The touch check reads the measured gaps; it does not decide whether they are measured.
 e. The edge and low point between two pressed places come from the step's last accepted read, which the next step already reuses (no new read).
 f. No read builds a list: not the end read, the middle read or any solver round (no round reads it [code, lead 36]).
 g. Every part kind takes this one path. A part with no list today that fails the test gets a notice on screen and a to-do line (rule 8).
@@ -91,8 +96,88 @@ Every gate also: vpinball.log grep 'beyond its drives' 0; snapshot test 0; Gorga
 - S3 gaps carried from the step's end: the touch check measures each listed piece's true distance at the kept end; the next step starts from it; kept in
   the snapshot. Not byte-equal: today's flat-plane gap at edges, corners and curves goes. Gates: 750-hit bench against today, stress and Gorgar drives
   (failed steps, halvings, steps per cycle), snapshot 0.
+  SUPERSEDED by section 8 (user 2026-12-17: 'one shared path'; S3 patched route by route). What S3 rounds 1-3 found (runs/2026-12-15-lead37-flip: s3.md, s3b.md, s3c.md,
+  s3x.md, s3y.md, s3e.md; last tree s3c.patch 18a2c7a5 in wt-bench-2, not committed): the true end gap works (drives clean; the stand-up drive's path moves by it, its one
+  energy step is to-do 15.1, s3e.md; no hidden side effect, s3x.md); the step start is reached by five separate routes (a reused result, a held record, an open held
+  record, a far item, a read kept from the last cycle) and a held set and a cycle list are two sets for one job: carrying route by route doubled the work at cycle starts.
 - S4 parts not covered (from S1's log), each decided with the user. Auto plunger fork (user 2026-12-16): each fork side its own surface; NOT CHECKED how
   the fork is built today.
 
 ## 7. Open for the user
 1. ANSWERED (user 2026-12-16): S1-S4 in order. S1 briefed: runs/2026-12-15-lead37-flip/brief_s1.md.
+
+## 8. One shared path for every gap (lead 37, 2026-12-17; every section AGREED by the user 2026-12-17; replaces S3)
+8.1 Goal (user 2026-12-16/17). One shared path for every item and every piece. A gap is measured only when it is needed, and only once at any one position: never when
+    it is not needed, never again where it is already known. No route per item kind or per read kind.
+8.1 AGREED by the user 2026-12-17.
+8.2 One set per item per cycle (AGREED by the user 2026-12-17). At the cycle's start each item (a ball against one surface) gets one set: its pieces within reach this
+    cycle (the ball's travel bound plus the part's move bound: today's reach rule, not changed). It replaces both the held set and the cycle list [code comments: two sets
+    from two pieces of work, the near search, then the held read]. They differ in four ways, all kept in the one set: the reach (the cycle list's includes the part's move);
+    the links and roles (creases between pieces, a piece's role) stored with the pieces; every item has one (today only a held contact has a held set); taken once per
+    cycle (today the held set is taken again after a touch or release: which pieces are in reach does not change then; NOT CHECKED whether that retake serves anything
+    else in the held read: check before building). A set from the last cycle carries over: pieces in both keep what is known about them; pieces new to the set start
+    with no measurement; pieces that left are dropped.
+8.3 What is known about a piece: its last measured gap g0, normal and the ball centre and part pose it was measured at; or nothing yet. Between measurements a lower
+    bound costs only a subtraction: gap >= g0 - (the ball's move + the part surface's move since), because a distance changes no faster than the two move toward each
+    other. A piece with nothing measured takes the item's last measured gap (the object's nearest distance, never more than any of its pieces') less the moves since;
+    with no item gap either, its bound is 0: it is measured when a step needs it.
+8.3, 8.4 AGREED by the user 2026-12-17.
+8.4 When a gap is needed: only when the piece could be touched in the coming step: its bound is within the step's reach (the ball's and the part's possible move over
+    the longest step the rule may take). Then it is measured once, by the one shared function (the true distance to the real piece, nearest point its own), and carried.
+    A bound out of reach needs nothing: no read, no list entry. A far item is simply an item whose every piece is out of reach (no special route).
+8.5 Where it is measured: at a solve's end, for the pieces whose bound is within the next step's reach (the touch check reads those values; a retried solve's are
+    dropped, the kept solve's carry); and at a cycle's start only for pieces with nothing known yet or made stale by a change since the last cycle (a ball placed, a part
+    moved by the script; the table script runs only between cycles), and only if within reach. A step start measures nothing.
+8.5, 8.6 AGREED by the user 2026-12-17.
+8.6 The item's own gap is the same thing: an open item's gap is its nearest piece's, from the same state and bounds; a pressed item's contact read is the contact
+    system's (unchanged; a pressed read kept from the last cycle while nothing changed is reuse, not a second measure, and stays). So the far-item read, the
+    open-held-record full read, the kept read's separate entry handling and the step-start entry build all go: one path.
+8.7, 8.8 AGREED by the user 2026-12-17 (8.8 with S3's tree as the base).
+8.7 What breaks (rule 7) [inf]: a move bound too small (a part driven faster than its bound) misses a touch: the bounds use today's reach rule (EnergyMove, the
+    cycle's travel bound), the same rule the sets already rest on; anything the script moves between cycles makes its pieces stale (8.5); a bound too loose costs extra
+    measures, not safety. Kept state (g0, normal, poses) goes in the snapshot and in every copy of a contact's state. A retried solve never carries.
+8.8 Build in pieces, each gated (ball paths judged on physics; drives clean; snapshot 0; counts: measures per step, measures repeated at one position = 0, step starts
+    that measure = 0): P1 one set per item per cycle (held set and cycle list merged); P2 the piece state, bounds and measure-when-needed for listed pieces; P3 items' own
+    open gaps on the same path (the far, open-held and kept-read routes deleted); P4 the old routes and keys deleted. Each piece is designed with its code read first.
+    Base (lead's proposal 2026-12-17, the user asked why not S3's code): S3's uncommitted tree (s3c.patch 18a2c7a5 on 3b3e23406, wt-bench-2; tested clean, ball paths = 3b3e23406's but for the true end gap). It
+    holds what P2 needs (entries with their piece id, the true end gap EndEntryGap / EndMeasure, carried state through every Hit copy and the snapshot, always-on route
+    counters). Delete first what section 8 replaces: the per-route carry (held set vs list kinds Hit::liKind / li, CycleStartCarry by set kind, the route-specific cases).
+
+## 9. P1 design: one set per item per cycle (lead 38, 2026-12-17; AGREED with the user point by point 2026-12-17; DONE: committed with S3's end gap, user OK 2026-12-17;
+##    runs/2026-12-17-lead38: p1.md, p1b.md, p1c.md, p1ct.md, p1diag.md, commit_p1.txt)
+Facts: runs/2026-12-17-lead38/p1read.md (code read of wt-bench-2 = 3b3e23406 + s3c.patch); lines marked [code] in a and b checked by the lead.
+9a Today [code]. Three sets, not two: a fixed mesh's finder list (per ball, from the cycle's query: its centre and travel bound; contactsurfacehost.cpp 3927-3935), a part's
+   cycle list (groupstep.h 8939-8983), and the held set. The held set is no search of its own: it filters one of those two lists to the pieces within R + reach of the query's
+   centre, leaves out dead edges and corners, and adds roles, humps (a crease between two held faces) and links (contactsystem.cpp 2476-2513, coresurfaces.h 5364).
+   It exists only for a touching, pressed item (groupstep.h 6073-6078). It is taken again at an attempt's start after a touch change, a radius change or a new query
+   (HeldKeep, 5960-5977). Within one query its inputs (centre, reach, list, radius) are the same, so a retake after a touch or release gives the same pieces [code; inf: the
+   filter reads only those inputs and the shape]. What the retake also sets (on, open, read centre, touch and radius keys) is the item's state, not the set's.
+   Corrects 8.2: the held set's reach already includes a part's move (it takes the cycle list's); the fixed meshes' list is the finder's.
+9b The one set [prop; agreed with the user point by point 2026-12-17]. Per item (a ball against one surface), built once per cycle, at its start: the search's own list
+   (the finder's for a fixed surface, the cycle list for a part, in the part's own frame; the reach unchanged, a part's own move included). Not cut again: the search
+   already takes the pieces within R + reach and every read already skips dead edges and corners, so the held filter's second pass is deleted (measured: it kept about
+   what it was given, MV 131077 listed -> 131074 held, logged at powers of 2 only). NOT CHECKED: how loose the finder's list is against R + reach; if loose, the search
+   is tightened in its one place. The item's state (touching, open, read centre) stays in its record; a touch or release changes the record, never the set.
+9c Roles, humps, links [prop]. Only a pressed item's read uses them, so by 8.1 they are built once, the first time the item presses in the cycle, kept to its end.
+9d Inside a cycle the set is never remade [prop]. The ball's size never changes inside a cycle (user); a script's change between cycles is a change at the cycle's start (8.5).
+   - A solver trial (a Newton round's end or middle, a path test) beyond the ball's reach: re-queried today (contactsurfacehost.cpp 4104-4107, 'not a fault'; 1-3 per drive
+     in lead 37's four last drives). A trial is a step of the method, not a ball position: it is read with the cycle's list as it is (no re-query, no rejection; counted).
+     The answer is read inside the reach, where the list is complete, so it is exact; a trial read beyond may miss far pieces, which steers only the next trial.
+     (Changed 2026-12-17 with the user: rejecting such trials and trying them shorter stalled Newton on bench shot Hgo1_67, sw14 face, 3 failed attempts and 2 halvings
+     where the old re-query converged at once; runs/2026-12-17-lead38/p1diag.md.)
+   - A solved step whose ball or part ends beyond the reach (today CycleStillInside after a solve with a part's list: the ball, groupstep.h 9014-9037, the part's range,
+     9040-9063; the attempt again with lists rebuilt; counted only in check mode; and FinderAccepted for a fixed surface's ball, 0 in lead 37's drives): the bound's fault,
+     counted and warned; the set may be remade then only as a safety net that cures it until the fault is fixed (user 2026-12-17; DevelopmentRules 2).
+   - A converged solve inside or on the reach is a real answer (the edge alone is no fault). Only a converged solve's end is checked against the reach (never a failed
+     attempt's leftover trial), and against the reach itself, not the query's extent.
+9e Deleted in P1 [prop]: the held filter's pass (HeldSetReach keeps only its roles, humps and links, 9c); the retake on touch or release; the held-or-list fork (HeldStandsAt,
+   endHd, Hit::enHeld, the held branches in EndMeasure and Accept); the trial re-query; S3's per-route carry (Hit::liKind / nLi / li, CarriedIds, CarriedSet, CycleStartCarry,
+   Accept's cycle-last set, the cyc* counters; P2 replaces it). The cycle-start read reads over the new set (today the last cycle's held set).
+9f Expected [inf]: ball paths equal to 3b3e23406 + s3c except (1) where a solver trial went beyond the reach (1-3 per drive), (2) last digits where a pressed read walks
+   its pieces in another order. Each difference is a finding, explained before going on.
+9g What breaks [inf]: a pressed read walks the search's list, not the held set (the same pieces within reach, measured above); parts with no cycle list and ball pairs
+   unchanged in P1 (joined in P3). Not checked: the parts' own GroupCycleNear users, the tube path (TubeHeldQuery).
+9h Gate: Gorgar flipper, stress, stress gates and stand-up drives equal but for 9f (each difference explained); 'beyond its drives' 0; snapshot 0. Counts: sets built per item
+   per cycle 1; remade inside a cycle 0 (or each one the bound's fault, logged); trial re-queries 0. Cost by work counts (not wall time) against 3b3e23406 and s3c [inf]:
+   no new work; crease and link builds fall; s3c's carried gaps go until P2, so step-start measures rise to 3b3e23406's. Measured: pieces per read, crease and link builds,
+   step-start measures, line-search retakes.

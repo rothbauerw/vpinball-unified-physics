@@ -2204,7 +2204,16 @@ namespace RubberContact
    {
       double d;      // its depth (> 0 pressed, < 0 the gap): a piece's R (+ a tube's radius) - distance; a ridge's the pass's depth or the edge's gap
       V3 n;          // its normal (surface -> ball centre): the closing speed is -v . n
+      int id = -1;   // entries_carried (piece S3): the piece's feature index in its table (a ridge: its edge's), -1 a pass (no piece): the touch check finds it again at the step's end
+      bool keep = true;   // false only in the touch check's end measure (g_entriesEndAll): a piece pressed there or in the read's answer, which a step-start list leaves out
    };
+   // entries_carried (piece S3; set by the engine around the touch check's end measure, GroupStep's EndEntryGap, never left on): the step-start entry code
+   // (FeatureStepPiecesAll) gives every listed piece whose nearest point is its own, pressed or not, with its signed depth, and a piece in the read's answer too (StepPiece::keep
+   // false for those a step-start list leaves out); false: the step-start list (unpressed pieces only)
+   inline thread_local bool g_entriesEndAll = false;
+   // one set per item per cycle (StepListDesign 9d): the solver trial points found beyond a ball's energy reach (ContactSurfaceHost::FinderInsideQ, never re-queried), a running
+   // count; the group step compares it around a round's Eval to count the rounds that read one (PieceStats::trialOut; the trial is read with the cycle's list as it is)
+   inline thread_local long g_trialOut = 0;
    // VPX_PATCH_CHECK=1 (diagnostics, read once): cut B's pressed faces from the probe's hits are also compared with each face probed alone (BarsTriangles): [0] shortcut calls
    // compared, [1] calls whose pressed set differs; logged on the patch check's totals line
    inline bool PatchCheckEnv()
