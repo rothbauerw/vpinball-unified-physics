@@ -1012,8 +1012,8 @@ namespace
    // left out (raw depth > 0: the answer covers it). The ridges: an unpressed edge between two regions pressed in two patches (its gap from R) and each pass about to let go.
    // q (the ball's query that gave the list; null: none): a region whose plane lies farther than R + q->ext from the query's centre q->c0 is not tested (no point of the query's
    // volume, where the ball stays this cycle, reaches its plane, so none reaches the region)
-   void FeatureStepPieces(const CoreSurf::Object &o, const double R, const RubberContact::V3 &c, const int seg, const RubberContact::RidgeStart &rs, const std::vector<int> *const list,
-                          const FinderBallQ *const q, std::vector<RubberContact::StepPiece> &out)
+   void FeatureStepPiecesAll(const CoreSurf::Object &o, const double R, const RubberContact::V3 &c, const int seg, const RubberContact::RidgeStart &rs, const std::vector<int> *const list,
+                             const FinderBallQ *const q, std::vector<RubberContact::StepPiece> &out)
    {
       using RubberContact::V3;
       const CoreSurf::Features &ft = o.feat;
@@ -1117,6 +1117,14 @@ namespace
       for (const RubberContact::PeakTerm &t : rs.passes)   // a pass about to let go: its depth falls at v . n
          if (t.s < 0.0 && t.d > 0.0)
             out.push_back({ -t.d, t.n * -1.0 });
+   }
+   // outward_only (StepListDesign 3 b, piece S1): a surface marked outward-only builds no list (nothing added); every other surface FeatureStepPiecesAll, today's code
+   void FeatureStepPieces(const CoreSurf::Object &o, const double R, const RubberContact::V3 &c, const int seg, const RubberContact::RidgeStart &rs, const std::vector<int> *const list,
+                          const FinderBallQ *const q, std::vector<RubberContact::StepPiece> &out)
+   {
+      if (CoreSurf::OutwardSkip(o))
+         return;
+      FeatureStepPiecesAll(o, R, c, seg, rs, list, q, out);
    }
 
    // the totals line: running totals once a second of table time (FinderTotals; the bench ends without closing the table), and at the table's close, which clears them
@@ -1325,6 +1333,110 @@ void CoreSurf::FeatureStepPiecesShared(const CoreSurf::Object &o, const double R
 {
    out.clear();
    FeatureStepPieces(o, R, c, seg, rs, ids, nullptr, out);
+}
+// outward_only (StepListDesign 4-5, piece S1): a surface's mark as one load line. Under VPX_FINDER_CHECK=1 (diagnostics only, once per load; nothing in play reads it) the
+// one-time check of a marked surface: ball centres drawn in its pieces' box grown by R + 2 mm (one fixed sequence: the same every load), kept where the nearest piece is within
+// R + 2 mm, the centre is outside the body (a mesh: an upward ray from it crosses its faces an even number of times, an open bottom on the playfield lying below; a part's table:
+// every vertex behind the plane through the nearest point square to c - q) and, floorZ, the centre at least R above the playfield; at each, today's entry code
+// (FeatureStepPiecesAll, as if unmarked) over every piece, seg the nearest piece, nothing pressed. A miss: a centre with any entry whose gap is under 2 mm
+std::string CoreSurf::OutwardReport(const CoreSurf::Object &o, const std::string &name, const std::string &kind, const bool floorZ)
+{
+   using RubberContact::V3;
+   std::string s = "Outward-only: " + name + " (" + kind + "): " + (o.outward > 0 ? std::string("yes") : "no: " + (o.outward < 0 ? std::string("not tested") : o.outwardWhy));
+   if (o.outward <= 0 || !FinderCheckOn())
+      return s;
+   const double R = RubberContact::BallSI().R, reach = R + 2e-3;
+   const int N = o.feat.Count();
+   if (N == 0)
+      return s + "; check: no pieces";
+   V3 lo(INFINITY, INFINITY, INFINITY), hi(-INFINITY, -INFINITY, -INFINITY);
+   for (int i = 0; i < N; i++)
+   {
+      V3 a, b;
+      CoreSurf::FeatureBox(o, i, a, b);
+      lo = V3(std::min(lo.x, a.x), std::min(lo.y, a.y), std::min(lo.z, a.z));
+      hi = V3(std::max(hi.x, b.x), std::max(hi.y, b.y), std::max(hi.z, b.z));
+   }
+   lo = lo - V3(reach, reach, reach);
+   hi = hi + V3(reach, reach, reach);
+   const auto inside = [&o](const V3 &c, const V3 &q) {
+      if (o.mesh)   // (the upward ray's crossings: c's xy inside a face's xy outline, the face above c there)
+      {
+         int n = 0;
+         for (const RubberContact::SurfaceTri &t : o.faces)
+         {
+            const double d = (t.b.x - t.a.x) * (t.c.y - t.a.y) - (t.c.x - t.a.x) * (t.b.y - t.a.y);
+            if (!(std::abs(d) > 0.0))
+               continue;
+            const double l1 = ((c.x - t.a.x) * (t.c.y - t.a.y) - (t.c.x - t.a.x) * (c.y - t.a.y)) / d, l2 = ((t.b.x - t.a.x) * (c.y - t.a.y) - (c.x - t.a.x) * (t.b.y - t.a.y)) / d;
+            if (l1 < 0.0 || l2 < 0.0 || l1 + l2 > 1.0)
+               continue;
+            n += t.a.z + l1 * (t.b.z - t.a.z) + l2 * (t.c.z - t.a.z) > c.z ? 1 : 0;
+         }
+         return (n & 1) != 0;
+      }
+      const V3 u = c - q;
+      const double L = u.Length();
+      if (!(L > 0.0))
+         return true;
+      for (const V3 &v : o.vtx)
+         if ((v - q).Dot(u) / L > 1e-7)
+            return true;
+      return false;
+   };
+   uint64_t st = 0x9E3779B97F4A7C15ull;
+   const auto rnd = [&st]() {
+      st = st * 6364136223846793005ull + 1442695040888963407ull;
+      return (double)(st >> 11) * (1.0 / 9007199254740992.0);
+   };
+   long samples = 0, misses = 0, draws = 0, nearSamples = 0, nearMisses = 0;
+   double smallest = INFINITY, nearGap = INFINITY, nearDepth = 0.0, nearCos = 0.0;
+   std::vector<RubberContact::StepPiece> ent;
+   RubberContact::RidgeStart rs;
+   while (samples < 3000 && draws < 400000)
+   {
+      draws++;
+      const double x = lo.x + (hi.x - lo.x) * rnd(), y = lo.y + (hi.y - lo.y) * rnd(), z = lo.z + (hi.z - lo.z) * rnd();
+      const V3 c(x, y, z);
+      if (floorZ && c.z < R)
+         continue;
+      double d;
+      V3 q, n;
+      int id;
+      bool fellBack;
+      if (!CoreSurf::FeatureNearest(o, c, reach, nullptr, V3(), 0.0, d, q, n, id, fellBack) || !(d <= reach) || inside(c, q))
+         continue;
+      samples++;
+      ent.clear();
+      FeatureStepPiecesAll(o, R, c, CoreSurf::kFeatPiece + id, rs, nullptr, nullptr, ent);
+      bool miss = false;
+      const bool reachable = d >= R - 1e-3;   // (a ball pressed at most 1 mm: a place play can reach; deeper centres are drawn but counted apart)
+      for (const RubberContact::StepPiece &e : ent)
+         if (-e.d < 2e-3)
+         {
+            miss = true;
+            smallest = std::min(smallest, -e.d);
+            if (reachable && -e.d < nearGap)   // (the reachable miss with the smallest gap: its centre's distance less R, and its entry's normal against the nearest piece's)
+            {
+               nearGap = -e.d;
+               nearDepth = d - R;
+               nearCos = e.n.Dot(n);
+            }
+         }
+      misses += miss ? 1 : 0;
+      nearMisses += miss && reachable ? 1 : 0;
+      nearSamples += reachable ? 1 : 0;
+   }
+   char buf[512];
+   std::snprintf(buf, sizeof(buf), "; check (VPX_FINDER_CHECK): %ld samples (%ld draws), misses %ld, smallest missed gap %.3g mm; centres pressed at most 1 mm: %ld samples, misses %ld%s",
+                 samples, draws, misses, misses > 0 ? smallest * 1e3 : 0.0, nearSamples, nearMisses, nearMisses > 0 ? "" : " (the rest drawn deeper, no ball reaches them)");
+   std::string out = s + buf;
+   if (nearMisses > 0)
+   {
+      std::snprintf(buf, sizeof(buf), ", smallest: gap %.3g mm at a centre %.3g mm from the surface past R, the entry's normal . the nearest piece's %.3f", nearGap * 1e3, nearDepth * 1e3, nearCos);
+      out += buf;
+   }
+   return out;
 }
 
 // shared_finder P5: segment i's box, its end points grown by the tube radius r (the tube's surface lies inside it)
@@ -3285,6 +3397,24 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
       hosts.push_back(h);
    }
    PLOGI << "Feature build: mesh hosts with no feature object or links (load faults, not read): " << faulted;
+   {   // outward_only (StepListDesign 4, piece S1): each static surface's mark (BuildAll), one line each, and the count (the parts log their own: flipper, hinge, target adapters)
+      int yes = 0, all = 0;
+      std::map<std::string, std::array<int, 2>> byKind;
+      for (const CoreSurf::Object &o : CoreSurf::TheWorld().objs)
+      {
+         PLOGI << CoreSurf::OutwardReport(o, o.name, o.kind.empty() ? std::string("rubber") : o.kind, true);
+         all++;
+         yes += o.outward > 0 ? 1 : 0;
+         std::array<int, 2> &k = byKind[o.kind.empty() ? std::string("rubber") : o.kind];
+         k[0] += o.outward > 0 ? 1 : 0;
+         k[1]++;
+      }
+      std::string by;
+      for (const auto &[k, v] : byKind)
+         by += (by.empty() ? "" : ", ") + k + " " + std::to_string(v[0]) + "/" + std::to_string(v[1]);
+      PLOGI << "Outward-only: static surfaces marked " << yes << " of " << all << " (" << by << "); [Contact] outward_only " << (CoreSurf::g_outwardOnly ? 1 : 0)
+            << (CoreSurf::g_outwardOnly ? " (marked surfaces build no step-start list)" : " (not used: every list as before)");
+   }
    if (hosts.empty() || !ContactSystem::Unified())   // (the stock engine: no finder)
       return;
    g.on = true;

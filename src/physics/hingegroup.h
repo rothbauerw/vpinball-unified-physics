@@ -248,6 +248,11 @@ namespace HingeGroup
          return tables[(size_t)surface];
       }
       double TableMs() const { return tableMs; }   // (the load's cost of the side tables, ms)
+      int TableCount() const   // (outward_only: the sides, for the adapter's load lines)
+      {
+         BuildJoints();
+         return (int)tables.size();
+      }
       // the full read at cb (body frame at the trial angle, frame dn, fr): FeatureProbe over the cycle list (nearNow: its features, centre and room; none: the table's tree), then the
       // extras (TableHit)
       void ProbeTable(const int surface, const V3 &cb, const double R, const V3 &dn, const V3 &fr, Hit &h, const bool startPressed) const
@@ -428,16 +433,19 @@ namespace HingeGroup
          // the step-start entries (FeatureStepPieces: each feature not pressed whose nearest point is its own, its gap and normal; the ridges and passes about to let go), each with
          // its world normal and column slope: the one part entry code (contactmovingpart.h PartStepEntries) in the body frame (axes E, dn, fr), the column a turn about its x axis
          // (slope n . (x x pb) = nb.z pb.y - nb.y pb.z at pb = cb - nb R, as a term's)
-         thread_local RubberContact::RidgeStart rs;
-         rs.pieces.Clear();
-         rs.passes.clear();
-         if (pressed && pl.off.size() == plist.size() + 1)
+         if (!CoreSurf::OutwardSkip(o))   // (outward_only: a marked side builds no list; h.ne stays 0)
          {
-            rs.pieces.off.assign(pl.off.begin(), pl.off.end());
-            rs.pieces.id.assign(pl.id.begin(), pl.id.end());
-            rs.passes.assign(RubberContact::PeakTerms().begin(), RubberContact::PeakTerms().end());
+            thread_local RubberContact::RidgeStart rs;
+            rs.pieces.Clear();
+            rs.passes.clear();
+            if (pressed && pl.off.size() == plist.size() + 1)
+            {
+               rs.pieces.off.assign(pl.off.begin(), pl.off.end());
+               rs.pieces.id.assign(pl.id.begin(), pl.id.end());
+               rs.passes.assign(RubberContact::PeakTerms().begin(), RubberContact::PeakTerms().end());
+            }
+            PartStepEntries(o, R, cb, pr.seg, rs, ids, heldIds, PartFrame { E, dn, fr, V3(), V3(1.0, 0.0, 0.0) }, h);
          }
-         PartStepEntries(o, R, cb, pr.seg, rs, ids, heldIds, PartFrame { E, dn, fr, V3(), V3(1.0, 0.0, 0.0) }, h);
          if (ProbeNoteOn())
             snprintf(probeNote, sizeof probeNote, "table nodes %s feature %d -> depth %.4g um n (%.3f %.3f %.3f) slope %.4g patches %d entries %d", pressed ? "pressed" : "open", deep,
                      h.delta * 1e6, nb.x, nb.y, nb.z, h.c[0].slope * h.grad, h.npat, h.ne);
@@ -1023,6 +1031,13 @@ namespace HingeGroup
                ft.order[(size_t)i] = i;
             if (N > 0)
                RubberContact::BuildTree(ft.nodes, ft.order, [&o](const int i, V3 &lo, V3 &hi) { CoreSurf::FeatureBox(o, i, lo, hi); }, 0, N, 4);
+            // outward_only (StepListDesign 4, our own parts declared by kind): a side outward-only only when it is ONE flat quad (both sides; its four corners on its plane within
+            // the fit band); a bent plate is several quads (on the bend's inner side a ball presses both flats at once: it keeps its list), wires and shared lines keep theirs
+            bool flatQuad = NQ == 1 && NW == 0 && NL == 0 && NJ == 0;
+            if (flatQuad)
+               for (const V3 &p : quads[(size_t)ps[(size_t)qP[0]].i].p)
+                  flatQuad = flatQuad && std::abs(ft.regions[0].n.Dot(p) - ft.regions[0].d) <= CoreSurf::FitBand(CoreSurf::MaxAbs(p));
+            CoreSurf::MarkOutward(o, flatQuad, NW > 0 || NJ > 0 ? "wire shapes" : NQ > 1 ? "several quads (a bent plate)" : NL > 0 ? "shared lines" : NQ == 1 ? "a quad not flat" : "no plate");
          }
          CoreSurf::FeatEpoch()++;   // (a region test kept from before this build is not reused)
          tableMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();

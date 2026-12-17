@@ -402,6 +402,8 @@ void HitTarget::PhysicSetup(PhysicsEngine* physics, const bool isUI)
                topU = std::max(topU, v.z - m_d.m_vPosition.z);
             auto model = std::make_shared<DropSimple::Engine>();
             model->Build(faces->tris, faces->vid, back, topU * U, dropSettings.edgeRadiusMm * 1e-3, m_d.m_isDropped, RubberContact::BallSI());   // (vid: the static weld rule, RubberSurface::Add)
+            if (model->gp.mesh.feat != nullptr)   // outward_only (StepListDesign 4): its mesh's mark, one load line (its rest frame: the world's)
+               PLOGI << CoreSurf::OutwardReport(*model->gp.mesh.feat, std::string(GetName()), "drop target", true);
             model->SetCollidable(m_d.m_collidable);
             model->SetSpeed(m_d.m_dropSpeed * U * 1000.0);
             std::shared_ptr<DropHiddenNotice> hidden;
@@ -574,6 +576,8 @@ void HitTarget::PhysicSetup(PhysicsEngine* physics, const bool isUI)
             const double kBlade = StandupFace::Part::BladeK(faceSet.bladeThicknessIn, faceSet.bladeLeverIn);
             auto model = std::make_shared<StandupFace::Engine>();
             model->Build(rubberFaces->tris, rubberFaces->vid, travel, kBlade, rubberSettings.edgeRadiusMm * 1e-3, RubberContact::BallSI());   // (vid: the static weld rule, RubberSurface::Add)
+            if (model->gp.mesh.feat != nullptr)   // outward_only (StepListDesign 4): its mesh's mark, one load line (its rest frame: the world's)
+               PLOGI << CoreSurf::OutwardReport(*model->gp.mesh.feat, std::string(GetName()), "stand-up target", true);
             model->SetCollidable(m_d.m_collidable);
             constexpr double U = ContactSystem::kMetresPerUnit;
             const RubberContact::V3 &o = model->Origin();

@@ -21,6 +21,8 @@ HingePartAdapter::HingePartAdapter(std::shared_ptr<HingeModel::Engine> model, Ga
    m_model->gp.BuildPieces();
    if (!m_model->gp.OverlapWarn().empty())
       PLOGW << "hinge part " << m_name << ": " << m_model->gp.OverlapWarn();
+   for (int sf = 0; sf < m_model->gp.TableCount(); sf++)   // outward_only (StepListDesign 4): each side's mark, one load line (its body frame: no playfield floor)
+      PLOGI << CoreSurf::OutwardReport(m_model->gp.Table(sf), m_name + " side " + std::to_string(sf), gate != nullptr ? "gate plate" : "spinner plate", false);
 }
 
 void HingePartAdapter::Publish()

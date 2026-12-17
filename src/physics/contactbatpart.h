@@ -177,6 +177,11 @@ namespace BatPart
          RubberContact::BuildTree(ft.nodes, ft.order, [&o](const int i, V3 &lo, V3 &hi) { CoreSurf::FeatureBox(o, i, lo, hi); }, 0, N, 4);
          CoreSurf::FeatEpoch()++;   // (a region test kept from before this build is not reused: the table is rebuilt in place)
          BuildTop();
+         // outward_only (StepListDesign 4, our own parts declared by kind): the rubber is outward-only when the plastic top fills its middle (with no top a ball can get over
+         // its middle: it keeps its list); the top, when built, is one flat face inside the rubber's outline
+         CoreSurf::MarkOutward(table, topOn, "no plastic top: a ball can get over its middle");
+         if (topOn)
+            CoreSurf::MarkOutward(top, true);
          tableMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
       }
       // bat step 2b (runs/2026-12-15-lead34/brief_bat2b.md; lead 32 log 12-14, figures/bat_step2_pieces.svg): the plastic top, the bat's second surface (GroupSurfaces 2: its own
@@ -547,6 +552,8 @@ namespace BatPart
                P.ktG = -1;
             }
          }
+         if (CoreSurf::OutwardSkip(o))
+            return;   // (outward_only: a marked surface builds no list; h.ne stays 0)
          thread_local RubberContact::RidgeStart rs;
          rs.pieces.Clear();
          rs.passes.clear();

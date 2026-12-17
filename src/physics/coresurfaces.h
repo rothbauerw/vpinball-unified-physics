@@ -46,6 +46,9 @@ namespace CoreSurf
    inline int g_on = 1;
    // [Contact] rim_cells (ContactSettings::rimCells, set by ToStep): a ring contact's friction by fixed rim cells (FeatCurvedAt, FeaturePressed, HeldSetReach's links); false: per span
    inline bool g_rimCells = true;
+   // [Contact] outward_only (ContactSettings::outwardOnly, set by ToStep; StepListDesign 3-4, piece S1): a surface marked outward-only at load (Object::outward) builds no
+   // step-start list (FeatureStepPieces adds nothing; the flipper's and hinge's TableHit and the engine's EntriesOf skip their entry code); false: every surface's list as before
+   inline bool g_outwardOnly = true;
    constexpr int kRimCells = 12;   // rim_cells: cells per circle (30 deg each by turning angle, fixed in the object: cell k = [k, k + 1) 2 pi / 12 from the circle's e1 toward e2)
    inline bool g_built = false;   // the load's build ran (profiles noted after it are ignored)
    // the engine reads each static mesh by its features (ContactSurfaceHost ProbeList, PushPieces, StepPieces), its curved features (the cuts' rims, the mesh shapes) among them
@@ -506,6 +509,10 @@ namespace CoreSurf
       bool mesh = true;
       bool softCut = false;   // [Contact] soft_cut on a mesh with no layer term (FinderBuild): its pressed regions are cut at their pressed creases (SoftCutNodes)
       bool softSink = false;  // [Contact] soft_sink where softCut: its pressed regions sink each other through its body (SoftCutSink, dentset.h)
+      // outward_only (StepListDesign 4, piece S1): the load's mark: 1 outward-only (the whole surface lies behind its tangent plane at every point, seen from the ball's side:
+      // no step-start list, ever), 0 not (outwardWhy: the first failing rule), -1 not tested (kept as not). Shape only: built again with the shape
+      int outward = -1;
+      std::string outwardWhy;
       int facesIn = 0, degenerate = 0, openEdges = 0, multiEdges = 0, tjFaces = 0, creases = 0, creasesUnder10 = 0, replaced = 0, holeEdges = 0;
       std::vector<V3> vtx;
       std::vector<std::array<int, 3>> tri;   // welded ids per face
@@ -542,6 +549,12 @@ namespace CoreSurf
       Count curvGuard;
       Count coneFail;   // brief_ring2 K: cone span ends whose Newton did not converge (FeatureRead), its total in the table-end line
    };
+   inline bool OutwardSkip(const Object &o) { return g_outwardOnly && o.outward > 0; }   // (outward_only: a marked surface builds no step-start list)
+   inline void MarkOutward(Object &o, const bool yes, const char *why = "")   // (outward_only: a part's surface declared by kind in its table builder)
+   {
+      o.outward = yes ? 1 : 0;
+      o.outwardWhy = yes ? std::string() : std::string(why);
+   }
    // surface bundle A (lead decision D2, the groove's rule): a curved feature's Hertz radius from the touched surface's principal curvatures, 1/R_i = 1/R + k_i (k + convex toward the
    // ball; a sharp edge across its axis: the caller passes BlendInv1, today's blend's 1/R1), reff = sqrt(R1 R2). A sum <= 0 (a concave surface tighter than the ball) takes the
    // groove's guard (1e-9 /m), counted per object (Object::curvGuard: its total in the table-end line, ContactSurfaceHost) and logged at its first
@@ -5529,6 +5542,96 @@ namespace CoreSurf
          }
       return FeatOfMeshEdge(o, f, e);
    }
+   // outward_only (StepListDesign 4, piece S1): an author mesh's mark, one pass at load from data the build has (its counts, LinkFaces' pairing and fold sides). Outward-only
+   // only when ALL hold: no cut hole (its rings, its cylinder), cut rim or loop, groove or declared piece on it (an author's post or peg fitted as a cylinder or cone is judged by
+   // its faces' folds like any mesh: a convex post passes, a curve on its inner side shows as folds of both signs); no degenerate face (its fold is unknown); no edge on 3+ faces,
+   // no T-junction face; one connected piece that can be wound one way: a face's winding is how it was drawn, not the shape (a wall's top is wound against its sides,
+   // parts/surface.cpp), so the faces are first turned to agree with their neighbours, from face 0 across each shared edge (two faces agree when they run the edge opposite
+   // ways); a face asked to be turned both ways: not orientable; every non-flat fold the same sign, either sign, each fold's sign taken with its own face's turned normal
+   // (LinkFaces' fold: the neighbour's far vertex above or below the face's own plane; a closed surface wound inward reads all one way too; fold 2, unknown, fails); closed: every
+   // edge on 2 faces, except an open edge of a wall (every wall is taken with its bottom, user 2026-12-16) or one with both ends on the playfield plane z = 0 (PhysicsEngine's hit
+   // plane) within the float storage band sqrt(3) 2^-24 M, M the vertex's largest coordinate (FlatHeight's dv): the ball cannot get under the playfield (user 2026-12-16).
+   // Known limit: a mesh passing through itself is not seen (StepListDesign 5)
+   inline bool OnPlayfield(const V3 &p) { return std::abs(p.z) <= std::sqrt(3.0) * std::ldexp(MaxAbs(p), -24); }   // (outward_only: on the plane z = 0 within the storage band)
+   inline void MarkOutwardMesh(Object &o, const bool wall, const bool declared)
+   {
+      const auto no = [&o](const char *why) {
+         o.outward = 0;
+         o.outwardWhy = why;
+      };
+      if (!o.mesh)
+         return no("a tube");
+      if (!o.holes.empty() || !o.rings.empty() || !o.cyl.empty())
+         return no("a cut hole");
+      if (!o.feat.grooves.empty())
+         return no("a groove");
+      if (!o.feat.rims.empty() || !o.feat.loops.empty())
+         return no("a cut rim");
+      if (declared)
+         return no("a declared piece (a cup)");
+      const int F = (int)o.tri.size();
+      if (F == 0)
+         return no("no faces");
+      if (o.degenerate > 0)
+         return no("a degenerate face (fold unknown)");
+      if (o.multiEdges > 0)
+         return no("an edge on 3+ faces");
+      if (o.tjFaces > 0)
+         return no("a T-junction face");
+      std::vector<std::array<int, 3>> nb;
+      std::vector<std::array<int8_t, 3>> fold;
+      if (RubberContact::LinkFaces(o.faces, o.tri, nb, fold) > 0)
+         return no("an edge on 3+ faces");
+      std::vector<int8_t> turn((size_t)F, 0);   // per face: +1 as drawn, -1 turned (to agree with its neighbours), 0 not reached from face 0
+      std::vector<int> q(1, 0);
+      turn[0] = 1;
+      for (size_t h = 0; h < q.size(); h++)
+      {
+         const int f = q[h];
+         for (int e = 0; e < 3; e++)
+         {
+            const int a = o.tri[f][e], b = o.tri[f][(e + 1) % 3], g = nb[f][e];
+            if (g < 0)
+               continue;
+            bool same = false;   // (g as drawn runs the edge a -> b as f does: wound against f)
+            for (int k = 0; k < 3; k++)
+               same |= o.tri[g][k] == a && o.tri[g][(k + 1) % 3] == b;
+            const int8_t want = (int8_t)(same ? -turn[f] : turn[f]);
+            if (turn[g] == 0)
+            {
+               turn[g] = want;
+               q.push_back(g);
+            }
+            else if (turn[g] != want)
+               return no("not orientable");
+         }
+      }
+      if ((int)q.size() != F)
+         return no("not one connected piece");
+      int sign = 0;
+      for (int f = 0; f < F; f++)
+         for (int e = 0; e < 3; e++)
+         {
+            if (nb[f][e] < 0)
+            {
+               if (!wall && !(OnPlayfield(o.vtx[o.tri[f][e]]) && OnPlayfield(o.vtx[o.tri[f][(e + 1) % 3]])))
+                  return no("an open edge off the playfield");
+               continue;
+            }
+            if (fold[f][e] == 2)
+               return no("a fold of unknown side");
+            const int s = fold[f][e] * turn[f];
+            if (s != 0 && sign != 0 && s != sign)
+               return no("folds of both signs (an inside corner)");
+            if (s != 0)
+               sign = s;
+         }
+      o.outward = 1;
+      o.outwardWhy.clear();
+   }
+   // outward_only: the load's log line of a surface's mark (and, under VPX_FINDER_CHECK=1, the one-time sampling check's samples and misses, StepListDesign 5:
+   // contactsurfacehost.cpp). floorZ: the surface's frame has the playfield at z = 0 (a ball centre below R there is not a place a ball can be)
+   std::string OutwardReport(const Object &o, const std::string &name, const std::string &kind, bool floorZ);
    // surface bundle E (piece 6, slide_features): a translating mesh's own object (SlideMesh), built once at load as a static mesh's (BuildMesh, BuildFeatures, BuildFeatLinks), not in
    // the world's list; read by its own feature tree
    inline void BuildOwnObject(Object &o, const std::string &name, const std::vector<SurfaceTri> &tris, const std::vector<std::array<int, 3>> &vid)
@@ -5540,6 +5643,7 @@ namespace CoreSurf
       MarkGrooveFaces(o);
       BuildFeatures(o);
       BuildFeatLinks(o);
+      MarkOutwardMesh(o, false, false);   // (outward_only: a stand-up's or drop target's mesh, in its rest frame)
    }
    // surface bundle E: the static feature read's adapter (contactsurfacehost.cpp FeatureProbe: one copy) for a translating mesh's object at its rest-frame
    // centre, the object's own tree (no ball list)
@@ -5638,6 +5742,12 @@ namespace CoreSurf
          }
          else
             continue;   // a cord band: its own model (P6Design 1), not a held surface
+         // outward_only (StepListDesign 4): the author meshes by the one test; every other kind (a rubber's tube, the glass, the table edge, a jet's base, a static target)
+         // keeps its list (safe)
+         if (x.tris != nullptr && (x.kind == "wall" || x.kind == "primitive" || x.kind == "ramp" || x.kind == "playfield" || x.kind == "kicker"))
+            MarkOutwardMesh(o, x.kind == "wall", !x.decl.curves.empty() || !x.decl.corners.empty());
+         else
+            MarkOutward(o, false, x.tris != nullptr ? "a kind not covered (keeps its list)" : "a rubber (keeps its list)");
          o.buildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
          w.objs.push_back(std::move(o));
       }

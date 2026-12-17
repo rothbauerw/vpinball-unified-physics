@@ -2601,6 +2601,16 @@ struct ContactSystemImpl
       // (part_contacts) by the part (ContactMovingPart::GroupStartEntries: a slide mesh's at its rest-frame centre, the trial's as its read's; a hinge side's are its read's own)
       void EntriesOf(const V3 &c, const double R, GroupStep::Hit &h, const std::vector<int> *const held) const
       {
+         if (CoreSurf::g_outwardOnly)   // outward_only (StepListDesign 3 b): a marked surface builds no list (no copies, no entry code); h.ne as its entry code leaves it there:
+         {                              // a static surface's and a slide's 0, a flipper's or hinge side's its read's own (0 for a marked one: TableHit)
+            double rho = 0.0;
+            if (const CoreSurf::Object *const om = HeldMesh(rho, true); om != nullptr && CoreSurf::OutwardSkip(*om))
+            {
+               if (mp == nullptr || mp->GroupSlideMesh() != nullptr)
+                  h.ne = 0;
+               return;
+            }
+         }
          const int seg = h.seg;
          thread_local RubberContact::RidgeStart rsS;   // (the probe's own patches and passes: the ridges)
          rsS.pieces.Clear();

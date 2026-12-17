@@ -223,6 +223,9 @@ ContactPartHost *FlipperMoverObject::MakePart(HitFlipper *const owner, const flo
    static const bool batTableCheck = [] { const char *e = std::getenv("VPX_BAT_TABLE_CHECK"); return e != nullptr && e[0] == '1'; }();   // (P3 step 1, diagnostic only: read once)
    if (batTableCheck)   // the bat's shape table (BuildTable, built in Configure) against today's read, and both reads' cost (the bat's angle is put back; play never reads the table)
       part->TableCheck(m_pflipper->GetName());
+   PLOGI << CoreSurf::OutwardReport(part->table, std::string(m_pflipper->GetName()) + " rubber", "flipper rubber", true);   // outward_only (StepListDesign 4): each surface's mark
+   if (part->topOn)
+      PLOGI << CoreSurf::OutwardReport(part->top, std::string(m_pflipper->GetName()) + " plastic top", "flipper plastic top", true);
    if (part->topNoInset)   // bat step 2b: a plastic top asked for (bat_top_mm > 0) but its inset radius is <= 0: told once per table start (rule 8; the part's WARN has no flipper name)
    {
       const double t = part->bat.set.rubberThicknessMm, rbMm = part->gp.geo.ol.rb * 1e3, reMm = part->gp.geo.ol.re * 1e3;
