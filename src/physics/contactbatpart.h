@@ -552,6 +552,21 @@ namespace BatPart
                P.ktG = -1;
             }
          }
+         h.npp = 0;   // entries_one_place (piece S2): no entries here; the read's passes and seg kept in the Hit (pp, pseg), the step start builds them (TableStartEntries)
+         h.pseg = -1;
+         if (CoreSurf::g_entriesOnePlace)
+         {
+            h.pseg = pr.seg;
+            if (pressed && pl.off.size() == plist.size() + 1)
+            {
+               const std::vector<RubberContact::PeakTerm> &pt = RubberContact::PeakTerms();
+               h.npp = (int)pt.size();
+               h.pp.Fit(h.npp);
+               for (int j = 0; j < h.npp; j++)
+                  h.pp[j] = pt[(size_t)j];
+            }
+            return;
+         }
          if (CoreSurf::OutwardSkip(o))
             return;   // (outward_only: a marked surface builds no list; h.ne stays 0)
          thread_local RubberContact::RidgeStart rs;
@@ -936,6 +951,22 @@ namespace BatPart
          TableHit(Tab(sf), cr, TrialAngle(trial), pr, plist, R, h, &held, true);
       }
       bool GroupHeldWire(int) const override { return TableOn(); }
+      // entries_one_place (piece S2): the surface's step-start entries from the Hit: TableHit's entry code (PartStepEntries in the bat's frame at the trial's angle and pivot,
+      // column 0 the turn about body z) from the Hit's pieces and the read's passes and seg (rs, seg) over ids (held: a held set); a marked surface builds none. bat_table 0: none here
+      int GroupTableStartEntries(const int sf, const V3 &c, const double *const trial, const double R, const int seg, const RubberContact::RidgeStart &rs,
+                                 const std::vector<int> *const ids, const bool held, GroupStep::Hit &h) const override
+      {
+         if (!TableOn())
+            return 0;
+         const CoreSurf::Object &o = Tab(sf);
+         h.ne = 0;
+         if (CoreSurf::OutwardSkip(o))
+            return -1;
+         const double phiM = TrialAngle(trial), cs = std::cos(phiM), sn = std::sin(phiM);
+         const V3 cb = IntoBody(c - TrialPivot(trial), phiM);
+         PartStepEntries(o, R, cb, seg, rs, ids, held, PartFrame { V3(cs, sn, 0.0), V3(-sn, cs, 0.0), V3(0.0, 0.0, 1.0), V3(), V3(0.0, 0.0, gp.geo.dirSign) }, h);
+         return 3;
+      }
       // the cycle's list (as a slide's, droptargetsimple.h): the body-frame centre at the cycle's start (the angle and pivot CycleTurn kept, BatGroup::Part phiCyc, pivotCyc), the
       // radius r = R + reach + move (move: the bat's surface move bound this cycle at c, SurfaceContact::lbMove = EnergyMove: its turn's chord and the pivot's slide), the table's
       // pieces within r (FeatureList, the one list query)

@@ -49,6 +49,12 @@ namespace CoreSurf
    // [Contact] outward_only (ContactSettings::outwardOnly, set by ToStep; StepListDesign 3-4, piece S1): a surface marked outward-only at load (Object::outward) builds no
    // step-start list (FeatureStepPieces adds nothing; the flipper's and hinge's TableHit and the engine's EntriesOf skip their entry code); false: every surface's list as before
    inline bool g_outwardOnly = true;
+   // [Contact] entries_one_place (ContactSettings::entriesOnePlace, set by ToStep; StepListDesign 3c, piece S2): a flipper's or hinge side's read (TableHit) builds no step-start
+   // entries; it keeps its passes and seg in its Hit (Hit::pp, pseg) and the one step-start code builds the entries over this cycle's piece list (or the held set); false: as bb248603b
+   inline bool g_entriesOnePlace = true;
+   // piece S2 counters (VPX_FINDER_CHECK=1 only, diagnostics): step-start entry builds per kind (0 fixed mesh, 1 slide mesh, 2 hinge side, 3 flipper surface) and those that
+   // scanned the whole shape because no cycle list existed (a rubber's list is always built: none)
+   inline long g_startBuilds[4] = {}, g_startWhole[4] = {};
    constexpr int kRimCells = 12;   // rim_cells: cells per circle (30 deg each by turning angle, fixed in the object: cell k = [k, k + 1) 2 pi / 12 from the circle's e1 toward e2)
    inline bool g_built = false;   // the load's build ran (profiles noted after it are ignored)
    // the engine reads each static mesh by its features (ContactSurfaceHost ProbeList, PushPieces, StepPieces), its curved features (the cuts' rims, the mesh shapes) among them

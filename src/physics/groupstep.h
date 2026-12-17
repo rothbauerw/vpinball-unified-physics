@@ -453,6 +453,11 @@ namespace GroupStep
       int ne = 0;              // step pieces: the step-start probe's entries (en): the object's other convex pieces and ridges for the step rule; 0 from every other probe
       InList<HitEntry, 8> en;
       int seg = -1;            // a static surface's probe: the face or segment its answer comes from (-1 none), so its step-start entries can be built from a written result (Shape::StartEntries)
+      // entries_one_place (piece S2): a flipper surface's or hinge side's read (TableHit), the part-only store its step-start entries are built from at the step's start: its
+      // passes (npp, pp: the read's PeakTerms, body frame; storage grown, not a limit) and its seg (pseg: the read's nearest or deepest piece, -1 none); 0 / -1 every other read
+      int npp = 0;
+      InList<RubberContact::PeakTerm, 4> pp;
+      int pseg = -1;
       double gapFloor = -1.0;  // >= 0: a read whose true gap is known to be at least this (a list's room: TubeProbe::gapFloor, a part's list); read by the far tests only (FarGap); -1 none
       bool off = false;        // the surface is switched off (not collidable, a drop target down, a body not read here, a twin): no gap to close (FarGap: infinite); a 'not there' read that is neither off nor floored is a fault
       // part_contacts (brief_hinges2): the frame of the read's geometry as data (a hinge side's body frame at the read's angle; fOn false: the world's, every other read): its axes
@@ -480,6 +485,11 @@ namespace GroupStep
       Hit &operator=(const Hit &o)
       {
          seg = o.seg;
+         npp = o.npp;   // (entries_one_place: the part's passes and seg)
+         pp.Fit(npp);
+         for (int j = 0; j < npp; j++)
+            pp[j] = o.pp[j];
+         pseg = o.pseg;
          ne = o.ne;
          en.Fit(ne);
          for (int j = 0; j < ne; j++)
@@ -734,6 +744,9 @@ namespace GroupStep
       int onlyBall = -1;       // >= 0: only this ball meets it (a surface's list of near faces is one ball's)
       int part = -1;           // the part that carries it, its place among the group's parts; -1 = fixed. Its Probe fills the same columns, in the same order, every time
       mutable const double *trial = nullptr;   // a carried surface: each of its part's coordinates moved by this for the probe; null = where they are now
+      // entries_one_place (piece S2): a flipper surface's, hinge side's or slide mesh's step-start entries take this cycle's piece list of the item (GroupStep's HeldList, set by the step
+      // start, SlowForces, around its entry calls); null: none this cycle (the whole shape) or not at a step start
+      mutable const NearList *startList = nullptr;
       virtual ~Shape() = default;
       virtual void Probe(const V3 &c, double R, Hit &h, bool startPressed) const = 0;   // startPressed: the end read of a contact pressing at its step's start (d0 > 0; StaticSurfaceDesign 11.3 rule c: a feature read's); every other read false
       // the step-start probe (ChooseStep's, only): Probe, and a static surface also lists its other convex pieces and ridges in reach as entries (Hit::en; shared_step_only)
@@ -933,6 +946,9 @@ namespace GroupStep
       // (ContactListAccept); piece 2 (brief_held2.md): a fixed surface pressing nothing at the start
       // answers open with no read while the trial stays within its start gap (CompactBegin). false = today's reads
       bool compactContact = true;   // default on while tested (step 3a pieces 1, 2, 2b; DevelopmentRules 6)
+      // entriesOnePlace ([Contact] entries_one_place, piece S2; CoreSurf::g_entriesOnePlace the same key): each part item's cycle list is built before the step's start
+      // reads it (CycleListsNow), so every step start takes this cycle's list; false = built at the attempt only (bb248603b)
+      bool entriesOnePlace = true;
       // hitEvent ([Contact] hit_event; runs/2026-11-23-long-step/design.md 3.11 F1-F4): a predicted touch ends the group step at gap 0 (ChooseStep, TouchEnd); its hit is stepped
       // through as an event (EventRun: the whole group at tc / hitPoints per point, no step choice inside, a touch inside landed on its point and joined) until every member is open
       // or lasting; hit or lasting judged only at touches and event ends (JudgeItem); an open contact sets a step only by its predicted touch, a closed one by no clock.
@@ -3879,6 +3895,7 @@ namespace GroupStep
             paDone[p] = 0;
             paDoneS[p] = 0;
          }
+         CycleListsNow();   // (entries_one_place: the judging start's lists, this cycle's)
          SlowForces(true);
          bool end = true;
          for (int k = 0; k < ni && k < (int)evMem.size(); k++)
@@ -5631,6 +5648,7 @@ namespace GroupStep
             double hChoice;
             {
                EpScope eps(epChoose);
+               CycleListsNow();   // (entries_one_place: the step start's lists, this cycle's)
                hChoice = std::min(ChooseStep(), dt - done);
             }
             double h;
@@ -6046,6 +6064,8 @@ namespace GroupStep
       static void ProbeClear(Hit &hp)
       {
          hp.ne = 0;   // (step pieces: hits are kept and reused; only ProbeStart writes entries)
+         hp.npp = 0;   // (entries_one_place: only a flipper's or hinge side's TableHit writes its passes and seg)
+         hp.pseg = -1;
          hp.kb = 0.0;
          hp.ktb = 0.0;
          hp.nc = 0;   // (hits are kept and reused: a fixed surface writes no columns, and must not inherit a carried one's)
@@ -6726,6 +6746,9 @@ namespace GroupStep
          {
             const Item &it = item[k];
             Hit &hp = hNow[k];   // kept: the step's start probes the same positions
+            const NearList *const sl = it.b < 0 ? HeldList(k) : nullptr;   // (entries_one_place: a part's step-start entries over this cycle's list of the item; null: the whole shape)
+            if (it.b < 0)
+               shape[it.s]->startList = sl;
             if (const Hit *const w = Written(k, ReadStats::kStepStart))   // reads piece 1: the last Accept's written result, its step-start entries built from it (no probe)
             {
                hp = *w;
@@ -6736,6 +6759,8 @@ namespace GroupStep
                ;
             else
                Probe(it, ball, hp, false, true);   // (the step-start probe: a static surface's entries, step pieces)
+            if (it.b < 0)
+               shape[it.s]->startList = nullptr;
             if (it.touching && hp.delta > 0.0)
             {
                const V3 f = hp.n * it.F(hp.delta) - it.xi * it.Kt(hp.delta);
@@ -8647,6 +8672,16 @@ namespace GroupStep
             pc.pieces += pieces;
          }
          return ok;
+      }
+      // entries_one_place (piece S2): every part item's cycle list built before the step's start reads it (SlowForces: its entries over HeldList), the same query and list
+      // CycleList gives BuildNear later in the step (shape and reach only, kept for the cycle); off: built at the attempt only (bb248603b)
+      void CycleListsNow()
+      {
+         if (!cycOn || !set.entriesOnePlace)
+            return;
+         for (int k = 0; k < ni; k++)
+            if (item[k].b < 0 && shape[item[k].s]->part >= 0)
+               CycleList(k);
       }
       // the part finder, the cycle's start (StepsOver): each part's turn over the cycle from the island's balls' kinetic energy (spin included), each ball's query volume
       // (its centre now, its reach ContactReachM from its speed now; its acceleration is not known here: 0, the inside check covers it)

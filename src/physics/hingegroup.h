@@ -432,8 +432,23 @@ namespace HingeGroup
          }
          // the step-start entries (FeatureStepPieces: each feature not pressed whose nearest point is its own, its gap and normal; the ridges and passes about to let go), each with
          // its world normal and column slope: the one part entry code (contactmovingpart.h PartStepEntries) in the body frame (axes E, dn, fr), the column a turn about its x axis
-         // (slope n . (x x pb) = nb.z pb.y - nb.y pb.z at pb = cb - nb R, as a term's)
-         if (!CoreSurf::OutwardSkip(o))   // (outward_only: a marked side builds no list; h.ne stays 0)
+         // (slope n . (x x pb) = nb.z pb.y - nb.y pb.z at pb = cb - nb R, as a term's). entries_one_place (piece S2): none here; the read's passes and seg kept in the Hit
+         // (pp, pseg), the step start builds the entries (TableStartEntries)
+         h.npp = 0;
+         h.pseg = -1;
+         if (CoreSurf::g_entriesOnePlace)
+         {
+            h.pseg = pr.seg;
+            if (pressed && pl.off.size() == plist.size() + 1)
+            {
+               const std::vector<RubberContact::PeakTerm> &pt = RubberContact::PeakTerms();
+               h.npp = (int)pt.size();
+               h.pp.Fit(h.npp);
+               for (int j = 0; j < h.npp; j++)
+                  h.pp[j] = pt[(size_t)j];
+            }
+         }
+         else if (!CoreSurf::OutwardSkip(o))   // (outward_only: a marked side builds no list; h.ne stays 0)
          {
             thread_local RubberContact::RidgeStart rs;
             rs.pieces.Clear();
@@ -449,6 +464,19 @@ namespace HingeGroup
          if (ProbeNoteOn())
             snprintf(probeNote, sizeof probeNote, "table nodes %s feature %d -> depth %.4g um n (%.3f %.3f %.3f) slope %.4g patches %d entries %d", pressed ? "pressed" : "open", deep,
                      h.delta * 1e6, nb.x, nb.y, nb.z, h.c[0].slope * h.grad, h.npat, h.ne);
+      }
+      // entries_one_place (piece S2): the side's step-start entries at the ball's centre c, the part at angle q + dq: TableHit's entry code (PartStepEntries in the body frame
+      // E, dn, fr, the column a turn about its x axis) from the Hit's pieces and the read's passes and seg (rs, seg) over ids (held: a held set); a marked side builds none
+      void TableStartEntries(const int surface, const V3 &c, const double dq, const double R, const int seg, const RubberContact::RidgeStart &rs, const std::vector<int> *const ids,
+                             const bool heldIds, Hit &h) const
+      {
+         const CoreSurf::Object &o = Table(surface);
+         h.ne = 0;
+         if (CoreSurf::OutwardSkip(o))
+            return;
+         const double th = q + dq;
+         const V3 dn = Down(th), fr = Front(th), rel = c - A, cb(rel.Dot(E), rel.Dot(dn), rel.Dot(fr));
+         PartStepEntries(o, R, cb, seg, rs, ids, heldIds, PartFrame { E, dn, fr, V3(), V3(1.0, 0.0, 0.0) }, h);
       }
       // a feature's surface distance from p (CycleMisses, check mode): a region where it holds p's foot (else its outline's edges answer), an edge's segment, a corner's point, less
       // its rounding

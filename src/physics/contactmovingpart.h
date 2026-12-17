@@ -466,18 +466,31 @@ public:
                                  const std::vector<int> & /*held*/) const {}
    // contact identity 2a (contact identity step 2; GroupStep::Shape::StartEntries, HeldStartEntries): the step-start entries of a surface whose read writes none itself, from
    // the hit h at the ball's centre c (its patches and passes rs, its seg), the part's coordinates moved by trial as its read's: a slide mesh's (GroupSlideMesh) at its rest-frame
-   // centre (GroupRestCentre) over its feature object while it is there (GroupHeldMesh at a round: none when off), SlideMesh::StartEntries; ids, held as PartStepEntries'.
-   // A hinge side's entries are its read's own (TableHit); a part with no feature table: none
+   // centre (GroupRestCentre) over its feature object while it is there (GroupHeldMesh at a round: none when off), SlideMesh::StartEntries; ids, held as PartStepEntries'
+   // (held: a held set's id * 4 + role; not held: plain feature ids, entries_one_place's cycle list of the item). A hinge side's and a flipper surface's entries: their
+   // read's own (TableHit) with entries_one_place 0, GroupTableStartEntries with 1; a part with no feature table: none
    void GroupStartEntries(const int surface, const V3 &c, const double *const trial, const double R, const int seg, const RubberContact::RidgeStart &rs,
-                          const std::vector<int> *const ids, GroupStep::Hit &h) const
+                          const std::vector<int> *const ids, const bool held, GroupStep::Hit &h) const
    {
       const SlideMesh *const sm = GroupSlideMesh();
       double rho = 0.0;
       const CoreSurf::Object *const o = sm != nullptr ? GroupHeldMesh(surface, true, rho) : nullptr;
       V3 cr;
       if (o != nullptr && GroupRestCentre(surface, c, trial, cr))
-         sm->StartEntries(*o, cr, R, seg, rs, ids, ids != nullptr, h);
+      {
+         sm->StartEntries(*o, cr, R, seg, rs, ids, held, h);
+         if (GroupStep::FinderCheckEnv())   // (piece S2 counts, diagnostics: a slide mesh's step-start builds and those over the whole shape, no held set)
+         {
+            CoreSurf::g_startBuilds[1]++;
+            CoreSurf::g_startWhole[1] += ids == nullptr ? 1 : 0;
+         }
+      }
    }
+   // entries_one_place (piece S2): a flipper surface's or hinge side's step-start entries (its read builds none: TableHit) at the ball's centre c in the part's frame with its
+   // coordinates moved by trial (null: where they are), from the Hit's pressed pieces and its read's passes rs and seg, over ids (held: a held set's id * 4 + role; null: every
+   // piece), PartStepEntries in the part's frame. 0: not such a surface (the caller takes GroupStartEntries); -1: one that builds nothing here (off, marked outward-only);
+   // > 0 its kind for the counts (2 a hinge side, 3 a flipper surface)
+   virtual int GroupTableStartEntries(int, const V3 &, const double *, double, int, const RubberContact::RidgeStart &, const std::vector<int> *, bool, GroupStep::Hit &) const { return 0; }
    // brief_wireB: a hinge side (GroupHeldWire) takes the held record in its turning body frame: its rows' column turns with the ball
    virtual bool GroupHeldWire(int) const { return false; }
    virtual int GroupCycleMisses(int, const V3 &, double, double, const std::vector<int> &) const { return 0; }                // (GroupStep::Shape::CycleMisses, check mode)

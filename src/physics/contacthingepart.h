@@ -140,6 +140,16 @@ namespace HingeModel
          gp.TableColumns(surface, cr, trial != nullptr ? trial[0] : 0.0, pr, plist, R, h, held);
          h.off = false;   // (as GroupProbe)
       }
+      // entries_one_place (piece S2): the side's step-start entries from the Hit (HingeGroup::Part::TableStartEntries); switched off: none (as GroupProbe)
+      int GroupTableStartEntries(const int surface, const V3 &c, const double *const trial, const double R, const int seg, const RubberContact::RidgeStart &rs,
+                                 const std::vector<int> *const ids, const bool held, GroupStep::Hit &h) const override
+      {
+         h.ne = 0;
+         if (!collidable || CoreSurf::OutwardSkip(gp.Table(surface)))
+            return -1;
+         gp.TableStartEntries(surface, c, trial != nullptr ? trial[0] : 0.0, R, seg, rs, ids, held, h);
+         return 2;
+      }
       int GroupSurfaces() const override { return gp.Surfaces(); }
       void GroupProbe(const int surface, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, const bool startPressed) const override
       {

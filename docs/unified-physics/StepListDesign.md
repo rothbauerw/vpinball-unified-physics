@@ -82,6 +82,12 @@ Every gate also: vpinball.log grep 'beyond its drives' 0; snapshot test 0; Gorga
   (no scan of a whole shape: FeatureStepPieces with no held set scans every piece today). No read builds a list (gates, spinners, wire switches and the
   flipper stop building it inside every read). Until S3, each listed piece's gap is still measured at each step's start, as today. Expected byte-equal
   [inf; CHECK the same inputs, HeldReadDesign 5 ENTRIES; where no held set exists today, the whole-shape scan's extra pieces are out of reach]. Gates as S1.
+  DONE (lead 37, 2026-12-16, user OK; key [Contact] entries_one_place default 1; runs/2026-12-15-lead37-flip: s2c.md, s2d.md, s2e.md, s2t.md): the flipper's and hinge
+  sides' reads build no entries (they keep their passes and seg in the Hit); the one step-start code builds every part surface's entries over the held set, else this cycle's
+  list (built before the cycle's first step start); slide meshes the same. Judged on physics (user 2026-12-16: a read kept from the last cycle no longer brings that cycle's
+  list): Gorgar flipper, stress, stress gates and stand-up drives byte-equal and clean; whole-shape scans 0 for every kind (hinge sides had been 37-40 % of step starts);
+  flipper path with marks off: 34926 builds, balls = old path; snapshot 0 (Gorgar marks off, stand-up). Read cost on gates not measured. A whole-shape fallback stays for an
+  item with no cycle list at all; it never ran.
 - S3 gaps carried from the step's end: the touch check measures each listed piece's true distance at the kept end; the next step starts from it; kept in
   the snapshot. Not byte-equal: today's flat-plane gap at edges, corners and curves goes. Gates: 750-hit bench against today, stress and Gorgar drives
   (failed steps, halvings, steps per cycle), snapshot 0.

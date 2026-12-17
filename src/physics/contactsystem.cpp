@@ -2628,7 +2628,24 @@ struct ContactSystemImpl
             rsS.passes.push_back(h.pk[j]);
          if (mp != nullptr)
          {
-            mp->GroupStartEntries(surface, c, trial, R, seg, rsS, held, h);
+            if (CoreSurf::g_entriesOnePlace)   // entries_one_place (piece S2): a flipper surface's or hinge side's entries built here from its Hit (its pressed pieces, its read's
+            {                                  // passes pp and seg pseg) over the held set or this cycle's list of the item (startList; none: the whole shape, counted)
+               for (int j = 0; j < h.npp; j++)
+                  rsS.passes.push_back(h.pp[j]);
+               const std::vector<int> *const ids = held != nullptr ? held : startList != nullptr ? &startList->ids : nullptr;
+               const int kind = mp->GroupTableStartEntries(surface, c, trial, R, h.pseg, rsS, ids, held != nullptr, h);
+               if (kind > 0 && GroupStep::FinderCheckEnv())   // (the counts: VPX_FINDER_CHECK only)
+               {
+                  CoreSurf::g_startBuilds[kind]++;
+                  CoreSurf::g_startWhole[kind] += ids == nullptr ? 1 : 0;
+               }
+               if (kind != 0)
+                  return;
+               // a slide mesh's (stand-up, drop target) the same: over the held set, else this cycle's list of the item (startList, its plain feature ids; none: the whole shape)
+               mp->GroupStartEntries(surface, c, trial, R, seg, rsS, ids, held != nullptr, h);
+               return;
+            }
+            mp->GroupStartEntries(surface, c, trial, R, seg, rsS, held, held != nullptr, h);
             return;
          }
          thread_local std::vector<RubberContact::StepPiece> ent;
@@ -4560,6 +4577,12 @@ struct ContactSystemImpl
                fprintf(f, "cycles %ld us/cycle %.2f max %.0f steps %ld rounds %ld halvings %ld energysteps %ld failed %ld balls %d\n", n, us / n, usMax, steps, rounds, halv, eSteps, fails, g.nb);
                fprintf(f, "pieces lookups %ld entries %ld stepsset %ld cid_touch %ld\n", GroupStep::pieceStats.lookups, GroupStep::pieceStats.entries, GroupStep::pieceStats.set,
                        GroupStep::pieceStats.cidTouch);   // (shared_step_only counters; contact_identity piece 2a: steps set by a touching item's entry)
+               if (GroupStep::FinderCheckEnv())   // (piece S2, VPX_FINDER_CHECK only: step-start entry builds per kind and those over the whole shape, no cycle list; a rubber's list is always built)
+               {
+                  static const char *const kindName[4] = { "fixed_mesh", "slide_mesh", "hinge_side", "flipper_surface" };
+                  for (int x = 0; x < 4; x++)
+                     fprintf(f, "start_list %s builds %ld whole_shape %ld\n", kindName[x], CoreSurf::g_startBuilds[x], CoreSurf::g_startWhole[x]);
+               }
                {   // (contact identity 2b-3: contact groups per accepted step with any, mean and most; patches in two contacts,
                    // pressed in none and the deepest; the events' springs: events, rises, the largest rise at any match and the losses booked)
                   const GroupStep::PieceStats &ps = GroupStep::pieceStats;

@@ -2504,6 +2504,11 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
    {
       const std::vector<int> *const list = FeatListOf(it, FinderObjIndex());
       FeatureStepPieces(CoreSurf::TheWorld().objs[m_coreObj], bs.R, c, seg, rs, list, list != nullptr ? static_cast<const FinderBallQ *>(it.finderQ) : nullptr, out);   // (a list: from that query)
+      if (FinderCheckOn())   // (piece S2 counts, diagnostics: a fixed mesh's step-start builds and those over the whole shape, no list)
+      {
+         CoreSurf::g_startBuilds[0]++;
+         CoreSurf::g_startWhole[0] += list == nullptr ? 1 : 0;
+      }
       return;
    }
    if (m_surface != nullptr)   // a mesh host with no feature object: a load fault (FinderBuild), not read
@@ -3979,6 +3984,8 @@ void ContactSurfaceHost::HeldStepPieces(const RubberContact::BallSI &bs, const S
          ids.push_back(h >> 2);
    const FinderBallQ *const q = static_cast<const FinderBallQ *>(it.finderQ);
    FeatureStepPieces(CoreSurf::TheWorld().objs[m_coreObj], bs.R, c, seg, rs, &ids, q != nullptr && g_finder.on ? q : nullptr, out);
+   if (FinderCheckOn())   // (piece S2 counts: a fixed mesh's step-start build over its held set)
+      CoreSurf::g_startBuilds[0]++;
 }
 
 // local_hit build 2 (runs/2026-12-04-localhit/build2/brief.md): the faces the ball can press while its centre moves up to reach from c are ONE plane, of normal n. The ball's
