@@ -2608,6 +2608,11 @@ struct ContactSystemImpl
             {
                if (mp == nullptr || mp->GroupSlideMesh() != nullptr)
                   h.ne = 0;
+               if (startSet != nullptr)   // (cycle_start_carry: measured over no pieces, its set empty)
+               {
+                  startSet->took.clear();
+                  startSet->known = true;
+               }
                return;
             }
          }
@@ -2650,10 +2655,14 @@ struct ContactSystemImpl
          }
          thread_local std::vector<RubberContact::StepPiece> ent;
          if (held != nullptr)
+         {
+            if (startSet != nullptr)   // (cycle_start_carry: over a held set, not its list: none reported)
+               startSet->known = false;
             r->HeldStepPieces(bs, *it, c, seg, rsS, *held, ent);
+         }
          else
-            r->StepPieces(bs, *it, c, seg, rsS, ent);
-         if (!RubberContact::g_entriesEndAll)   // (entries_carried: the touch check's end measure is not a step-start list: not counted)
+            r->StepPieces(bs, *it, c, seg, rsS, ent, startSet);   // (startSet: cycle_start_carry, its set reported)
+         if (!RubberContact::g_entriesEndAll && (startSet == nullptr || startSet->measure))   // (entries_carried: the touch check's end measure is not a step-start list: not counted; nor a set alone)
          {
             GroupStep::pieceStats.lookups++;
             GroupStep::pieceStats.entries += (long)ent.size();
@@ -4588,6 +4597,8 @@ struct ContactSystemImpl
                           ps.endMeasures, ps.endMatched, ps.endNotOwn, ps.endPast, ps.endTouch, ps.endKept, ps.carList, ps.cycKept, ps.cycNew);   // (piece S3 counters: GroupStep::PieceStats)
                   fprintf(f, "; item_sets: built %ld remade_ball_out %ld remade_part_range %ld pressed_reads %ld pieces_walked %ld trial_out_read %ld",
                           ps.setBuilt, ps.setRemade[0], ps.setRemade[1], ps.setReads, ps.setPieces, ps.trialOut);   // (StepListDesign 9: one set per item per cycle)
+                  fprintf(f, "; cycle_start_carry: same_set %ld subset_builds %ld new_ids %ld subset_measured %ld dropped %ld full_held %ld full_kind %ld full_key_off %ld full_part_stale %ld repeated_at_one_position %ld carry_check %ld mismatches %ld",
+                          ps.cycSame, ps.cycSubset, ps.cycNewIds, ps.cycMeasured, ps.cycDropped, ps.cycFull[0], ps.cycFull[1], ps.cycFull[2], ps.cycFull[3], ps.cycRepeat, ps.chkCarries, ps.chkMismatch);   // (StepListDesign 10g P2a; no kept read: no_kept_read above, causes in the reads' invalid counts)
                   for (int w = 0; w < GroupStep::ReadStats::kWhys && w < 16; w++)
                      if (ps.notOk[w] != 0)
                         fprintf(f, "; kept_end_not_carried why%d %ld", w, ps.notOk[w]);   // (a written result not kOk, by ReadStats::Why)

@@ -2207,6 +2207,18 @@ namespace RubberContact
       int id = -1;   // entries_carried (piece S3): the piece's feature index in its table (a ridge: its edge's), -1 a pass (no piece): the touch check finds it again at the step's end
       bool keep = true;   // false only in the touch check's end measure (g_entriesEndAll): a piece pressed there or in the read's answer, which a step-start list leaves out
    };
+   // cycle_start_carry (StepListDesign 10g P2a): a fixed surface's step-start entry call reporting its set (FeatureStepPiecesAll, the one place of its rules): took the ids of
+   // the pieces it measures over (its list, or the whole shape, less a region beyond its query's reach), sorted; known false: none reported (a held set, not its list). skip
+   // (sorted; null none): ids of the set not measured (a cycle's start: the set its carried entries are over); measure false: none measured (the set alone); measured: the
+   // pieces it measured
+   struct StepSet
+   {
+      std::vector<int> took;
+      bool known = false;
+      const std::vector<int> *skip = nullptr;
+      bool measure = true;
+      long measured = 0;
+   };
    // entries_carried (piece S3; set by the engine around the touch check's end measure, GroupStep's EndEntryGap, never left on): the step-start entry code
    // (FeatureStepPiecesAll) gives every listed piece whose nearest point is its own, pressed or not, with its signed depth, and a piece in the read's answer too (StepPiece::keep
    // false for those a step-start list leaves out); false: the step-start list (unpressed pieces only)

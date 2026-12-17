@@ -181,3 +181,31 @@ Facts: runs/2026-12-17-lead38/p1read.md (code read of wt-bench-2 = 3b3e23406 + s
    per cycle 1; remade inside a cycle 0 (or each one the bound's fault, logged); trial re-queries 0. Cost by work counts (not wall time) against 3b3e23406 and s3c [inf]:
    no new work; crease and link builds fall; s3c's carried gaps go until P2, so step-start measures rise to 3b3e23406's. Measured: pieces per read, crease and link builds,
    step-start measures, line-search retakes.
+
+## 10. P2 design: each piece's gap measured only when needed (lead 38, 2026-12-17; AGREED by the user 2026-12-17)
+Facts: runs/2026-12-17-lead38/p2read.md (code read of a1f9ffe0b); groupstep.h 6862-6882 and 1067 checked by the lead.
+10a Today [code; meas MV / S drives, p1c]. A kept step's end measures every piece of every item (Accept: 321114 / 4080936 measures for 238899 / 933398 steps); every
+    cycle start measures every piece again (255341 / 4470731), though nothing moved between cycles. The touch check's own measures are few (157 / 582). The step rule
+    (ChooseStep) then drops every piece whose gap is beyond what the ball can close in the longest step (1 ms): closing speed (at least 0.01 m/s) x 1 ms plus the
+    closing acceleration's share; a dropped piece's measure was wasted.
+10b What a piece keeps [prop]: its gap and normal as measured (today's entry) and, to bound it later, two running totals read at the measure: the ball's distance
+    travelled and its part's surface travel (the most any point of the part moves, from its coordinate changes: today's PathMotion form). Lower bound now = gap
+    - (ball's total now - then) - (part's total now - then): two subtractions. A distance travelled is never less than the displacement, so the bound holds.
+    The totals are kept state: in the snapshot and every copy.
+10c When a piece is measured [prop]: at a kept solve's end, only where its bound is within what the step rule could still use: the ball's speed plus the part's point
+    speed (at least 0.01 m/s) over 1 ms, plus the acceleration's share. That is never less than the step rule's own test along the piece's normal, so every piece the
+    step rule would use is measured, exactly where it is measured today; every other piece is carried with its bound [inf: ball paths unchanged].
+10d A piece never measured (new in the set) [prop]: its bound is its item's own gap at that read (the nearest distance to the object is never more than any piece's),
+    less the moves since. A cycle's start measures only pieces new to the set or stale (the ball placed, faces changed, or a part moved by the script: its pose at the
+    cycle's start against its pose at the last kept end; no key covers that today: new). A step start measures nothing.
+10e Kept: the touch check measures what it checks, as today. Not in P2: the items' own reads (P3), the old switches (P4).
+10f Gate: drives MV, S, SG, SU equal to a1f9ffe0b; snapshot 0; 'beyond its drives' 0; counts: measures per step, pieces carried by their bound, step starts that measure 0,
+    measures repeated at one position 0; the 750-hit bench against a1f9ffe0b.
+10g Built in two pieces (user 2026-12-17, after the first P2 build: runs/2026-12-17-lead38/p2.md; running totals had no single place to be kept, my design error).
+    P2a DONE (committed, user OK 2026-12-17; [Contact] cycle_start_carry; runs/2026-12-17-lead38: p2a3.md, p2abench.md, commit_p2a.txt). Known limit: a part whose saved
+    state changed between cycles (a bumper's coil fired) is measured in full (stress 507 of 3.7 M carries): extra measures, never a missed one. P2b next.
+    P2a the cycle's start (10d): an item whose kept read stands (KeptWhy: nothing changed) keeps its last kept end's measures; only pieces new to its set are measured (the
+    set's ids from the last cycle kept with the item), pieces that left are dropped; a stale item (KeptWhy's causes, plus a part moved by the script: its pose at the cycle's
+    start against its last kept end's) is measured in full. Measured today: MV 147963 / S 2871693 measures repeated at the last kept end's position; target 0.
+    P2b the bounds (10b-10c) with each piece's ball centre and part pose at its measure (8.3's own words; no running totals): bound = gap - |ball centre now - then|
+    - the part's largest point move for its pose change (a per-kind largest lever).

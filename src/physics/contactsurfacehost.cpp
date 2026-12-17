@@ -1014,13 +1014,16 @@ namespace
    // left out (raw depth > 0: the answer covers it). The ridges: an unpressed edge between two regions pressed in two patches (its gap from R) and each pass about to let go.
    // q (the ball's query that gave the list; null: none): a region whose plane lies farther than R + q->ext from the query's centre q->c0 is not tested (no point of the query's
    // volume, where the ball stays this cycle, reaches its plane, so none reaches the region)
+   // ss (cycle_start_carry, StepListDesign 10g P2a; null: none): its set reported (RubberContact::StepSet: the ids it measures over, the listed ones less a region beyond the
+   // query's reach, inReach), an id in ss->skip not measured, none measured if !ss->measure
    void FeatureStepPiecesAll(const CoreSurf::Object &o, const double R, const RubberContact::V3 &c, const int seg, const RubberContact::RidgeStart &rs, const std::vector<int> *const list,
-                             const FinderBallQ *const q, std::vector<RubberContact::StepPiece> &out)
+                             const FinderBallQ *const q, std::vector<RubberContact::StepPiece> &out, RubberContact::StepSet *const ss = nullptr)
    {
       using RubberContact::V3;
       const CoreSurf::Features &ft = o.feat;
       const CoreSurf::FeatLinks &L = ft.links;
       const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
+      const auto inReach = [&](const int i) { return !(i < NR && q != nullptr && std::abs(ft.regions[i].n.Dot(q->c0) - ft.regions[i].d) - R > q->ext); };   // (a region's plane within the query's reach)
       thread_local std::vector<std::pair<int, int>> pressed;   // (feature, its patch), sorted
       pressed.clear();
       const RubberContact::PatchPieceList &pp = rs.pieces;
@@ -1050,7 +1053,7 @@ namespace
             const CoreSurf::Region &rg = ft.regions[i];
             const double h = rg.n.Dot(c) - rg.d, d = std::abs(h);
             const double S = R + ft.Round(i);   // (build 3: a rounded region's reach, a hinge plate's; S == R bit for bit at rounding 0)
-            if ((S - d > 0.0 && !all) || d <= 1e-12 || (q != nullptr && std::abs(rg.n.Dot(q->c0) - rg.d) - R > q->ext) || !CoreSurf::RegionHolds(o, i, c))
+            if ((S - d > 0.0 && !all) || d <= 1e-12 || !inReach(i) || !CoreSurf::RegionHolds(o, i, c))
                return;   // (pressed: in the answer; the centre on its plane: no normal; out of the query's reach; its foot outside it: an edge or a corner holds the nearest point)
             put(S - d, h < 0.0 ? rg.n * -1.0 : rg.n);
          }
@@ -1115,25 +1118,51 @@ namespace
             put(delta, n);
          }
       };
+      const auto take = [&](const int i) {   // (ss: the set reported; a skipped id, or every id when !ss->measure, not measured)
+         if (ss != nullptr)
+         {
+            if (!inReach(i))
+               return;   // (one(i) gives nothing for it: the same rule)
+            ss->took.push_back(i);
+            if (!ss->measure || (ss->skip != nullptr && std::binary_search(ss->skip->begin(), ss->skip->end(), i)))
+               return;
+            ss->measured++;
+         }
+         one(i);
+      };
+      if (ss != nullptr)
+      {
+         ss->took.clear();
+         ss->known = true;
+      }
       if (list != nullptr)
       {
          for (const int i : *list)
-            one(i);
+            take(i);
       }
       else
          for (int i = 0; i < ft.Count(); i++)
-            one(i);
+            take(i);
+      if (ss != nullptr)
+         std::sort(ss->took.begin(), ss->took.end());
       for (const RubberContact::PeakTerm &t : rs.passes)   // a pass about to let go: its depth falls at v . n
          if (t.s < 0.0 && t.d > 0.0)
             out.push_back({ -t.d, t.n * -1.0, -1, true });
    }
-   // outward_only (StepListDesign 3 b, piece S1): a surface marked outward-only builds no list (nothing added); every other surface FeatureStepPiecesAll, today's code
+   // outward_only (StepListDesign 3 b, piece S1): a surface marked outward-only builds no list (nothing added; its set empty); every other surface FeatureStepPiecesAll, today's code
    void FeatureStepPieces(const CoreSurf::Object &o, const double R, const RubberContact::V3 &c, const int seg, const RubberContact::RidgeStart &rs, const std::vector<int> *const list,
-                          const FinderBallQ *const q, std::vector<RubberContact::StepPiece> &out)
+                          const FinderBallQ *const q, std::vector<RubberContact::StepPiece> &out, RubberContact::StepSet *const ss = nullptr)
    {
       if (CoreSurf::OutwardSkip(o))
+      {
+         if (ss != nullptr)
+         {
+            ss->took.clear();
+            ss->known = true;
+         }
          return;
-      FeatureStepPiecesAll(o, R, c, seg, rs, list, q, out);
+      }
+      FeatureStepPiecesAll(o, R, c, seg, rs, list, q, out, ss);
    }
 
    // the totals line: running totals once a second of table time (FinderTotals; the bench ends without closing the table), and at the table's close, which clears them
@@ -2503,16 +2532,21 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::Ball
 // pressed face (the probe's patches), of a face sharing an uncut edge with a pressed face (cut B's test as above) and of the probe's own
 // face (seg: its answer covers it). Tubes and ridges as above.
 void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, const int seg, const RubberContact::RidgeStart &rs,
-                                    std::vector<RubberContact::StepPiece> &out) const
+                                    std::vector<RubberContact::StepPiece> &out, RubberContact::StepSet *const ss) const
 {
    using RubberContact::V3;
    out.clear();
+   if (ss != nullptr)   // (cycle_start_carry: a surface with no feature entries measures over no pieces: its set empty; FeatureStepPiecesAll reports its own)
+   {
+      ss->took.clear();
+      ss->known = true;
+   }
    if (CordModel())
       return;
    if (m_surface != nullptr && FeatOn(m_coreObj))   // static features piece 4: the entries from the features (no flood over faces)
    {
       const std::vector<int> *const list = FeatListOf(it, FinderObjIndex());
-      FeatureStepPieces(CoreSurf::TheWorld().objs[m_coreObj], bs.R, c, seg, rs, list, list != nullptr ? static_cast<const FinderBallQ *>(it.finderQ) : nullptr, out);   // (a list: from that query)
+      FeatureStepPieces(CoreSurf::TheWorld().objs[m_coreObj], bs.R, c, seg, rs, list, list != nullptr ? static_cast<const FinderBallQ *>(it.finderQ) : nullptr, out, ss);   // (a list: from that query)
       if (FinderCheckOn() && !RubberContact::g_entriesEndAll)   // (piece S2 counts, diagnostics: a fixed mesh's step-start builds and those over the whole shape, no list)
       {
          CoreSurf::g_startBuilds[0]++;
@@ -2526,7 +2560,7 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
    {
       RubberContact::V3 c0;
       double room = 0.0;
-      FeatureStepPieces(*o, bs.R, c, seg, rs, &RubberFeatsFor(*o, it, c, bs.R + m_radiusSI, c0, room), nullptr, out);
+      FeatureStepPieces(*o, bs.R, c, seg, rs, &RubberFeatsFor(*o, it, c, bs.R + m_radiusSI, c0, room), nullptr, out, ss);
    }
 }
 
