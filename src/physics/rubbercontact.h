@@ -2207,22 +2207,37 @@ namespace RubberContact
       int id = -1;   // entries_carried (piece S3): the piece's feature index in its table (a ridge: its edge's), -1 a pass (no piece): the touch check finds it again at the step's end
       bool keep = true;   // false only in the touch check's end measure (g_entriesEndAll): a piece pressed there or in the read's answer, which a step-start list leaves out
    };
-   // cycle_start_carry (StepListDesign 10g P2a): a fixed surface's step-start entry call reporting its set (FeatureStepPiecesAll, the one place of its rules): took the ids of
-   // the pieces it measures over (its list, or the whole shape, less a region beyond its query's reach), sorted; known false: none reported (a held set, not its list). skip
-   // (sorted; null none): ids of the set not measured (a cycle's start: the set its carried entries are over); measure false: none measured (the set alone); measured: the
-   // pieces it measured
-   struct StepSet
-   {
-      std::vector<int> took;
-      bool known = false;
-      const std::vector<int> *skip = nullptr;
-      bool measure = true;
-      long measured = 0;
-   };
    // entries_carried (piece S3; set by the engine around the touch check's end measure, GroupStep's EndEntryGap, never left on): the step-start entry code
    // (FeatureStepPiecesAll) gives every listed piece whose nearest point is its own, pressed or not, with its signed depth, and a piece in the read's answer too (StepPiece::keep
    // false for those a step-start list leaves out); false: the step-start list (unpressed pieces only)
    inline thread_local bool g_entriesEndAll = false;
+   // StepListDesign 8 (per piece, s8b): an item's kept pieces for its feature read (FeatureProbe) and its step-start entries (FeatureStepPiecesAll), kept with the item
+   // across steps and cycles (GroupStep::Group::pkS, SurfaceState::keptGap.pk): each piece's last measured distance lb (CoreSurf::PieceAt: the read's own nearest distance
+   // where the piece answers, else a lower bound of its surface's distance) and the ball's centre c then, in the read's own frame (a fixed mesh's world, a part's body or
+   // rest frame: the surface stands still there), sorted by id; o the object they belong to (another: none kept). gMin, gC: a lower bound on every piece's distance at gC
+   // (the last read's nearest, or its list's room: a piece new to the set takes gMin - |c - gC|). Set by the group for one read: reach (a piece whose bound is beyond
+   // R + rho + reach is not needed: the step rule's reach in any direction), check (VPX_CARRY_CHECK), renew (a step start's own read or entries: they renew the kept pieces
+   // and its entries skip a piece whose bound is beyond R + reach; false: every other read of the item, a trial's or the touch check's, takes them read-only, its entries
+   // over every piece), caller (the counters' split: 0 the step start's own read, 1 another step-start read, 2 any other); written by the read: lean (assembled from its
+   // pieces, no FeatureRead: the counters')
+   struct PieceRec
+   {
+      int id = -1;
+      double lb = 0.0;
+      V3 c;
+   };
+   struct PieceKeep
+   {
+      std::vector<PieceRec> p;
+      const void *o = nullptr;
+      double gMin = -INFINITY;
+      V3 gC;
+      double reach = 0.0;
+      bool check = false, lean = false, renew = false;
+      int caller = 2;
+   };
+   // the item's kept pieces for the read now (set by the group around a step-start read; null: every other read, the full read as before)
+   inline thread_local PieceKeep *g_pieceKeep = nullptr;
    // one set per item per cycle (StepListDesign 9d): the solver trial points found beyond a ball's energy reach (ContactSurfaceHost::FinderInsideQ, never re-queried), a running
    // count; the group step compares it around a round's Eval to count the rounds that read one (PieceStats::trialOut; the trial is read with the cycle's list as it is)
    inline thread_local long g_trialOut = 0;

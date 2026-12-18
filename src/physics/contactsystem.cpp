@@ -2464,12 +2464,7 @@ struct ContactSystemImpl
       ContactMovingPart *mp = nullptr;   // a part on the group: its own surface, which moves with it
       int surface = 0;
       std::string Name() const override { return r != nullptr ? r->Name() : std::string(); }
-      bool OutwardMarked() const override   // (far_kept's counters: a fixed surface whose feature object, a mesh's or a rubber's table, is marked outward-only at load)
-      {
-         double rho = 0.0;
-         const CoreSurf::Object *const o = mp == nullptr && r != nullptr ? r->HeldMesh(rho) : nullptr;
-         return o != nullptr && o->outward > 0;
-      }
+      bool KeptFrame(const V3 &c, V3 &out) const override { return mp != nullptr && mp->GroupKeptFrame(surface, c, out); }   // (kept gap, StepListDesign 8.3)
       bool RestCentre(const V3 &c, const double *move, V3 &out) const override { return mp != nullptr && mp->GroupRestCentre(surface, c, move, out); }
       bool CycleNear(const V3 &c, const double R, const double reach, GroupStep::NearList &list, int &n) const override { return mp != nullptr && mp->GroupCycleNear(surface, c, R, reach, it != nullptr ? it->lbMove : 0.0, list, n); }   // (step 2b: the part's surface move bound this cycle)
       int CycleMisses(const V3 &c, const double R, const double dq, const std::vector<int> &list) const override { return mp != nullptr ? mp->GroupCycleMisses(surface, c, R, dq, list) : 0; }
@@ -2614,11 +2609,6 @@ struct ContactSystemImpl
             {
                if (mp == nullptr || mp->GroupSlideMesh() != nullptr)
                   h.ne = 0;
-               if (startSet != nullptr)   // (measured over no pieces, its set empty)
-               {
-                  startSet->took.clear();
-                  startSet->known = true;
-               }
                return;
             }
          }
@@ -2658,14 +2648,10 @@ struct ContactSystemImpl
          }
          thread_local std::vector<RubberContact::StepPiece> ent;
          if (held != nullptr)
-         {
-            if (startSet != nullptr)   // (cycle_start_carry: over a held set, not its list: none reported)
-               startSet->known = false;
             r->HeldStepPieces(bs, *it, c, seg, rsS, *held, ent);
-         }
          else
-            r->StepPieces(bs, *it, c, seg, rsS, ent, startSet);   // (startSet: cycle_start_carry, its set reported)
-         if (!RubberContact::g_entriesEndAll && (startSet == nullptr || startSet->measure))   // (entries_carried: the touch check's end measure is not a step-start list: not counted; nor a set alone)
+            r->StepPieces(bs, *it, c, seg, rsS, ent);
+         if (!RubberContact::g_entriesEndAll)   // (entries_carried: the touch check's end measure is not a step-start list: not counted)
          {
             GroupStep::pieceStats.lookups++;
             GroupStep::pieceStats.entries += (long)ent.size();
@@ -3860,15 +3846,26 @@ struct ContactSystemImpl
             held = kh.r;
          }
          g.SetShapeItem(k, km.xi, km.ra, keptWhy < 0 ? &keptNow : nullptr, held, km.touching ? &km.sm : nullptr);
-         // far_kept (StepListDesign 11b, P3a): a fixed surface's kept g0, c0 from the last cycle's end while it stands: no settings reload since, kept through the last cycle and
-         // the ball's static faces the same (a placed ball needs no test: its move lowers the bound by |c - c0|)
-         if (g.set.farKept && sh->mp == nullptr && kept.farState.on && kept.farState.epoch == g_keptEpoch && cy.cycleNo != 0 && kept.farState.cycle + 1 == cy.cycleNo
-             && ContactSurfaceHost::FinderSame(balls[it.a]))
+         // kept gap (StepListDesign 8.3, s8b): a surface's kept g0, c0 (its own frame) and kept pieces from the last cycle's end while they stand: no settings reload since, kept
+         // through the last cycle and the ball's static faces the same (a placed ball, or a part the script moved, needs no test: the move lowers each bound by |c - c0| in the
+         // surface's frame); else none (every piece measured when needed)
+         const bool stands = kept.keptGap.epoch == g_keptEpoch && cy.cycleNo != 0 && kept.keptGap.cycle + 1 == cy.cycleNo && ContactSurfaceHost::FinderSame(balls[it.a]);
+         if (stands && kept.keptGap.on)
          {
-            it.farHas = true;
-            it.farG0 = kept.farState.g0;
-            it.farC0 = kept.farState.c0;
-            it.farR0 = kept.farState.R0;
+            it.gapHas = true;
+            it.gapG0 = kept.keptGap.g0;
+            it.gapC0 = kept.keptGap.c0;
+            it.gapR0 = kept.keptGap.R0;
+         }
+         RubberContact::PieceKeep &pkG = g.PieceKeepOf(k);
+         if (stands)
+            pkG = kept.keptGap.pk;
+         else
+         {
+            pkG.p.clear();
+            pkG.o = nullptr;
+            pkG.gMin = -INFINITY;
+            pkG.gC = V3();   // (with gMin: no centre kept from the group's earlier items, which the cycle's end would carry and the snapshot test hash)
          }
          it.lasting = it.touching && km.touching && km.lasting;   // (lasting_rule: kept with the stretch)
          if (km.touching)   // (contact identity 2b-1: the static surface's contacts, the ball's list's; none while not touching)
@@ -4605,28 +4602,22 @@ struct ContactSystemImpl
                        GroupStep::pieceStats.cidTouch);   // (shared_step_only counters; contact_identity piece 2a: steps set by a touching item's entry)
                {
                   const GroupStep::PieceStats &ps = GroupStep::pieceStats;
-                  fprintf(f, "entries_carried touch_check: measures %ld matched %ld not_own %ld past %ld; kept_end: from_touch_check %ld measured_there %ld;"
-                          " step_start: carried %ld; cycle_start: kept_read_full %ld no_kept_read %ld",
-                          ps.endMeasures, ps.endMatched, ps.endNotOwn, ps.endPast, ps.endTouch, ps.endKept, ps.carList, ps.cycKept, ps.cycNew);   // (piece S3 counters: GroupStep::PieceStats)
+                  fprintf(f, "entries_carried touch_check: measures %ld matched %ld not_own %ld past %ld", ps.endMeasures, ps.endMatched, ps.endNotOwn, ps.endPast);   // (piece S3 counters: GroupStep::PieceStats)
+                  fprintf(f, "; end_gaps (s8d): forms %ld touch_check_taken %ld entries %ld kept_read %ld kept_skip %ld full_read %ld; step_start: carried %ld measured no_carry %ld stale %ld joined %ld"
+                             "; not_taken: local_hit %ld energy %ld next_end %ld event %ld new_cycle %ld other %ld; beyond_travel: entries %ld kept_read %ld kept_skip %ld",
+                          ps.endForms, ps.endTaken, ps.endEntries, ps.endKeptRead, ps.endKeptSkip, ps.endFullRead, ps.startCarried, ps.startMeasured[0], ps.startMeasured[1], ps.startMeasured[2],
+                          ps.notTaken[0], ps.notTaken[1], ps.notTaken[2], ps.notTaken[3], ps.notTaken[4], ps.notTaken[5], ps.beyond[0], ps.beyond[1], ps.beyond[2]);
                   fprintf(f, "; item_sets: built %ld remade_ball_out %ld remade_part_range %ld pressed_reads %ld pieces_walked %ld trial_out_read %ld",
                           ps.setBuilt, ps.setRemade[0], ps.setRemade[1], ps.setReads, ps.setPieces, ps.trialOut);   // (StepListDesign 9: one set per item per cycle)
-                  fprintf(f, "; cycle_start_carry: same_set %ld subset_builds %ld new_ids %ld subset_measured %ld dropped %ld full_held %ld full_kind %ld full_part_stale %ld repeated_at_one_position %ld carry_check %ld mismatches %ld",
-                          ps.cycSame, ps.cycSubset, ps.cycNewIds, ps.cycMeasured, ps.cycDropped, ps.cycFull[0], ps.cycFull[1], ps.cycFull[2], ps.cycRepeat, ps.chkCarries, ps.chkMismatch);   // (StepListDesign 10g P2a; no kept read: no_kept_read above, causes in the reads' invalid counts)
-                  fprintf(f, "; far_kept (other / outward-only): skipped %ld / %ld made %ld / %ld thrown_by_step_rule %ld / %ld late_at_attempt %ld / %ld",
-                          ps.farSkipped[0], ps.farSkipped[1], ps.farMade[0], ps.farMade[1], ps.farThrown[0], ps.farThrown[1], ps.farLate[0], ps.farLate[1]);   // (StepListDesign 11 P3a)
-                  for (int w = 0; w < GroupStep::ReadStats::kWhys && w < 16; w++)
-                     if (ps.notOk[w] != 0)
-                        fprintf(f, "; kept_end_not_carried why%d %ld", w, ps.notOk[w]);   // (a written result not kOk, by ReadStats::Why)
+                  fprintf(f, "; entries_per_piece: carry_check %ld mismatches %ld", ps.chkCarries, ps.chkMismatch);   // (StepListDesign 8, s8b: VPX_CARRY_CHECK, written results' entries)
+                  fprintf(f, "; kept_gap (fixed / part): untouched %ld / %ld full_no_gap_kept %ld / %ld full_bound_in_reach %ld / %ld thrown_by_step_rule %ld / %ld late_at_attempt %ld / %ld kept_check %ld bound_above_gap %ld",
+                          ps.keptSkipped[0], ps.keptSkipped[1], ps.keptNone[0], ps.keptNone[1], ps.keptMade[0], ps.keptMade[1], ps.keptThrown[0], ps.keptThrown[1], ps.keptLate[0], ps.keptLate[1],
+                          ps.keptChk, ps.keptBad);   // (StepListDesign 8: the item's kept gap, fixed and moving surfaces)
+                  fprintf(f, "; pieces: measured %ld carried_by_bound %ld lean_reads (start / other_start / other) %ld / %ld / %ld full_reads %ld / %ld / %ld piece_check %ld different %ld",
+                          ps.pkMeasured, ps.pkCarried, ps.pkLean[0], ps.pkLean[1], ps.pkLean[2], ps.pkFull[0], ps.pkFull[1], ps.pkFull[2], ps.pkChecked, ps.pkBad);   // (StepListDesign 8, s8b: per piece)
                   for (int w = 0; w < GroupStep::ReadStats::kWhys && w < 16; w++)
                      if (ps.notRead[w] != 0)
                         fprintf(f, "; start_read_no_entry why%d %ld", w, ps.notRead[w]);   // (a start not written that read and built no entry)
-                  long any = 0;
-                  for (int w = 0; w < 16; w++)
-                     any += ps.anyway[w];
-                  fprintf(f, "; START_MEASURED_ANYWAY %ld", any);   // (StepListDesign 3d's gate: 0)
-                  for (int w = 0; w < GroupStep::ReadStats::kWhys && w < 16; w++)
-                     if (ps.anyway[w] != 0)
-                        fprintf(f, " why%d %ld", w, ps.anyway[w]);   // (by ReadStats::Why; 0 a written result not carried)
                   fprintf(f, "\n");
                }
                if (GroupStep::FinderCheckEnv())   // (piece S2, VPX_FINDER_CHECK only: step-start entry builds per kind and those over the whole shape, no cycle list; a rubber's list is always built)
@@ -4910,12 +4901,19 @@ struct ContactSystemImpl
          ContactMem &km = bodyOf[gi.a]->e->Mem(it.r, sh->surface);   // (the touch's friction memory: the ball's contact list, contact identity P1)
          KeepRead(kept.kr, g, k, cy.cycleNo, balls[gi.a], sh->mp == nullptr || ContactSystem::CycleS() - sh->mp->steppedS <= 1e-9);   // (reads piece 4: for the next cycle's start;
                                                                                                                                        // a part: not advanced alone after, PartAdvance's test)
-         kept.farState.on = sh->mp == nullptr && gi.farHas;   // far_kept (P3a): a fixed surface's kept g0, c0 for the next cycle's start (none: cleared)
-         kept.farState.g0 = kept.farState.on ? gi.farG0 : 0.0;
-         kept.farState.R0 = kept.farState.on ? gi.farR0 : 0.0;
-         kept.farState.c0 = kept.farState.on ? gi.farC0 : V3();
-         kept.farState.cycle = cy.cycleNo;
-         kept.farState.epoch = g_keptEpoch;
+         kept.keptGap.on = gi.gapHas;   // kept gap (StepListDesign 8.3, s8b): the surface's kept g0, c0 (its own frame) and pieces for the next cycle's start (none: cleared)
+         kept.keptGap.g0 = kept.keptGap.on ? gi.gapG0 : 0.0;
+         kept.keptGap.R0 = kept.keptGap.on ? gi.gapR0 : 0.0;
+         kept.keptGap.c0 = kept.keptGap.on ? gi.gapC0 : V3();
+         if (const RubberContact::PieceKeep *const pkG = g.PK(gi))
+            kept.keptGap.pk = *pkG;
+         else
+         {
+            kept.keptGap.pk.p.clear();
+            kept.keptGap.pk.o = nullptr;
+         }
+         kept.keptGap.cycle = cy.cycleNo;
+         kept.keptGap.epoch = g_keptEpoch;
          if (sh->mp != nullptr)
          {
             it.touching = sh->surface == 0 ? gi.touching : it.touching || gi.touching;
@@ -6574,12 +6572,22 @@ namespace
    {
       // (the friction memory, sm and the contacts' entries: the ball's contact list, hashed with it; contact identity P1)
       h = FnvKept(h, s.kr);  // (the kept read, new to the hash: the o8 check, C14)
-      h = FnvV(h, s.farState.on);   // (far_kept, P3a: the kept gap, centre and radius, its cycle and reload count)
-      h = FnvV(h, s.farState.g0);
-      h = FnvV(h, s.farState.R0);
-      h = FnvV(h, s.farState.c0);
-      h = FnvV(h, s.farState.cycle);
-      return FnvV(h, s.farState.epoch);
+      h = FnvV(h, s.keptGap.on);   // (kept gap, StepListDesign 8.3: the kept gap, centre in the surface's frame and radius, its pieces, its cycle and reload count)
+      h = FnvV(h, s.keptGap.g0);
+      h = FnvV(h, s.keptGap.R0);
+      h = FnvV(h, s.keptGap.c0);
+      h = FnvV(h, s.keptGap.pk.o != nullptr);
+      h = FnvV(h, s.keptGap.pk.p.size());
+      for (const RubberContact::PieceRec &r : s.keptGap.pk.p)
+      {
+         h = FnvV(h, r.id);
+         h = FnvV(h, r.lb);
+         h = FnvV(h, r.c);
+      }
+      h = FnvV(h, s.keptGap.pk.gMin);
+      h = FnvV(h, s.keptGap.pk.gC);
+      h = FnvV(h, s.keptGap.cycle);
+      return FnvV(h, s.keptGap.epoch);
    }
    // step 3a piece 3: a kept held record, field by field (its read's depth, normal and piece only: the rest of it is a copy of a read taken at c0)
    uint64_t FnvHeld(uint64_t h, const KeptHeld &k)

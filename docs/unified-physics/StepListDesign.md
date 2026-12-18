@@ -210,6 +210,31 @@ Facts: runs/2026-12-17-lead38/p2read.md (code read of a1f9ffe0b); groupstep.h 68
     Already known for P2b (p2read.md, p2.md): a piece's bound needs the ball centre and part pose at its measure; parts expose only moves (CoordInfo, groupstep.h 1275),
     no pose and no largest-lever form (PathMotion is R-limited): both are per-kind work to design first.
 
+## 14. Section 8 status (lead 38, 2026-12-18; committed with the user's OK, runs/2026-12-17-lead38: s8d.md, snapfix.md, timing2.md, pathdiff.md, commit_s8.txt)
+Built: per-piece kept gaps (fixed surfaces; bat, hinge sides, drop target, stand-up in their frames; button, plunger, autoplunger, disc as one piece); gaps measured at a
+solve's end and carried, a step's start inside a cycle measures nothing; untouched items skipped by the bound; lean read in the solver's reads; one read per step for parts.
+NOT DONE (section 8 is not finished): (1) a cycle's first step reads every item in full (8.5: only new or changed pieces) - stress ~5 M reads, Gorgar flipper 255 k;
+(2) the solver's accepted reads are not kept (kOtherExit); (3) jet bumper skirt and cord bands read as before (no frame); (4) a local hit or energy step drops the whole
+carry, not per item; (5) event-mode cycle end leaves keptGap gMin / gC stale (contactsystem.cpp ~4911, hashed, harmless). Contact time 1-3 % lower (within spread);
+source +250 lines net. Section 13 below is superseded.
+
+## 13. P3 redo design (lead 38, 2026-12-18; DRAFT for the user; facts runs/2026-12-17-lead38/p3rread.md, FeatureProbe csh 622-700 and ProbeTail cs 2703 checked by the lead)
+13a The decisive test is the solver's far test, not the step rule's: a far item is never read by the solve (Eval's far branch); a not-far one is read every round, so its
+    start read (law, record) is needed. ONE function FarAtStart(g) at the step's start: g > TravShare(a, hMax) + sp hMax (OutOfReach at the longest step; TravelSpeed rises
+    with t, rubbercontact.h 76-85, so it holds for every attempt h <= hMax) plus its preconditions (skNb == nb, !farOff, not touching). Used by every route below.
+13b Fixed untouched surface, in order, each stop exact:
+    1. the kept bound g0 - |c - c0| (P3a): if it passes FarAtStart and the step rule's reach in any direction (P3a's AnyReach): nothing read (as P3a).
+    2. else the lean read: FeatureProbe's !overlap branch alone (FeatureNearest, the room / 'not there' logic; no FeatureRead, FeatReff, patches, entries). Its delta, n,
+       gapFloor, off are the full read's bit for bit wherever no node can press (dist > R + rho, every node's rounding included); else go to 3. If FarAtStart passes and the
+       step rule's own along-n test (with the lean n) drops it: these fields go to hNow, no full read; g0, c0 renewed from it.
+    3. else the full read, as today; g0, c0 renewed.
+    P3a's late read at the attempt's start and FarKeptFar go: every decision is made at the step's start.
+13c Moving parts: the second read per step goes: the step start's read takes this step's list (the cycle lists current before SlowForces, as CycleListsNow already is) and
+    StartListed / hL use hNow. Their lean read waits for a part-move bound (not now).
+13d Ball pairs: unchanged.
+13e Expected: ball paths byte-equal to 2bd7531ec [inf: every stop gives the readers the same fields the full read would]. Gate: four drives, snapshots, carry check, 750-hit bench;
+    counts per route (nothing read / lean / full) and per drive; time against 2bd7531ec in alternating runs.
+
 ## 12. The plan after the timing (user 2026-12-18; runs/2026-12-17-lead38: readcost.md, timing.md)
 Measured: start of this work (3b3e23406) and 58d575cca equal in contact time within the ~2 % run spread (Gorgar flipper 18.7 / 19.1 us per cycle, stress 155 / 157);
 the step-start reads were only ~1-2 % of contact time (a full read of an untouched fixed surface 0.33-0.47 us, the plain distance to its nearest piece 0.025 us, exact).

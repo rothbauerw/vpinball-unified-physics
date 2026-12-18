@@ -365,6 +365,7 @@ namespace ButtonCap
       void GroupProbe(int, const V3 &c, const double R, const double *const trial, Hit &h, bool /*startPressed*/) const override { part.ProbeSurface(c, R, trial != nullptr ? trial[0] : 0.0, h); }
       // the part finder, the path test's motion term (group A): the cap moves along its axis only, |dq|; its probe (ProbeSurface: JetBumper::Revolve::Closest) is the profile's distance at any range
       double GroupPathMotion(int, const V3 &, double, double, const double *const trial) const override { return trial != nullptr ? std::fabs(trial[0]) : 0.0; }
+      bool GroupKeptFrame(int, const V3 &c, V3 &out) const override { out = V3(c.x, c.y, c.z + part.q); return true; }   // (kept gap: ProbeSurface's frame, the cap sunk by q)
       double RegionDist(const V3 &c) const override { return part.RegionDist(c); }
       // the part cull (design part-cull 2R; P6 section 2's translating parts): every point of the cap within FarR(prof) of its centre at rest, slid along its axis by |q| now plus its
       // move this cycle (EnergyMove with the table's energy E). Not clamped at the travel: the stops are springs (EnergyMove above)

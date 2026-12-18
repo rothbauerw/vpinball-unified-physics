@@ -87,22 +87,24 @@ struct ContactMem
 
 // What the group step keeps of a touch between cycles, per surface, beside the ball's contact list (ContactMem: touching, the stretch, the held radius and stiffnesses moved there,
 // contact identity P1)
-// far_kept (StepListDesign 11b, P3a): a fixed surface's kept state for its untouched step starts (GroupStep::Item::farG0, farC0, farR0), carried from a cycle's end to the next
-// cycle's start: the gap g0 of its last full step-start read, the ball's centre c0 and radius R0 then; the cycle it was carried from and the settings' reload count then (stale:
-// another reload, a cycle missed, or the ball's static faces found changed: contactsystem.cpp, where the group's item is set). on: one kept
-struct FarKept
+// kept gap (StepListDesign 8.3, s8b): a surface's kept state for its untouched step starts (GroupStep::Item::gapG0, gapC0, gapR0), carried from a cycle's end to the next
+// cycle's start: the gap g0 of its last step-start read, the ball's centre c0 then in the surface's own frame and radius R0 (on: one kept), and its kept pieces (pk: each
+// piece's last distance and centre in its read's frame, GroupStep's pkS); the cycle it was carried from and the settings' reload count then (stale: another reload, a cycle
+// missed, or the ball's static faces found changed: contactsystem.cpp, where the group's item is set)
+struct KeptGap
 {
    double g0 = 0.0, R0 = 0.0;
    RubberContact::V3 c0;
    uint64_t cycle = 0, epoch = 0;
    bool on = false;
+   RubberContact::PieceKeep pk;
 };
 
 struct SurfaceState
 {
    KeptRead kr;                     // reads piece 4: this surface's last written read of the cycle, for the next cycle's start
    KeptHeld held;                   // step 3a piece 3: a fixed surface's held record (compact_contact), kept until an event
-   FarKept farState;                // far_kept (P3a): the untouched start's kept gap and centre, for the next cycle's start ('far' alone is a Windows macro)
+   KeptGap keptGap;                 // kept gap (StepListDesign 8): the untouched start's kept gap, centre and pieces, for the next cycle's start
 };
 
 // What one ball has with ONE surface: the material parameters, the shear state kept between cycles, and the faces near the ball this cycle.
@@ -204,7 +206,7 @@ public:
    // step pieces (runs/2026-11-22-ringcap design 2.3-2.7): the step-start lookup's entries for the shared step rule: the surface's convex pieces in the ball's list other than
    // the one its answer comes from (seg) and the pressed ones, each its nearest point's depth and normal; and the ridges of its pressed patches (rs). A surface with none: empty
    virtual void StepPieces(const RubberContact::BallSI & /*bs*/, const SurfaceContact & /*it*/, const RubberContact::V3 & /*c*/, int /*seg*/, const RubberContact::RidgeStart & /*rs*/,
-                           std::vector<RubberContact::StepPiece> &out, RubberContact::StepSet * /*ss*/ = nullptr) const { out.clear(); }   // (ss: cycle_start_carry, its set reported)
+                           std::vector<RubberContact::StepPiece> &out) const { out.clear(); }
    virtual const RubberObjectSettings *Settings() const { return nullptr; }   // the step and rest settings of a surface that has them (rubber, wall, primitive, ramp, playfield, disc); null = none
    virtual bool IsFloor() const = 0;        // a surface a ball rests on: gravity acts in the contact's substeps while one is in the contact
    virtual bool GroupModel() const { return false; }   // a ball on it goes through the group step ([Rubbers] ring_model, GroupStepDesign 14)

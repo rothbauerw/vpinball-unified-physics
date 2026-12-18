@@ -456,6 +456,9 @@ public:
    // no rest frame (the surface turns, or the part has none): its patches stay world
    virtual bool GroupRestCentre(int, const V3 &, const double *, V3 &) const { return false; }
    virtual V3 GroupRestToWorld(int, const V3 &v) const { return v; }   // a direction in that frame (where the part is now) back to world: a translating mesh's frame is the world's
+   // kept gap (StepListDesign 8.3): the ball's centre c in the frame surface sf stands still in, where the part is now, for a part whose read forms that frame inline (a
+   // slide along its axis: a button cap, a plunger's rod, an autoplunger's head); false: none here (GroupRestCentre's, if any)
+   virtual bool GroupKeptFrame(int, const V3 &, V3 &) const { return false; }
    // a translating mesh's SlideMesh (drop target, stand-up; null: none): the push-out's read of one with no feature object, its triangle read (SlideMesh::Nearest at GroupRestCentre)
    virtual const SlideMesh *GroupSlideMesh() const { return nullptr; }
    virtual bool GroupCycleNear(int, const V3 &, double, double, double, GroupStep::NearList &, int &) const { return false; }   // the part finder: the cycle's list (GroupStep::Shape::CycleNear); the 5th: the part's surface move bound this cycle (SurfaceContact::lbMove)

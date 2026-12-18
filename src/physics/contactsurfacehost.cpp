@@ -619,6 +619,107 @@ namespace
    }
    RubberContact::TubeProbe FeaturePressed(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const CoreSurf::FeatAnswer &fa,
                                            std::vector<RubberContact::TubeProbe> *const out);
+   // StepListDesign 8 (s8b): FeatureNearest's listed search (room2's (a)) from the item's kept pieces pk, each piece measured only when needed and only once here (PieceAt).
+   // Each listed piece's bound: its kept lb less the ball's move since (a distance changes no faster than the centre moves, in the read's frame where the surface stands
+   // still); a piece new to the set: pk.gMin less the move. Measured: a piece whose bound is within R + rho + pk.reach (it could press, or the step rule could take it or its
+   // entry), then, in rising bound order, every piece whose bound is <= the least measured distance (ties included: it could be the nearest). The pick: the first in list
+   // order with the least measured answer, by '<' (FeatureNearest's loop: any piece not measured is beyond it). Kept: each measured piece's lb and c, the others as they were,
+   // gMin = the least lower bound over the list and its room lr (an unlisted piece lies at least lr away). False: a measured piece within R + rho (FeatureRead could take a
+   // node there: the full read, as before)
+   static bool PiecesNearest(const CoreSurf::Object &o, const RubberContact::V3 &c, const double R, const double rho, const std::vector<int> &list, const double lr,
+                             RubberContact::PieceKeep &pk, bool &any, double &dL, RubberContact::V3 &q, RubberContact::V3 &n, int &id)
+   {
+      using RubberContact::V3;
+      using RubberContact::PieceRec;
+      if (pk.o != &o)   // (another object: none kept; a read-only read then reads in full)
+      {
+         if (!pk.renew)
+            return false;
+         pk.p.clear();
+         pk.o = &o;
+         pk.gMin = -INFINITY;
+         pk.gC = V3();   // (with gMin: no centre kept from another object's pieces)
+      }
+      struct Val
+      {
+         double b, dist, lb;
+         V3 q, n;
+         int id;
+         bool got, ans;
+      };
+      thread_local std::vector<Val> v;
+      thread_local std::vector<int> ord;
+      thread_local std::vector<PieceRec> np;
+      const size_t N = list.size();
+      v.resize(N);
+      ord.clear();
+      const double gNew = pk.gMin - (c - pk.gC).Length();
+      for (size_t j = 0; j < N; j++)
+      {
+         const auto f = std::lower_bound(pk.p.begin(), pk.p.end(), list[j], [](const PieceRec &r, const int i) { return r.id < i; });
+         v[j].b = f != pk.p.end() && f->id == list[j] ? f->lb - (c - f->c).Length() : gNew;
+         v[j].got = false;
+      }
+      double best = INFINITY;
+      const auto measure = [&](const size_t j) {
+         Val &x = v[j];
+         x.got = true;
+         x.ans = CoreSurf::PieceAt(o, list[j], c, x.dist, x.q, x.n, x.id, x.lb);
+         if (x.ans && x.dist < best)
+            best = x.dist;
+         GroupStep::pieceStats.pkMeasured++;
+      };
+      const double need = R + rho + pk.reach;
+      for (size_t j = 0; j < N; j++)
+         if (v[j].b <= need)
+            measure(j);
+         else
+            ord.push_back((int)j);
+      std::sort(ord.begin(), ord.end(), [](const int a, const int b) { return v[(size_t)a].b < v[(size_t)b].b; });
+      for (const int j : ord)
+      {
+         if (v[(size_t)j].b > best)
+            break;
+         measure((size_t)j);
+      }
+      bool press = false;
+      const int nR = (int)o.feat.regions.size();
+      double gMin = lr;
+      double pick = INFINITY;
+      id = -1;
+      np.clear();
+      for (size_t j = 0; j < N; j++)
+      {
+         const Val &x = v[j];
+         if (!x.got)
+         {
+            GroupStep::pieceStats.pkCarried++;
+            gMin = std::min(gMin, x.b);
+            np.push_back({ list[j], x.b, c });   // (its bound kept as a measure at c: the same bound later, b - |c' - c|)
+            continue;
+         }
+         press = press || (!(x.lb > R + rho) && (list[j] >= nR || CoreSurf::RegionHolds(o, list[j], c)));   // (a region presses only where it holds c: FeatTakeAt's test)
+         gMin = std::min(gMin, x.lb);
+         np.push_back({ list[j], x.lb, c });
+         if (x.ans && x.dist < pick)
+         {
+            pick = x.dist;
+            q = x.q;
+            n = x.n;
+            id = x.id;
+         }
+      }
+      if (pk.renew)   // (only the step start's own read renews the kept pieces; a trial's or the touch check's reads them only)
+      {
+         std::sort(np.begin(), np.end(), [](const PieceRec &a, const PieceRec &b) { return a.id < b.id; });
+         pk.p.swap(np);
+         pk.gMin = gMin;
+         pk.gC = c;
+      }
+      dL = pick;
+      any = id >= 0;
+      return !press;
+   }
    RubberContact::TubeProbe FeatureProbe(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const double rho, const std::vector<int> *const list,
                                          const RubberContact::V3 &c0, const double qr, std::vector<RubberContact::TubeProbe> *const out,
                                          const bool startPressed)   // (StaticSurfaceDesign 11.3 rule c: the end read of a contact pressing at its step's start, d0 > 0; every other read false)
@@ -627,25 +728,63 @@ namespace
       using RubberContact::TubeProbe;
       using RubberContact::PatchPieceList;
       thread_local CoreSurf::FeatAnswer fa;
-      CoreSurf::FeatureRead(o, c, bs.R, rho, fa, list);
+      const double lr = list != nullptr ? RubberContact::ListReach { c0, qr }.Room(c) : 0.0;   // (the list's room at c: ListReach, FeatureNearest's rule; no list: room 0)
+      // StepListDesign 8 (s8b): a step-start read with the item's kept pieces (g_pieceKeep) and a list: its listed search from its pieces (PiecesNearest); no piece within
+      // R + rho: FeatureRead would take no node (FeatNodeAt: a node only nearer than R + its rounding), so no FeatureRead and the !overlap branch below runs on that search
+      RubberContact::PieceKeep *const pk = list != nullptr && !startPressed ? RubberContact::g_pieceKeep : nullptr;
+      bool kAny = false;
+      double kL = INFINITY;
+      V3 kq, kn;
+      int kId = -1;
+      const bool lean = pk != nullptr && PiecesNearest(o, c, bs.R, rho, *list, lr, *pk, kAny, kL, kq, kn, kId);
+      if (pk != nullptr)
+      {
+         pk->lean = lean;
+         (lean ? GroupStep::pieceStats.pkLean : GroupStep::pieceStats.pkFull)[pk->caller]++;
+      }
+      if (!lean || pk->check)
+         CoreSurf::FeatureRead(o, c, bs.R, rho, fa, list);
       if (CoreSurf::g_coneFailNew.load(std::memory_order_relaxed) && CoreSurf::g_coneFailNew.exchange(false))   // (brief_ring2 K: shown once, rule 8)
          ContactSystem::NoticeRetired("static_curves: object " + o.name + ": a cone's span end did not converge (counted, logged; the bracket's middle taken)");
       SinkFailNotice(o);
       TubeProbe pr;
-      if (!fa.overlap)
+      if (lean || !fa.overlap)
       {
          double dist;
          V3 q, n;
          int id;
          bool fellBack;
-         const double lr = list != nullptr ? RubberContact::ListReach { c0, qr }.Room(c) : 0.0;   // (the list's room at c: ListReach, FeatureNearest's rule; no list: room 0)
          const double rhoN = lr > 0.0 ? lr : bs.R;
          // room2 (runs/2026-12-09-author-curves/brief_room2.md; StaticSurfaceDesign 11.3): (a) every listed feature at its true distance, however far: dL, the nearest listed;
          // (b) dL <= room: exact (an unlisted feature lies at least the room away). (c) else an unlisted one could be nearer, at >= room: the tree within dL (strictly nearer)
          // only when that could change the push: the end read of a contact pressing at its step's start (startPressed: its chord force takes d1) or room < R (an unlisted feature
          // could press); otherwise dL stands (the true gap >= room - R >= 0 and <= dL - R: no push either way). (d) the room's bound is never written as a depth
          double dL;
-         bool any = CoreSurf::FeatureNearest(o, c, INFINITY, list, c0, qr, dL, q, n, id, fellBack, true);   // (a): the listed features, however far
+         bool any;
+         if (lean)
+         {
+            any = kAny;
+            dL = kL;
+            id = kId;
+            if (any)
+            {
+               q = kq;
+               n = kn;
+            }
+            if (pk->check)   // (VPX_CARRY_CHECK: the full read's own search beside it, bit for bit: no overlap, the same pick)
+            {
+               double dC;
+               V3 qC, nC;
+               int idC;
+               const bool anyC = CoreSurf::FeatureNearest(o, c, INFINITY, list, c0, qr, dC, qC, nC, idC, fellBack, true);
+               GroupStep::pieceStats.pkChecked++;
+               if (fa.overlap || anyC != any || dC != dL || idC != id || (any && (qC.x != q.x || qC.y != q.y || qC.z != q.z || nC.x != n.x || nC.y != n.y || nC.z != n.z)))
+                  if (++GroupStep::pieceStats.pkBad <= 3)
+                     PLOGW << std::setprecision(17) << "VPX_CARRY_CHECK pieces: object " << o.name << " overlap " << fa.overlap << ": kept pick " << id << " " << dL << " m, full read's " << idC << " " << dC << " m";
+            }
+         }
+         else
+            any = CoreSurf::FeatureNearest(o, c, INFINITY, list, c0, qr, dL, q, n, id, fellBack, true);   // (a): the listed features, however far
          dist = dL;
          bool notThere = false;
          if (any && dL <= lr)
@@ -1014,10 +1153,11 @@ namespace
    // left out (raw depth > 0: the answer covers it). The ridges: an unpressed edge between two regions pressed in two patches (its gap from R) and each pass about to let go.
    // q (the ball's query that gave the list; null: none): a region whose plane lies farther than R + q->ext from the query's centre q->c0 is not tested (no point of the query's
    // volume, where the ball stays this cycle, reaches its plane, so none reaches the region)
-   // ss (cycle_start_carry, StepListDesign 10g P2a; null: none): its set reported (RubberContact::StepSet: the ids it measures over, the listed ones less a region beyond the
-   // query's reach, inReach), an id in ss->skip not measured, none measured if !ss->measure
+   // StepListDesign 8 (s8b): at a step start's own read (the item's kept pieces, g_pieceKeep, renewing) a piece whose kept bound is beyond R + the step rule's reach is
+   // carried, not measured (its entry's gap is at least its bound less R: the step rule would drop it); every other piece measured here, its kept bound renewed (PieceAt;
+   // a piece the read itself measured at this centre is not measured again)
    void FeatureStepPiecesAll(const CoreSurf::Object &o, const double R, const RubberContact::V3 &c, const int seg, const RubberContact::RidgeStart &rs, const std::vector<int> *const list,
-                             const FinderBallQ *const q, std::vector<RubberContact::StepPiece> &out, RubberContact::StepSet *const ss = nullptr)
+                             const FinderBallQ *const q, std::vector<RubberContact::StepPiece> &out)
    {
       using RubberContact::V3;
       const CoreSurf::Features &ft = o.feat;
@@ -1118,23 +1258,42 @@ namespace
             put(delta, n);
          }
       };
-      const auto take = [&](const int i) {   // (ss: the set reported; a skipped id, or every id when !ss->measure, not measured)
-         if (ss != nullptr)
+      RubberContact::PieceKeep *const pkE = RubberContact::g_pieceKeep != nullptr && RubberContact::g_pieceKeep->renew && !all ? RubberContact::g_pieceKeep : nullptr;
+      if (pkE != nullptr && pkE->o != &o)   // (another object: none kept)
+      {
+         pkE->p.clear();
+         pkE->o = &o;
+         pkE->gMin = -INFINITY;
+         pkE->gC = RubberContact::V3();   // (with gMin: no centre kept from another object's pieces)
+      }
+      const auto take = [&](const int i) {
+         if (pkE != nullptr)   // (s8b: carried by its bound, or measured here and its bound renewed)
          {
-            if (!inReach(i))
-               return;   // (one(i) gives nothing for it: the same rule)
-            ss->took.push_back(i);
-            if (!ss->measure || (ss->skip != nullptr && std::binary_search(ss->skip->begin(), ss->skip->end(), i)))
+            const auto f = std::lower_bound(pkE->p.begin(), pkE->p.end(), i, [](const RubberContact::PieceRec &r, const int j) { return r.id < j; });
+            const bool has = f != pkE->p.end() && f->id == i;
+            if (has && f->lb - (c - f->c).Length() > R + pkE->reach)
+            {
+               GroupStep::pieceStats.pkCarried++;
                return;
-            ss->measured++;
+            }
+            if (!has || f->c.x != c.x || f->c.y != c.y || f->c.z != c.z)
+            {
+               double d, lb;
+               V3 qq, nn;
+               int id;
+               CoreSurf::PieceAt(o, i, c, d, qq, nn, id, lb);
+               GroupStep::pieceStats.pkMeasured++;
+               if (has)
+               {
+                  f->lb = lb;
+                  f->c = c;
+               }
+               else
+                  pkE->p.insert(f, RubberContact::PieceRec { i, lb, c });
+            }
          }
          one(i);
       };
-      if (ss != nullptr)
-      {
-         ss->took.clear();
-         ss->known = true;
-      }
       if (list != nullptr)
       {
          for (const int i : *list)
@@ -1143,26 +1302,17 @@ namespace
       else
          for (int i = 0; i < ft.Count(); i++)
             take(i);
-      if (ss != nullptr)
-         std::sort(ss->took.begin(), ss->took.end());
       for (const RubberContact::PeakTerm &t : rs.passes)   // a pass about to let go: its depth falls at v . n
          if (t.s < 0.0 && t.d > 0.0)
             out.push_back({ -t.d, t.n * -1.0, -1, true });
    }
    // outward_only (StepListDesign 3 b, piece S1): a surface marked outward-only builds no list (nothing added; its set empty); every other surface FeatureStepPiecesAll, today's code
    void FeatureStepPieces(const CoreSurf::Object &o, const double R, const RubberContact::V3 &c, const int seg, const RubberContact::RidgeStart &rs, const std::vector<int> *const list,
-                          const FinderBallQ *const q, std::vector<RubberContact::StepPiece> &out, RubberContact::StepSet *const ss = nullptr)
+                          const FinderBallQ *const q, std::vector<RubberContact::StepPiece> &out)
    {
       if (CoreSurf::OutwardSkip(o))
-      {
-         if (ss != nullptr)
-         {
-            ss->took.clear();
-            ss->known = true;
-         }
          return;
-      }
-      FeatureStepPiecesAll(o, R, c, seg, rs, list, q, out, ss);
+      FeatureStepPiecesAll(o, R, c, seg, rs, list, q, out);
    }
 
    // the totals line: running totals once a second of table time (FinderTotals; the bench ends without closing the table), and at the table's close, which clears them
@@ -2532,21 +2682,16 @@ RubberContact::TubeProbe ContactSurfaceHost::ProbeList(const RubberContact::Ball
 // pressed face (the probe's patches), of a face sharing an uncut edge with a pressed face (cut B's test as above) and of the probe's own
 // face (seg: its answer covers it). Tubes and ridges as above.
 void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, const int seg, const RubberContact::RidgeStart &rs,
-                                    std::vector<RubberContact::StepPiece> &out, RubberContact::StepSet *const ss) const
+                                    std::vector<RubberContact::StepPiece> &out) const
 {
    using RubberContact::V3;
    out.clear();
-   if (ss != nullptr)   // (cycle_start_carry: a surface with no feature entries measures over no pieces: its set empty; FeatureStepPiecesAll reports its own)
-   {
-      ss->took.clear();
-      ss->known = true;
-   }
    if (CordModel())
       return;
    if (m_surface != nullptr && FeatOn(m_coreObj))   // static features piece 4: the entries from the features (no flood over faces)
    {
       const std::vector<int> *const list = FeatListOf(it, FinderObjIndex());
-      FeatureStepPieces(CoreSurf::TheWorld().objs[m_coreObj], bs.R, c, seg, rs, list, list != nullptr ? static_cast<const FinderBallQ *>(it.finderQ) : nullptr, out, ss);   // (a list: from that query)
+      FeatureStepPieces(CoreSurf::TheWorld().objs[m_coreObj], bs.R, c, seg, rs, list, list != nullptr ? static_cast<const FinderBallQ *>(it.finderQ) : nullptr, out);   // (a list: from that query)
       if (FinderCheckOn() && !RubberContact::g_entriesEndAll)   // (piece S2 counts, diagnostics: a fixed mesh's step-start builds and those over the whole shape, no list)
       {
          CoreSurf::g_startBuilds[0]++;
@@ -2560,7 +2705,7 @@ void ContactSurfaceHost::StepPieces(const RubberContact::BallSI &bs, const Surfa
    {
       RubberContact::V3 c0;
       double room = 0.0;
-      FeatureStepPieces(*o, bs.R, c, seg, rs, &RubberFeatsFor(*o, it, c, bs.R + m_radiusSI, c0, room), nullptr, out, ss);
+      FeatureStepPieces(*o, bs.R, c, seg, rs, &RubberFeatsFor(*o, it, c, bs.R + m_radiusSI, c0, room), nullptr, out);
    }
 }
 

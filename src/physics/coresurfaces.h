@@ -5310,6 +5310,38 @@ namespace CoreSurf
          }
       }
    }
+   // StepListDesign 8 (s8b): the one per-piece measure, piece i at c. NearestOne's answer as FeatureNearest's loop takes it (true: dist, q, n, id; NearestOne's outputs never
+   // depend on its best but through its strict '<' gate, so a pick in list order with '<' over these is that loop's bit for bit) and lb, a lower bound of the distance to the
+   // piece's surface (its rounding out, the form NearestOne gives): the answer's dist where it answers; else a region's plane distance, a shared line's or rounded edge's segment
+   // distance, a corner's point distance (in NearestOne an edge's end answers for it), a groove's axis distance less its radius (any span), each less its rounding; a dead piece
+   // INFINITY (no read takes it); a curve with no foot 0 (measured whenever needed)
+   inline bool PieceAt(const Object &o, const int i, const V3 &c, double &dist, V3 &q, V3 &n, int &id, double &lb)
+   {
+      dist = INFINITY;
+      id = -1;
+      NearestOne(o, i, c, dist, q, n, id);
+      lb = dist;
+      const Features &ft = o.feat;
+      const bool groove = i >= ft.GrooveBase() && i < ft.CurveBase();
+      if (id >= 0 && !groove)
+         return true;
+      const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
+      double s, rho;
+      V3 m;
+      if (groove)   // (signed, Rg - rho: never more than its answer |Rg - rho| nor its entry's gap plus R)
+         lb = ft.grooves[i - ft.GrooveBase()].Foot(c, s, rho, m) ? ft.grooves[i - ft.GrooveBase()].Rg - rho : 0.0;
+      else if (ft.Dead(i))
+         lb = INFINITY;
+      else if (i < NR)
+         lb = std::abs(ft.regions[i].n.Dot(c) - ft.regions[i].d) - ft.Round(i);
+      else if (i < NR + NE)
+         lb = (c - RubberContact::SegNearest(o.vtx[ft.edges[i - NR].v0], o.vtx[ft.edges[i - NR].v1], c)).Length() - ft.Round(i);
+      else if (i < ft.GrooveBase())
+         lb = (c - o.vtx[ft.corners[i - NR - NE]]).Length() - ft.Round(i);
+      else if (i >= ft.CurveBase())
+         lb = 0.0;
+      return id >= 0;
+   }
    // FeatureNearest's candidates within rho of c (the one rule: FeatureNearest, FeaturePieces): the list where it is complete for rho at c (ListReach's rule; FeatureProbe's rho =
    // its Room(c): complete by construction), else the object's tree queried at (c, rho) in id order; fellBack: a list was given but not complete for rho
    inline const std::vector<int> &FeatureCandidates(const Object &o, const V3 &c, const double rho, const std::vector<int> *const list, const V3 &c0, const double r, bool &fellBack)
