@@ -469,8 +469,8 @@ public:
    // contact identity 2a (contact identity step 2; GroupStep::Shape::StartEntries, HeldStartEntries): the step-start entries of a surface whose read writes none itself, from
    // the hit h at the ball's centre c (its patches and passes rs, its seg), the part's coordinates moved by trial as its read's: a slide mesh's (GroupSlideMesh) at its rest-frame
    // centre (GroupRestCentre) over its feature object while it is there (GroupHeldMesh at a round: none when off), SlideMesh::StartEntries; ids, held as PartStepEntries'
-   // (held: a held set's id * 4 + role; not held: plain feature ids, entries_one_place's cycle list of the item). A hinge side's and a flipper surface's entries: their
-   // read's own (TableHit) with entries_one_place 0, GroupTableStartEntries with 1; a part with no feature table: none
+   // (held: a held set's id * 4 + role; not held: plain feature ids, this cycle's list of the item). A hinge side's and a flipper surface's entries: GroupTableStartEntries;
+   // a part with no feature table: none
    void GroupStartEntries(const int surface, const V3 &c, const double *const trial, const double R, const int seg, const RubberContact::RidgeStart &rs,
                           const std::vector<int> *const ids, const bool held, GroupStep::Hit &h) const
    {

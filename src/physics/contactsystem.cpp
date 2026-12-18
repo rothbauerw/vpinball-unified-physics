@@ -2607,14 +2607,14 @@ struct ContactSystemImpl
       // (part_contacts) by the part (ContactMovingPart::GroupStartEntries: a slide mesh's at its rest-frame centre, the trial's as its read's; a hinge side's are its read's own)
       void EntriesOf(const V3 &c, const double R, GroupStep::Hit &h, const std::vector<int> *const held) const
       {
-         if (CoreSurf::g_outwardOnly)   // outward_only (StepListDesign 3 b): a marked surface builds no list (no copies, no entry code); h.ne as its entry code leaves it there:
-         {                              // a static surface's and a slide's 0, a flipper's or hinge side's its read's own (0 for a marked one: TableHit)
+         {   // a surface marked outward-only builds no list (no copies, no entry code); h.ne as its entry code leaves it there: a static surface's and a slide's 0, a
+             // flipper's or hinge side's its read's own (0 for a marked one: TableHit)
             double rho = 0.0;
             if (const CoreSurf::Object *const om = HeldMesh(rho, true); om != nullptr && CoreSurf::OutwardSkip(*om))
             {
                if (mp == nullptr || mp->GroupSlideMesh() != nullptr)
                   h.ne = 0;
-               if (startSet != nullptr)   // (cycle_start_carry: measured over no pieces, its set empty)
+               if (startSet != nullptr)   // (measured over no pieces, its set empty)
                {
                   startSet->took.clear();
                   startSet->known = true;
@@ -2639,24 +2639,21 @@ struct ContactSystemImpl
             rsS.passes.push_back(h.pk[j]);
          if (mp != nullptr)
          {
-            if (CoreSurf::g_entriesOnePlace)   // entries_one_place (piece S2): a flipper surface's or hinge side's entries built here from its Hit (its pressed pieces, its read's
-            {                                  // passes pp and seg pseg) over the held set or this cycle's list of the item (startList; none: the whole shape, counted)
-               for (int j = 0; j < h.npp; j++)
-                  rsS.passes.push_back(h.pp[j]);
-               const std::vector<int> *const ids = held != nullptr ? held : startList != nullptr ? &startList->ids : nullptr;
-               const int kind = mp->GroupTableStartEntries(surface, c, trial, R, h.pseg, rsS, ids, held != nullptr, h);
-               if (kind > 0 && GroupStep::FinderCheckEnv() && !RubberContact::g_entriesEndAll)   // (the counts: VPX_FINDER_CHECK only; not the touch check's end measure)
-               {
-                  CoreSurf::g_startBuilds[kind]++;
-                  CoreSurf::g_startWhole[kind] += ids == nullptr ? 1 : 0;
-               }
-               if (kind != 0)
-                  return;
-               // a slide mesh's (stand-up, drop target) the same: over the held set, else this cycle's list of the item (startList, its plain feature ids; none: the whole shape)
-               mp->GroupStartEntries(surface, c, trial, R, seg, rsS, ids, held != nullptr, h);
-               return;
+            // a flipper surface's or hinge side's entries built here from its Hit (its pressed pieces, its read's passes pp and seg pseg) over the held set or this
+            // cycle's list of the item (startList; none: the whole shape, counted)
+            for (int j = 0; j < h.npp; j++)
+               rsS.passes.push_back(h.pp[j]);
+            const std::vector<int> *const ids = held != nullptr ? held : startList != nullptr ? &startList->ids : nullptr;
+            const int kind = mp->GroupTableStartEntries(surface, c, trial, R, h.pseg, rsS, ids, held != nullptr, h);
+            if (kind > 0 && GroupStep::FinderCheckEnv() && !RubberContact::g_entriesEndAll)   // (the counts: VPX_FINDER_CHECK only; not the touch check's end measure)
+            {
+               CoreSurf::g_startBuilds[kind]++;
+               CoreSurf::g_startWhole[kind] += ids == nullptr ? 1 : 0;
             }
-            mp->GroupStartEntries(surface, c, trial, R, seg, rsS, held, held != nullptr, h);
+            if (kind != 0)
+               return;
+            // a slide mesh's (stand-up, drop target) the same: over the held set, else this cycle's list of the item (startList, its plain feature ids; none: the whole shape)
+            mp->GroupStartEntries(surface, c, trial, R, seg, rsS, ids, held != nullptr, h);
             return;
          }
          thread_local std::vector<RubberContact::StepPiece> ent;
@@ -4613,8 +4610,8 @@ struct ContactSystemImpl
                           ps.endMeasures, ps.endMatched, ps.endNotOwn, ps.endPast, ps.endTouch, ps.endKept, ps.carList, ps.cycKept, ps.cycNew);   // (piece S3 counters: GroupStep::PieceStats)
                   fprintf(f, "; item_sets: built %ld remade_ball_out %ld remade_part_range %ld pressed_reads %ld pieces_walked %ld trial_out_read %ld",
                           ps.setBuilt, ps.setRemade[0], ps.setRemade[1], ps.setReads, ps.setPieces, ps.trialOut);   // (StepListDesign 9: one set per item per cycle)
-                  fprintf(f, "; cycle_start_carry: same_set %ld subset_builds %ld new_ids %ld subset_measured %ld dropped %ld full_held %ld full_kind %ld full_key_off %ld full_part_stale %ld repeated_at_one_position %ld carry_check %ld mismatches %ld",
-                          ps.cycSame, ps.cycSubset, ps.cycNewIds, ps.cycMeasured, ps.cycDropped, ps.cycFull[0], ps.cycFull[1], ps.cycFull[2], ps.cycFull[3], ps.cycRepeat, ps.chkCarries, ps.chkMismatch);   // (StepListDesign 10g P2a; no kept read: no_kept_read above, causes in the reads' invalid counts)
+                  fprintf(f, "; cycle_start_carry: same_set %ld subset_builds %ld new_ids %ld subset_measured %ld dropped %ld full_held %ld full_kind %ld full_part_stale %ld repeated_at_one_position %ld carry_check %ld mismatches %ld",
+                          ps.cycSame, ps.cycSubset, ps.cycNewIds, ps.cycMeasured, ps.cycDropped, ps.cycFull[0], ps.cycFull[1], ps.cycFull[2], ps.cycRepeat, ps.chkCarries, ps.chkMismatch);   // (StepListDesign 10g P2a; no kept read: no_kept_read above, causes in the reads' invalid counts)
                   fprintf(f, "; far_kept (other / outward-only): skipped %ld / %ld made %ld / %ld thrown_by_step_rule %ld / %ld late_at_attempt %ld / %ld",
                           ps.farSkipped[0], ps.farSkipped[1], ps.farMade[0], ps.farMade[1], ps.farThrown[0], ps.farThrown[1], ps.farLate[0], ps.farLate[1]);   // (StepListDesign 11 P3a)
                   for (int w = 0; w < GroupStep::ReadStats::kWhys && w < 16; w++)

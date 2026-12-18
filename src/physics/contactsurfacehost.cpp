@@ -3460,8 +3460,7 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
       std::string by;
       for (const auto &[k, v] : byKind)
          by += (by.empty() ? "" : ", ") + k + " " + std::to_string(v[0]) + "/" + std::to_string(v[1]);
-      PLOGI << "Outward-only: static surfaces marked " << yes << " of " << all << " (" << by << "); [Contact] outward_only " << (CoreSurf::g_outwardOnly ? 1 : 0)
-            << (CoreSurf::g_outwardOnly ? " (marked surfaces build no step-start list)" : " (not used: every list as before)");
+      PLOGI << "Outward-only: static surfaces marked " << yes << " of " << all << " (" << by << ") (marked surfaces build no step-start list)";
    }
    if (hosts.empty() || !ContactSystem::Unified())   // (the stock engine: no finder)
       return;

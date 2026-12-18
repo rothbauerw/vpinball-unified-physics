@@ -46,12 +46,6 @@ namespace CoreSurf
    inline int g_on = 1;
    // [Contact] rim_cells (ContactSettings::rimCells, set by ToStep): a ring contact's friction by fixed rim cells (FeatCurvedAt, FeaturePressed, HeldSetReach's links); false: per span
    inline bool g_rimCells = true;
-   // [Contact] outward_only (ContactSettings::outwardOnly, set by ToStep; StepListDesign 3-4, piece S1): a surface marked outward-only at load (Object::outward) builds no
-   // step-start list (FeatureStepPieces adds nothing; the flipper's and hinge's TableHit and the engine's EntriesOf skip their entry code); false: every surface's list as before
-   inline bool g_outwardOnly = true;
-   // [Contact] entries_one_place (ContactSettings::entriesOnePlace, set by ToStep; StepListDesign 3c, piece S2): a flipper's or hinge side's read (TableHit) builds no step-start
-   // entries; it keeps its passes and seg in its Hit (Hit::pp, pseg) and the one step-start code builds the entries over this cycle's piece list (or the held set); false: as bb248603b
-   inline bool g_entriesOnePlace = true;
    // piece S2 counters (VPX_FINDER_CHECK=1 only, diagnostics): step-start entry builds per kind (0 fixed mesh, 1 slide mesh, 2 hinge side, 3 flipper surface) and those that
    // scanned the whole shape because no cycle list existed (a rubber's list is always built: none)
    inline long g_startBuilds[4] = {}, g_startWhole[4] = {};
@@ -555,7 +549,7 @@ namespace CoreSurf
       Count curvGuard;
       Count coneFail;   // brief_ring2 K: cone span ends whose Newton did not converge (FeatureRead), its total in the table-end line
    };
-   inline bool OutwardSkip(const Object &o) { return g_outwardOnly && o.outward > 0; }   // (outward_only: a marked surface builds no step-start list)
+   inline bool OutwardSkip(const Object &o) { return o.outward > 0; }   // (a marked surface builds no step-start list)
    inline void MarkOutward(Object &o, const bool yes, const char *why = "")   // (outward_only: a part's surface declared by kind in its table builder)
    {
       o.outward = yes ? 1 : 0;

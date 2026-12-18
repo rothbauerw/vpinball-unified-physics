@@ -365,7 +365,7 @@ namespace BatPart
          const GroupStep::NearList *const nl = gp.nearNow;
          const std::vector<int> *const list = nl != nullptr ? &nl->ids : nullptr;
          const RubberContact::TubeProbe pr = CoreSurf::FeatureProbeShared(o, b, cb, 0.0, &plist, startPressed, list, list != nullptr ? nl->c0 : V3(), list != nullptr ? nl->r : 0.0);
-         TableHit(o, cb, phiM, pr, plist, R, h, list, false);
+         TableHit(o, cb, phiM, pr, plist, R, h);
          h.gapFloor = pr.gapFloor;   // (the read's 'not there': its gap's floor, as the static tail's)
       }
       // the bat's columns after the one read (the hinge's TableHit, the bat's frame): from the read pr (body frame; pressed: the merged answer, its peaks in PeakTerms / OnePeak, own
@@ -374,9 +374,9 @@ namespace BatPart
       // coordinate: no Hessian rows, brief_bat2a item 4); the read's frame as data (Hit::fOn: body axes, fp = pb) and its pressed nodes (HitNodes); the depth's Hessian on the centre Hw
       // (pressed: PeakHessian over the peaks turned to world, a ring peak's own M turned F M F^T; open: an edge's -(I - n n^T - t t^T) / r, its axis where the foot is inside it; a
       // region or a curve 0, as the hinge's region), the turning Hessian about z through P (TurnHess), NormalSlope, the turn column's tv (tw 0); its patches as the hinge's (brief_batcid:
-      // each contact its own friction group); the step-start entries over ids (PartStepEntries: column 0 the turn about body z). o: the surface's table (the rubber's or the plastic top's)
+      // each contact its own friction group); no step-start entries (its passes and seg kept in the Hit, the step start builds them). o: the surface's table (the rubber's or the plastic top's)
       void TableHit(const CoreSurf::Object &o, const V3 &cb, const double phiM, const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &plist, const double R,
-                    GroupStep::Hit &h, const std::vector<int> *const ids, const bool heldIds) const
+                    GroupStep::Hit &h) const
       {
          const CoreSurf::Features &ft = o.feat;
          const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
@@ -552,33 +552,16 @@ namespace BatPart
                P.ktG = -1;
             }
          }
-         h.npp = 0;   // entries_one_place (piece S2): no entries here; the read's passes and seg kept in the Hit (pp, pseg), the step start builds them (TableStartEntries)
-         h.pseg = -1;
-         if (CoreSurf::g_entriesOnePlace)
-         {
-            h.pseg = pr.seg;
-            if (pressed && pl.off.size() == plist.size() + 1)
-            {
-               const std::vector<RubberContact::PeakTerm> &pt = RubberContact::PeakTerms();
-               h.npp = (int)pt.size();
-               h.pp.Fit(h.npp);
-               for (int j = 0; j < h.npp; j++)
-                  h.pp[j] = pt[(size_t)j];
-            }
-            return;
-         }
-         if (CoreSurf::OutwardSkip(o))
-            return;   // (outward_only: a marked surface builds no list; h.ne stays 0)
-         thread_local RubberContact::RidgeStart rs;
-         rs.pieces.Clear();
-         rs.passes.clear();
+         h.npp = 0;   // no entries here; the read's passes and seg kept in the Hit (pp, pseg), the step start builds them (TableStartEntries)
+         h.pseg = pr.seg;
          if (pressed && pl.off.size() == plist.size() + 1)
          {
-            rs.pieces.off.assign(pl.off.begin(), pl.off.end());
-            rs.pieces.id.assign(pl.id.begin(), pl.id.end());
-            rs.passes.assign(RubberContact::PeakTerms().begin(), RubberContact::PeakTerms().end());
+            const std::vector<RubberContact::PeakTerm> &pt = RubberContact::PeakTerms();
+            h.npp = (int)pt.size();
+            h.pp.Fit(h.npp);
+            for (int j = 0; j < h.npp; j++)
+               h.pp[j] = pt[(size_t)j];
          }
-         PartStepEntries(o, R, cb, pr.seg, rs, ids, heldIds, PartFrame { h.fx, h.fy, h.fz, V3(), V3(0.0, 0.0, gp.geo.dirSign) }, h);
       }
       // the finder's gap (Probe(c)): the table's nearest piece where the bat is now (FeatureNearest over every piece, the push-out's NearestOne), its law's radius (FeatReff)
       RubberContact::TubeProbe TableNear(const V3 &c, const double R) const
@@ -948,7 +931,7 @@ namespace BatPart
       void GroupHeldColumns(const int sf, const V3 &cr, const double *const trial, const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &plist, const double R,
                             GroupStep::Hit &h, const std::vector<int> &held) const override
       {
-         TableHit(Tab(sf), cr, TrialAngle(trial), pr, plist, R, h, &held, true);
+         TableHit(Tab(sf), cr, TrialAngle(trial), pr, plist, R, h);
       }
       bool GroupHeldWire(int) const override { return TableOn(); }
       // entries_one_place (piece S2): the surface's step-start entries from the Hit: TableHit's entry code (PartStepEntries in the bat's frame at the trial's angle and pivot,

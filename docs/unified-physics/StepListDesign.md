@@ -210,6 +210,17 @@ Facts: runs/2026-12-17-lead38/p2read.md (code read of a1f9ffe0b); groupstep.h 68
     Already known for P2b (p2read.md, p2.md): a piece's bound needs the ball centre and part pose at its measure; parts expose only moves (CoordInfo, groupstep.h 1275),
     no pose and no largest-lever form (PathMotion is R-limited): both are per-kind work to design first.
 
+## 12. The plan after the timing (user 2026-12-18; runs/2026-12-17-lead38: readcost.md, timing.md)
+Measured: start of this work (3b3e23406) and 58d575cca equal in contact time within the ~2 % run spread (Gorgar flipper 18.7 / 19.1 us per cycle, stress 155 / 157);
+the step-start reads were only ~1-2 % of contact time (a full read of an untouched fixed surface 0.33-0.47 us, the plain distance to its nearest piece 0.025 us, exact).
+The pieces were chosen by work counts, not by a time profile (lead error). The plan, agreed: keep 'only once' and 'only when needed'; make it simpler and faster.
+1. P4a: delete the old paths and keys of outward_only, entries_one_place, entries_carried, cycle_start_carry (P2a kept).
+2. P3 redone: the bound skip stays; when it fails, a lean exact read (the nearest piece and its distance, no contact or entry work) instead of a full read; the full read
+   only when that distance is within the next step's reach; one reach test (P3a's two tests and its late read go); moving parts take the lean read (no skip until a part
+   move bound exists) and lose their second read per step. Designed with the code read first.
+3. P4b: delete far_kept's old path and the leftovers.
+4. Profile where the contact time goes, stage by stage; the next work is chosen by that.
+
 ## 11. P3 design: an untouched surface keeps its distance (lead 38, 2026-12-17; P3a AGREED by the user 2026-12-17; P3a DONE: committed, user OK 2026-12-18,
 ##     [Contact] far_kept, runs/2026-12-17-lead38/p3a.md, commit_p3a.txt; reads removed 28 / 52 / 11 / 44 % on Gorgar flipper / stress / stress gates / stand-up)
 Facts: runs/2026-12-17-lead38/p3count.md (counts), p3read.md (routes, readers, bounds).
