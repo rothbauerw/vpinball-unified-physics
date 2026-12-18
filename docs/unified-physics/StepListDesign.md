@@ -204,6 +204,27 @@ Facts: runs/2026-12-17-lead38/p2read.md (code read of a1f9ffe0b); groupstep.h 68
 10g Built in two pieces (user 2026-12-17, after the first P2 build: runs/2026-12-17-lead38/p2.md; running totals had no single place to be kept, my design error).
     P2a DONE (committed, user OK 2026-12-17; [Contact] cycle_start_carry; runs/2026-12-17-lead38: p2a3.md, p2abench.md, commit_p2a.txt). Known limit: a part whose saved
     state changed between cycles (a bumper's coil fired) is measured in full (stress 507 of 3.7 M carries): extra measures, never a missed one. P2b next.
+    P2b DROPPED (user 2026-12-17, after the count runs/2026-12-17-lead38/p2bcount.md): the pieces a bound could skip are those that own their nearest point and lie beyond
+    the next step's reach: Gorgar flipper drive 3220 of the 3424 entries the step rule received (204 used); at most 0.4-1.0 % of the pieces measured per drive.
+    Open from P2a: VPX_CARRY_CHECK has no TestingPlaybook section 8 line (the doc is over its 16000-byte limit; making room means shortening other lines: ask the user).
+    Already known for P2b (p2read.md, p2.md): a piece's bound needs the ball centre and part pose at its measure; parts expose only moves (CoordInfo, groupstep.h 1275),
+    no pose and no largest-lever form (PathMotion is R-limited): both are per-kind work to design first.
+
+## 11. P3 design: an untouched surface keeps its distance (lead 38, 2026-12-17; P3a AGREED by the user 2026-12-17; P3a DONE: committed, user OK 2026-12-18,
+##     [Contact] far_kept, runs/2026-12-17-lead38/p3a.md, commit_p3a.txt; reads removed 28 / 52 / 11 / 44 % on Gorgar flipper / stress / stress gates / stand-up)
+Facts: runs/2026-12-17-lead38/p3count.md (counts), p3read.md (routes, readers, bounds).
+11a Today [code; meas]. A surface the ball is not touching (far, or just left: an open held record) is read in full at every step's start (SlowForces); the step rule
+    then throws away 96-99 % of those reads (fixed: Gorgar flipper 82845, stress 463630, stress gates 61134, stand-up 65802). Nothing is kept: the next step reads again.
+11b Kept [prop]: per untouched item, the gap g0 of its last full read and the ball centre c0 at it. Bound now = g0 - |c - c0|: exact for a fixed surface (a distance falls
+    no faster than the ball moves), valid across cycles; a placed ball needs no key (its move makes the bound small); faces changed or settings reloaded: stale (KeptWhy).
+11c The read is skipped [prop] while the bound, used as the item's gap, passes both far tests that use it today: the step rule's reach in any direction over 1 ms
+    (max(|v|, vFloor) hMax + |a| hMax^2/2, as 10c) and the attempt's far test (OutOfReach with FarGap = the bound; FarStillFarRun checks it after the solve, as today).
+    Then no reader needs the read: the step rule skips it, the solve treats it as far. Otherwise it is read in full, as today, and its g0 and c0 renewed.
+11d Open held records (just left) take the same path: their record already holds this rule (|c - c0| < gap0: nothing pressed), so its kept gap is the item's g0.
+11e Not in P3a [prop]: moving parts (no bound on a part's move between two times exists for every kind: p3read 4), their second per-step list read (StartListed); ball pairs
+    (their exact gap is as cheap as a bound). Those are P3b, designed after P3a's numbers. Outward-only surfaces counted apart, to judge a direction bound later.
+11f Expected [inf]: ball paths equal (a skipped read is one the step rule and the far test would have discarded); a difference is traced (Eval writes a far item's d0: its
+    readers are not checked). Gate: four drives equal to 0fc2eb2f4, carry check and snapshot 0, 750-hit bench; counts: reads skipped, reads made then thrown away, by kind.
     P2a the cycle's start (10d): an item whose kept read stands (KeptWhy: nothing changed) keeps its last kept end's measures; only pieces new to its set are measured (the
     set's ids from the last cycle kept with the item), pieces that left are dropped; a stale item (KeptWhy's causes, plus a part moved by the script: its pose at the cycle's
     start against its last kept end's) is measured in full. Measured today: MV 147963 / S 2871693 measures repeated at the last kept end's position; target 0.

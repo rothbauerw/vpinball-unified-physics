@@ -292,6 +292,10 @@ namespace GroupStep
       // middle ones (a middle patch sharing no piece with a group); a born group's piece with no pressed node in its read (its surface unknown); start - end
       // patch pairs of a born and a contact's patch sharing a piece (two groups here)
       long cidBorn = 0, cidBornMax = 0, cidBornSteps = 0, cidFirst = 0, cidNoGroup = 0, cidNoGroupMid = 0, cidBornMiss = 0, cidBornShare = 0;
+      // far_kept (StepListDesign 11 P3a): an untouched fixed surface's step-start reads (not written: why4 / why6), each [0] other, [1] outward-only (its CoreSurf mark,
+      // Shape::OutwardMarked): skipped by the kept bound (farSkipped), read in full at the step's start (farMade) and of those thrown away by the step rule (farThrown: ChooseStep's
+      // reach test drops the item itself), read at an attempt's start after a skip because the far test on the bound failed there (farLate)
+      long farSkipped[2] = {}, farMade[2] = {}, farThrown[2] = {}, farLate[2] = {};
    };
    inline PieceStats pieceStats;
    // reads piece 1 counters (ReadsDesign 3, 4; always on, cheap; logged every 1000 contact cycles and at the table's end, ContactSystem): each caller's reads probed or taken
@@ -795,6 +799,7 @@ namespace GroupStep
       // the set it measures over (RubberContact::StepSet; a skip list, or the set alone); left not known by a shape whose entry code reports none
       mutable RubberContact::StepSet *startSet = nullptr;
       virtual std::string Name() const { return std::string(); }   // diagnostics (VPX_GROUP_CLAMP_TRACE): its owner's name
+      virtual bool OutwardMarked() const { return false; }   // far_kept's counters only: a surface whose feature object is marked outward-only at load (CoreSurf::Object::outward)
       // P3b pieces 2-3: a surface its part translates (SlideMesh): the ball's centre c in the surface's rest frame, its part's coordinates moved by move (the part's own, from its first;
       // null = where they are). Its patch geometry is in that frame, so the friction groups take the centres there. False: none
       virtual bool RestCentre(const V3 & /*c*/, const double * /*move*/, V3 & /*out*/) const { return false; }
@@ -1000,6 +1005,10 @@ namespace GroupStep
       // cycleStartCarry ([Contact] cycle_start_carry, StepListDesign 10g P2a): a cycle's start keeps an item's last kept end's entries where its kept read stands (only ids new to its
       // set measured, entries whose piece left dropped; CycleStartCarry); Accept stores the set's ids with the measure (Hit::li); false = a1f9ffe0b's path
       bool cycleStartCarry = true;
+      // farKept ([Contact] far_kept, StepListDesign 11b-11e P3a): an untouched fixed surface's step-start read (not written: why4 / why6) skipped while its kept bound g0 - |c - c0|
+      // (Item::farG0, farC0: its last full read's gap as FarGap forms it, a distance falls no faster than the ball moves) is beyond the step rule's reach in any direction and
+      // the attempt's far test (OutOfReach on the bound); else read in full and g0, c0 renewed (SlowForces, FarKeptFar, BeginAttempt); false = 0fc2eb2f4's path
+      bool farKept = true;
       // hitEvent ([Contact] hit_event; runs/2026-11-23-long-step/design.md 3.11 F1-F4): a predicted touch ends the group step at gap 0 (ChooseStep, TouchEnd); its hit is stepped
       // through as an event (EventRun: the whole group at tc / hitPoints per point, no step choice inside, a touch inside landed on its point and joined) until every member is open
       // or lasting; hit or lasting judged only at touches and event ends (JudgeItem); an open contact sets a step only by its predicted touch, a closed one by no clock.
@@ -1620,7 +1629,13 @@ namespace GroupStep
       V3 xi;                          // the shear spring's stretch (in the contact plane)
       RubberContact::SlipMem sm;      // friction_edge: the one-group stretch's grip / slip record of the last accepted step (KinkDesign 4d; a contact's own on its list entry, cl); none: default
       RubberContact::RollAngle ra;    // the rolling and twist springs' angles (roll_model 1)
-      std::vector<ContactList::Entry> cl;        // contact identity 2b-1: a fixed static surface's contacts at the last accepted step's end (ContactListAccept; ContactMem::cl between cycles)
+      // far_kept (StepListDesign 11b, P3a): an untouched fixed surface's kept state, read only by its own step-start rule (SlowForces, BeginAttempt): the gap g0 of its last full
+      // step-start read as FarGap forms it, the ball's centre c0 and radius R0 then (farHas: one kept; renewed at every full read the rule makes, carried between cycles in
+      // SurfaceState::far); farSkip: this step's start skipped the read (its hNow is not this step's), farRead: this step's start read it in full (the counters' 'made')
+      mutable double farG0 = 0.0, farR0 = 0.0;
+      mutable V3 farC0;
+      mutable bool farHas = false, farSkip = false, farRead = false;
+      std::vector<ContactList::Entry> cl;       // contact identity 2b-1: a fixed static surface's contacts at the last accepted step's end (ContactListAccept; ContactMem::cl between cycles)
       // the springs' stored energy the books read (J): contact identity 2b-3, an item with contacts (cl): theirs, each at the stiffness its memory was stored at (ContactList::StoredE)
       double ShearE(const double d) const { return !cl.empty() ? ContactList::StoredE(cl, false) : 0.5 * Kt(d) * xi.Dot(xi); }
       double RollE(const double d) const { return !cl.empty() ? ContactList::StoredE(cl, true) : 0.5 * Kr(d) * ra.th.Dot(ra.th) + 0.5 * Ktw(d) * ra.tw * ra.tw; }
@@ -5801,6 +5816,7 @@ namespace GroupStep
             r.links.clear();
          }
          it.xi = xi;
+         it.farHas = it.farSkip = it.farRead = false;   // (far_kept, P3a: nothing kept until the owner gives the last cycle's, or a full read makes one)
          it.sm = sm != nullptr ? *sm : RubberContact::SlipMem();
          it.ra = ra;
          if (kept != nullptr)   // reads piece 4 (ReadsDesign 2): every input of the read unchanged since the last Accept: its result, and the step's start takes it
@@ -6787,6 +6803,7 @@ namespace GroupStep
          {
             const Item &it = item[k];
             Hit &hp = hNow[k];   // kept: the step's start probes the same positions
+            it.farSkip = it.farRead = false;   // (far_kept: this start's own flags, set below)
             const NearList *const sl = it.b < 0 ? HeldList(k) : nullptr;   // (entries_one_place: a part's step-start entries over this cycle's list of the item; null: the whole shape)
             if (it.b < 0)
                shape[it.s]->startList = sl;
@@ -6810,14 +6827,16 @@ namespace GroupStep
             }
             else
             {
-               if (HeldStart(k, hp))   // step 3a piece 3: a held record standing here: its read and its entries over its held set (counted by HeldStart)
-                  ;
-               else
-                  Probe(it, ball, hp, false, true);   // (the step-start probe: a static surface's entries, step pieces)
-               if (whyS >= 0 && (cycFresh || hp.ne > 0))
-                  CarriedStartBuilt(whyS);
-               else if (whyS >= 0)
-                  pieceStats.notRead[whyS & 15]++;   // (a start that read but built no entry: nothing in its list)
+               // far_kept (StepListDesign 11c, P3a): an untouched fixed surface not written (why4 / why6) whose kept bound is above 0 waits for the test after this loop (fNet whole
+               // there: the step rule's reach); it adds nothing here (not touching). Every other start reads in full as before, and a far_kept item's g0 and c0 are renewed
+               const bool fk = FarKeptElig(k);
+               it.farSkip = fk && FarKeptCand(k);
+               if (!it.farSkip)
+               {
+                  StartReadFull(k, hp, whyS);
+                  if (fk)
+                     FarKeptRenew(k, hp, false);
+               }
             }
             if (it.b < 0)
                shape[it.s]->startList = nullptr;
@@ -6842,6 +6861,79 @@ namespace GroupStep
                if (set.lastingRule)
                   part[p]->BallForceNow(ball, nb, fSlow);
             }
+         // far_kept (StepListDesign 11c, P3a): each waiting item's read skipped while its bound g0 - |c - c0| (a fixed surface: a distance falls no faster than the ball moves) is
+         // beyond the step rule's reach in any direction, max(|v|, vFloor) hMax + |a| hMax^2 / 2 + 1e-9 (a from fNet, now whole, as ChooseStep takes it; ChooseStep's own test is
+         // that along one normal, never more): the step rule would drop the item and its entries (each entry's gap at least the item's). The attempt's far test decides the rest
+         // (BeginAttempt). Else read in full here, at the same positions, and g0, c0 renewed
+         for (int k = 0; k < ni; k++)
+         {
+            const Item &it = item[k];
+            if (!it.farSkip)
+               continue;
+            const Ball &A = ball[it.a];
+            const V3 aNow = fNet[it.a] * (1.0 / A.m);
+            const double reachAny = std::max(A.v.Length(), set.vFloor) * set.hMax + 0.5 * aNow.Length() * set.hMax * set.hMax + 1e-9;
+            if (FarKeptBound(k) > reachAny)
+            {
+               pieceStats.farSkipped[FarKeptOut(k)]++;
+               continue;
+            }
+            it.farSkip = false;
+            StartReadFull(k, hNow[k], it.b < 0 && set.entriesCarried ? WhyNotWritten(k) : -1);
+            FarKeptRenew(k, hNow[k], false);
+         }
+      }
+      // far_kept (StepListDesign 11, P3a): item k's step-start full read (as before P3a: a held record standing here, else the step-start probe with its entries), counted by
+      // its route whyS (entries_carried; -1 not counted)
+      void StartReadFull(const int k, Hit &hp, const int whyS) const
+      {
+         if (HeldStart(k, hp))   // step 3a piece 3: a held record standing here: its read and its entries over its held set (counted by HeldStart)
+            ;
+         else
+            Probe(item[k], ball, hp, false, true);   // (the step-start probe: a static surface's entries, step pieces)
+         if (whyS >= 0 && (cycFresh || hp.ne > 0))
+            CarriedStartBuilt(whyS);
+         else if (whyS >= 0)
+            pieceStats.notRead[whyS & 15]++;   // (a start that read but built no entry: nothing in its list)
+      }
+      // far_kept (StepListDesign 11b-11d, P3a): the items the rule covers: the key on, no hit event running (its members' frames: not P3a's), an untouched fixed surface (a ball
+      // and a shape with no part, not listed) whose step start is not written: why4 (kNotRead: far or not read at the last Accept) or why6 (kCompact: an open held record, 11d)
+      bool FarKeptElig(const int k) const
+      {
+         const Item &it = item[k];
+         if (!set.farKept || eventMode || it.b >= 0 || it.s < 0 || shape[it.s] == nullptr || shape[it.s]->part >= 0 || it.nearK >= 0 || it.touching)
+            return false;
+         const int why = WhyNotWritten(k);
+         return why == ReadStats::kNotRead || why == ReadStats::kCompact;
+      }
+      // the bound now: g0 - |c - c0|, never more than the surface's distance less R (FarGap's gap is never more; a distance is 1-Lipschitz in the centre)
+      double FarKeptBound(const int k) const
+      {
+         const Item &it = item[k];
+         return it.farG0 - (ball[it.a].c - it.farC0).Length();
+      }
+      // a candidate to skip: a kept g0 at this ball's radius, no pressed held record standing (HeldStart would read it: its record kept as it is) and a bound above 0
+      bool FarKeptCand(const int k) const
+      {
+         const Item &it = item[k];
+         if (!it.farHas || it.farR0 != ball[it.a].R)
+            return false;
+         if (set.compactContact && HeldKeep(k, Rec(k), ball))
+            return false;
+         return FarKeptBound(k) > 0.0;
+      }
+      int FarKeptOut(const int k) const { return shape[item[k].s]->OutwardMarked() ? 1 : 0; }   // (the counters' split)
+      // a full read made: g0 as FarGap forms it (a 'not there' read: its floor; no floor: 0, never skipped), c0 and R0 now; a switched-off surface keeps nothing (it may be
+      // switched on: read every step as before). Counted made (late: at an attempt's start after a skip)
+      void FarKeptRenew(const int k, const Hit &hp, const bool late) const
+      {
+         const Item &it = item[k];
+         it.farHas = !hp.off;
+         it.farG0 = hp.off ? 0.0 : hp.delta <= -1.0 ? std::max(hp.gapFloor, 0.0) : hp.gapFloor >= 0.0 ? std::min(-hp.delta, hp.gapFloor) : -hp.delta;
+         it.farC0 = ball[it.a].c;
+         it.farR0 = ball[it.a].R;
+         it.farRead = !late;
+         (late ? pieceStats.farLate : pieceStats.farMade)[FarKeptOut(k)]++;
       }
       // The step choice from the state now (accuracy only)
       double ChooseStep() const
@@ -6869,6 +6961,11 @@ namespace GroupStep
          for (int k = 0; k < ni; k++)
          {
             const Item &it = item[k];
+            if (it.farSkip)   // far_kept (P3a): its read skipped by a bound beyond the reach below along any normal: the item and its entries dropped, as its read's test would (no read)
+            {
+               it.lasting = false;   // (lasting_rule: open, as the test below sets it)
+               continue;
+            }
             Hit &hp = hNow[k];
             const Ball &A = ball[it.a];
             // a carried surface: its point's speed now, and what the ball meets through it: the part's body at the contact
@@ -6908,6 +7005,8 @@ namespace GroupStep
                {
                   if (e < 0)
                      it.lasting = false;   // (lasting_rule: open)
+                  if (e < 0 && it.farRead)
+                     pieceStats.farThrown[FarKeptOut(k)]++;   // (far_kept's counter: a full read this start made, dropped here)
                   return;   // cannot be reached within the longest step
                }
                Item L = it;
@@ -9319,6 +9418,27 @@ namespace GroupStep
             farGap[k] = g;
          }
          return beyond;
+      }
+      // far_kept (StepListDesign 11c, P3a): item k, its step-start read skipped by its kept bound g (SlowForces), at this attempt's start: the far test as for a read (OutOfReach)
+      // with the bound as its gap (farHb: depth -g, floor g, no part column, on; FarGap gives g). Far: what a far item's start sets (its record by CompactBegin with no read: off;
+      // d0s -g, h0s farHb: read only by the trace print, Eval's far branch e.d0; farGap g, checked after the solve by FarStillFarRun as any far item's). Not far: false, nothing set
+      Hit farHb;
+      bool FarKeptFar(const int k, const double h)
+      {
+         const double g = FarKeptBound(k);
+         farHb.off = false;
+         farHb.delta = -g;
+         farHb.gapFloor = g;
+         farHb.nc = 0;
+         farHb.ne = 0;
+         if (farOff || !OutOfReach(k, item[k], -g, h, farHb))
+            return false;
+         if (set.compactContact)
+            CompactBegin(k, farHb, false);
+         d0s[k] = -g;
+         h0s[k] = farHb;
+         farNow[k] = 1;
+         return true;
       }
       bool OutOfReach(const int k, const Item &it, const double d0, const double h, const Hit &h0)
       {
@@ -13458,6 +13578,14 @@ namespace GroupStep
             // the start read: the step start's (no copy); a listed part contact's on its cycle list, once per step (reads piece 1); else probed
             Hit hq;
             const bool fromNow = nowStamp == stamp && item[k].nearK < 0;
+            if (fromNow && item[k].farSkip)   // far_kept (StepListDesign 11c, P3a): its step start skipped the read; far by its bound, or read in full now at the step start's positions
+            {
+               if (FarKeptFar(k, h))
+                  continue;
+               item[k].farSkip = false;
+               StartReadFull(k, hNow[k], -1);
+               FarKeptRenew(k, hNow[k], true);
+            }
             bool once = fromNow;   // (the law below: taken once per step from an unchanged start read)
             const Hit *h0p = &hq;
             if (fromNow)

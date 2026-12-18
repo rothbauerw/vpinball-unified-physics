@@ -2464,6 +2464,12 @@ struct ContactSystemImpl
       ContactMovingPart *mp = nullptr;   // a part on the group: its own surface, which moves with it
       int surface = 0;
       std::string Name() const override { return r != nullptr ? r->Name() : std::string(); }
+      bool OutwardMarked() const override   // (far_kept's counters: a fixed surface whose feature object, a mesh's or a rubber's table, is marked outward-only at load)
+      {
+         double rho = 0.0;
+         const CoreSurf::Object *const o = mp == nullptr && r != nullptr ? r->HeldMesh(rho) : nullptr;
+         return o != nullptr && o->outward > 0;
+      }
       bool RestCentre(const V3 &c, const double *move, V3 &out) const override { return mp != nullptr && mp->GroupRestCentre(surface, c, move, out); }
       bool CycleNear(const V3 &c, const double R, const double reach, GroupStep::NearList &list, int &n) const override { return mp != nullptr && mp->GroupCycleNear(surface, c, R, reach, it != nullptr ? it->lbMove : 0.0, list, n); }   // (step 2b: the part's surface move bound this cycle)
       int CycleMisses(const V3 &c, const double R, const double dq, const std::vector<int> &list) const override { return mp != nullptr ? mp->GroupCycleMisses(surface, c, R, dq, list) : 0; }
@@ -3857,6 +3863,16 @@ struct ContactSystemImpl
             held = kh.r;
          }
          g.SetShapeItem(k, km.xi, km.ra, keptWhy < 0 ? &keptNow : nullptr, held, km.touching ? &km.sm : nullptr);
+         // far_kept (StepListDesign 11b, P3a): a fixed surface's kept g0, c0 from the last cycle's end while it stands: no settings reload since, kept through the last cycle and
+         // the ball's static faces the same (a placed ball needs no test: its move lowers the bound by |c - c0|)
+         if (g.set.farKept && sh->mp == nullptr && kept.farState.on && kept.farState.epoch == g_keptEpoch && cy.cycleNo != 0 && kept.farState.cycle + 1 == cy.cycleNo
+             && ContactSurfaceHost::FinderSame(balls[it.a]))
+         {
+            it.farHas = true;
+            it.farG0 = kept.farState.g0;
+            it.farC0 = kept.farState.c0;
+            it.farR0 = kept.farState.R0;
+         }
          it.lasting = it.touching && km.touching && km.lasting;   // (lasting_rule: kept with the stretch)
          if (km.touching)   // (contact identity 2b-1: the static surface's contacts, the ball's list's; none while not touching)
             it.cl = km.cl;
@@ -4599,6 +4615,8 @@ struct ContactSystemImpl
                           ps.setBuilt, ps.setRemade[0], ps.setRemade[1], ps.setReads, ps.setPieces, ps.trialOut);   // (StepListDesign 9: one set per item per cycle)
                   fprintf(f, "; cycle_start_carry: same_set %ld subset_builds %ld new_ids %ld subset_measured %ld dropped %ld full_held %ld full_kind %ld full_key_off %ld full_part_stale %ld repeated_at_one_position %ld carry_check %ld mismatches %ld",
                           ps.cycSame, ps.cycSubset, ps.cycNewIds, ps.cycMeasured, ps.cycDropped, ps.cycFull[0], ps.cycFull[1], ps.cycFull[2], ps.cycFull[3], ps.cycRepeat, ps.chkCarries, ps.chkMismatch);   // (StepListDesign 10g P2a; no kept read: no_kept_read above, causes in the reads' invalid counts)
+                  fprintf(f, "; far_kept (other / outward-only): skipped %ld / %ld made %ld / %ld thrown_by_step_rule %ld / %ld late_at_attempt %ld / %ld",
+                          ps.farSkipped[0], ps.farSkipped[1], ps.farMade[0], ps.farMade[1], ps.farThrown[0], ps.farThrown[1], ps.farLate[0], ps.farLate[1]);   // (StepListDesign 11 P3a)
                   for (int w = 0; w < GroupStep::ReadStats::kWhys && w < 16; w++)
                      if (ps.notOk[w] != 0)
                         fprintf(f, "; kept_end_not_carried why%d %ld", w, ps.notOk[w]);   // (a written result not kOk, by ReadStats::Why)
@@ -4895,6 +4913,12 @@ struct ContactSystemImpl
          ContactMem &km = bodyOf[gi.a]->e->Mem(it.r, sh->surface);   // (the touch's friction memory: the ball's contact list, contact identity P1)
          KeepRead(kept.kr, g, k, cy.cycleNo, balls[gi.a], sh->mp == nullptr || ContactSystem::CycleS() - sh->mp->steppedS <= 1e-9);   // (reads piece 4: for the next cycle's start;
                                                                                                                                        // a part: not advanced alone after, PartAdvance's test)
+         kept.farState.on = sh->mp == nullptr && gi.farHas;   // far_kept (P3a): a fixed surface's kept g0, c0 for the next cycle's start (none: cleared)
+         kept.farState.g0 = kept.farState.on ? gi.farG0 : 0.0;
+         kept.farState.R0 = kept.farState.on ? gi.farR0 : 0.0;
+         kept.farState.c0 = kept.farState.on ? gi.farC0 : V3();
+         kept.farState.cycle = cy.cycleNo;
+         kept.farState.epoch = g_keptEpoch;
          if (sh->mp != nullptr)
          {
             it.touching = sh->surface == 0 ? gi.touching : it.touching || gi.touching;
@@ -6552,7 +6576,13 @@ namespace
    uint64_t FnvSurfMemory(uint64_t h, const SurfaceState &s)
    {
       // (the friction memory, sm and the contacts' entries: the ball's contact list, hashed with it; contact identity P1)
-      return FnvKept(h, s.kr);  // (the kept read, new to the hash: the o8 check, C14)
+      h = FnvKept(h, s.kr);  // (the kept read, new to the hash: the o8 check, C14)
+      h = FnvV(h, s.farState.on);   // (far_kept, P3a: the kept gap, centre and radius, its cycle and reload count)
+      h = FnvV(h, s.farState.g0);
+      h = FnvV(h, s.farState.R0);
+      h = FnvV(h, s.farState.c0);
+      h = FnvV(h, s.farState.cycle);
+      return FnvV(h, s.farState.epoch);
    }
    // step 3a piece 3: a kept held record, field by field (its read's depth, normal and piece only: the rest of it is a copy of a read taken at c0)
    uint64_t FnvHeld(uint64_t h, const KeptHeld &k)

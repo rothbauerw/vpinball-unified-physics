@@ -87,10 +87,22 @@ struct ContactMem
 
 // What the group step keeps of a touch between cycles, per surface, beside the ball's contact list (ContactMem: touching, the stretch, the held radius and stiffnesses moved there,
 // contact identity P1)
+// far_kept (StepListDesign 11b, P3a): a fixed surface's kept state for its untouched step starts (GroupStep::Item::farG0, farC0, farR0), carried from a cycle's end to the next
+// cycle's start: the gap g0 of its last full step-start read, the ball's centre c0 and radius R0 then; the cycle it was carried from and the settings' reload count then (stale:
+// another reload, a cycle missed, or the ball's static faces found changed: contactsystem.cpp, where the group's item is set). on: one kept
+struct FarKept
+{
+   double g0 = 0.0, R0 = 0.0;
+   RubberContact::V3 c0;
+   uint64_t cycle = 0, epoch = 0;
+   bool on = false;
+};
+
 struct SurfaceState
 {
    KeptRead kr;                     // reads piece 4: this surface's last written read of the cycle, for the next cycle's start
    KeptHeld held;                   // step 3a piece 3: a fixed surface's held record (compact_contact), kept until an event
+   FarKept farState;                // far_kept (P3a): the untouched start's kept gap and centre, for the next cycle's start ('far' alone is a Windows macro)
 };
 
 // What one ball has with ONE surface: the material parameters, the shear state kept between cycles, and the faces near the ball this cycle.
