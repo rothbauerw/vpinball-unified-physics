@@ -9389,12 +9389,14 @@ namespace GroupStep
          }
          return inside;
       }
-      // after the solve: every piece off a list is off its ball at the move's middle and end (the start: by its building)
+      // after the solve: every piece off a list is off its ball at the move's middle and end (the start: by its building). A solved move that carries a part past one of
+      // its stops is never kept: Step cuts it back to the stop and solves again there, and that solve is checked (StepListDesign 9d: only a kept end is judged against the
+      // reach; to-do 93: gates and a wire switch swung freely through their stop in the solve and read as beyond their cycle range)
       bool NearStillNear(const double *xv, const double h)
       {
          if (carried)
             SetTrials(xv);
-         return !nearCyc || CycleStillInside(xv, h);
+         return !nearCyc || StopExcess(xv) > 0.0 || CycleStillInside(xv, h);
       }
       Buf<double> fieldE0;       // what each ball's place stores at the start of the attempt
       // out of reach: the gap is more than both bodies' speeds can close in twice the step. A body that picks up speed inside the step is what the check after the solve is for
