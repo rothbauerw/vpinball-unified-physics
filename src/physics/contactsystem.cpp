@@ -4617,12 +4617,18 @@ struct ContactSystemImpl
                              "; end_entries_kept %ld taken %ld part %ld not_taken %ld",
                           ps.firstRoute[0], ps.firstRoute[1], ps.firstRoute[2], ps.setupKept[0], ps.setupKept[1], ps.setupKept[2], ps.endKeep[0], ps.endKeep[1], ps.endKeep[2],
                           ps.endKeep[3]);   // (B1, StepListDesign 15: a cycle's first step's routes; the setup read kept as the kept gap; the touch check's end entries carried)
+                  fprintf(f, "; cord_path_reads: step_start %ld attempt_start %ld round %ld step_end %ld memo_hit %ld; tube_kept_skip %ld", ps.cordPath[0], ps.cordPath[1], ps.cordPath[2],
+                          ps.cordPath[3], ps.cordPath[4], ps.cordTubeSkip);   // (B3, StepListDesign 8.1: a cord span's path reads by site; the plate tube's kept frame)
                   fprintf(f, "; entries_per_piece: carry_check %ld mismatches %ld", ps.chkCarries, ps.chkMismatch);   // (StepListDesign 8, s8b: VPX_CARRY_CHECK, written results' entries)
                   fprintf(f, "; kept_gap (fixed / part): untouched %ld / %ld full_no_gap_kept %ld / %ld full_bound_in_reach %ld / %ld thrown_by_step_rule %ld / %ld late_at_attempt %ld / %ld kept_check %ld bound_above_gap %ld",
                           ps.keptSkipped[0], ps.keptSkipped[1], ps.keptNone[0], ps.keptNone[1], ps.keptMade[0], ps.keptMade[1], ps.keptThrown[0], ps.keptThrown[1], ps.keptLate[0], ps.keptLate[1],
                           ps.keptChk, ps.keptBad);   // (StepListDesign 8: the item's kept gap, fixed and moving surfaces)
                   fprintf(f, "; pieces: measured %ld carried_by_bound %ld lean_reads (start / other_start / other) %ld / %ld / %ld full_reads %ld / %ld / %ld piece_check %ld different %ld",
                           ps.pkMeasured, ps.pkCarried, ps.pkLean[0], ps.pkLean[1], ps.pkLean[2], ps.pkFull[0], ps.pkFull[1], ps.pkFull[2], ps.pkChecked, ps.pkBad);   // (StepListDesign 8, s8b: per piece)
+                  fprintf(f, "; eval_reads: read %ld reused %ld reuse_check %ld different %ld; held_pieces_skipped %ld skip_check %ld pressing %ld; layer_cache_other_move %ld",
+                          ps.evRead, ps.evReuse, ps.reuseChk, ps.reuseBad, ps.heldSkip, ps.heldSkipChk, ps.heldSkipBad, ps.staleCache);   // (StepListDesign 8.1, pr)
+                  fprintf(f, "; fin_checks: cord_k1 %ld same %ld different %ld; fresh_read_check %ld different %ld", ps.cordK1[0], ps.cordK1[1], ps.cordK1[2], ps.evFreshChk,
+                          ps.evFreshBad);   // (fin A1, B3: VPX_CARRY_CHECK)
                   for (int w = 0; w < GroupStep::ReadStats::kWhys && w < 16; w++)
                      if (ps.notRead[w] != 0)
                         fprintf(f, "; start_read_no_entry why%d %ld", w, ps.notRead[w]);   // (a start not written that read and built no entry)

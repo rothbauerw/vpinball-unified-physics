@@ -2238,6 +2238,8 @@ namespace RubberContact
    };
    // the item's kept pieces for the read now (set by the group around a step-start read; null: every other read, the full read as before)
    inline thread_local PieceKeep *g_pieceKeep = nullptr;
+   // VPX_CARRY_CHECK (fin B3): true while the group's check reads a surface as before pr: no held piece skipped by its kept bound (CoreSurf::FeatureReadHeld)
+   inline thread_local bool g_heldSkipOff = false;
    // one set per item per cycle (StepListDesign 9d): the solver trial points found beyond a ball's energy reach (ContactSurfaceHost::FinderInsideQ, never re-queried), a running
    // count; the group step compares it around a round's Eval to count the rounds that read one (PieceStats::trialOut; the trial is read with the cycle's list as it is)
    inline thread_local long g_trialOut = 0;

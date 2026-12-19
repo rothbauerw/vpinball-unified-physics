@@ -1472,7 +1472,11 @@ RubberContact::TubeProbe CoreSurf::HeldMeshRead(const CoreSurf::Object &o, const
    if (held.empty())
       return RubberContact::TubeProbe();
    thread_local CoreSurf::FeatAnswer fa;
-   CoreSurf::FeatureReadHeld(o, c, bs.R, rho, fa, held);
+   long nSkip[3] = {};   // (pr: the held pieces skipped by the item's kept bounds, g_pieceKeep: set by the group around a fixed surface's held read; null: none)
+   CoreSurf::FeatureReadHeld(o, c, bs.R, rho, fa, held, RubberContact::g_pieceKeep, nSkip);
+   GroupStep::pieceStats.heldSkip += nSkip[0];
+   GroupStep::pieceStats.heldSkipChk += nSkip[1];
+   GroupStep::pieceStats.heldSkipBad += nSkip[2];
    SinkFailNotice(o);
    if (!fa.overlap)
       return RubberContact::TubeProbe();

@@ -301,6 +301,16 @@ namespace GroupStep
       // [2] read per piece there; endKeep[0] the touch check's end entries kept at a cycle's last Accept (a fixed surface), [1] taken at the next first step, [2] a part's
       // surface (not kept), [3] kept but not taken (the kept read not standing)
       long firstRoute[3] = {}, setupKept[3] = {}, endKeep[4] = {};
+      // B3 (StepListDesign 8.1, cord bands): a cord span's path reads (cordfixed.h PathAt) by site: cordPath[0] the step start's (StepFactsPath), [1] an attempt's start
+      // (StartPath), [2] a solver round's (EvalSpanPath), [3] the step end's (AfterStep), [4] of all PathAt calls those the memo served; cordTubeSkip the plate tube's
+      // step-start reads skipped by its kept bound (PlateTube::KeptFrame)
+      long cordPath[5] = {}, cordTubeSkip = 0;
+      long cordK1[3] = {};   // (fin A1, VPX_CARRY_CHECK: span reads whose search moved the kept path, read again from the new path: checked, bit-equal, different)
+      long evFreshChk = 0, evFreshBad = 0;   // (fin B3, VPX_CARRY_CHECK: in-place reads read again into a new Hit: checked, different)
+      // StepListDesign 8.1 (pr): an Eval's items taken from the last Eval's own reads at the same attempt, step and move (evReuse; evRead read); the held read's pieces
+      // skipped by their kept bound (heldSkip); VPX_CARRY_CHECK: reused reads read again (reuseChk, different reuseBad), skipped pieces tried (heldSkipChk, pressing heldSkipBad),
+      // the layered trial cache taken at a move not its own (staleCache)
+      long evReuse = 0, evRead = 0, reuseChk = 0, reuseBad = 0, heldSkip = 0, heldSkipChk = 0, heldSkipBad = 0, staleCache = 0;
    };
    inline PieceStats pieceStats;
    // reads piece 1 counters (ReadsDesign 3, 4; always on, cheap; logged every 1000 contact cycles and at the table's end, ContactSystem): each caller's reads probed or taken
@@ -3057,9 +3067,9 @@ namespace GroupStep
          WipeEachUse(&item);
          for (Buf<Item> *b : { &law, &esI0 })
             WipeEachUse(b);
-         for (Buf<Hit> *b : { &hNow, &h1c, &hmc, &h0s, &hW })
+         for (Buf<Hit> *b : { &hNow, &h1c, &hmc, &h0s, &hW, &h1e, &hme })
             WipeEachUse(b);
-         for (Buf<double> *b : { &d0s, &x, &resS, &stpS, &xPrevS, &stpPrevS, &trialS, &zeroS, &esRes, &xpS, &rpS, &rmS, &qEnd, &qMid, &qF, &fieldE0, &mlJii, &mlWork, &mlGm, &mlDq, &mlIm, &mlOut, &mlWg, &mlSnap, &mlDmis, &loadDF, &loadSnap, &evX })
+         for (Buf<double> *b : { &d0s, &x, &resS, &stpS, &xPrevS, &stpPrevS, &trialS, &zeroS, &esRes, &xpS, &rpS, &rmS, &qEnd, &qMid, &qF, &fieldE0, &mlJii, &mlWork, &mlGm, &mlDq, &mlIm, &mlOut, &mlWg, &mlSnap, &mlDmis, &loadDF, &loadSnap, &evX, &icX })
             WipeEachUse(b);
          WipeEachUse(&mlCt);
          for (Buf<Ball> *b : { &b1r, &bmr, &evB1, &evBm, &esB0 })
@@ -3071,6 +3081,7 @@ namespace GroupStep
          for (Buf<long> *b : { &wSt, &lVer, &lawSt })   // (reads piece 1)
             WipeEachUse(b);
          WipeEachUse(&wEv);
+         WipeEachUse(&eRd);
          WipeEachUse(&lawK);
          for (Buf<int> *b : { &idxS, &partOff, &coordOff, &cUnk })
             WipeEachUse(b);
@@ -3412,7 +3423,7 @@ namespace GroupStep
             for (size_t k = (size_t)ni; k < n; k++)
                b[k] = std::decay_t<decltype(b[0])>();
          };
-         grow(item); grow(law); grow(hNow); grow(h1c); grow(hmc); grow(d0s); grow(h0s); grow(ie); grow(farNow); grow(farGap); grow(prevSlipS); grow(prevOnS); grow(szRec); grow(esI0);
+         grow(item); grow(law); grow(hNow); grow(h1c); grow(hmc); grow(h1e); grow(hme); grow(eRd); grow(d0s); grow(h0s); grow(ie); grow(farNow); grow(farGap); grow(prevSlipS); grow(prevOnS); grow(szRec); grow(esI0);
          edg.Grow(n * kEG);   // (friction_edge: the items' group slots)
          for (size_t q = (size_t)ni * kEG; q < n * kEG; q++)
             edg[q] = EdgeG();
@@ -3474,6 +3485,9 @@ namespace GroupStep
             hNow.Grow(n);
             h1c.Grow(n);
             hmc.Grow(n);
+            h1e.Grow(n);
+            hme.Grow(n);
+            eRd.Grow(n);
             d0s.Grow(n);
             h0s.Grow(n);
             ie.Grow(n);
@@ -3525,6 +3539,7 @@ namespace GroupStep
                carried = carried || shape[s]->part >= 0;
             x.Grow(nU);
             evX.Grow(nU);   // (reads piece 1: the last Eval's move)
+            icX.Grow(nU);
             resS.Grow(nU);
             stpS.Grow(nU);
             xPrevS.Grow(nU);
@@ -5800,6 +5815,7 @@ namespace GroupStep
                         CompactRec *const held = nullptr,   // step 3a piece 3: a fixed surface's kept held record (SurfaceState::held), bound to item k; null: the group's own
                         const RubberContact::SlipMem *const sm = nullptr)   // friction_edge: the stretch's kept grip / slip record (null: none)
       {   // (the item's kept gap and pieces: the owner's, given before this call; none: Item() as Configure and AddShapeMidStep made it)
+         rdSer++;   // (pr: an item made: its reads' inputs are new)
          Item &it = item[k];
          Hit hp;
          if (held != nullptr)
@@ -6049,6 +6065,7 @@ namespace GroupStep
       // check mode tests every read against today's (VPX_COMPACT_CHECK)
       void CompactBegin(const int k, const Hit &h0, const bool fromNow)
       {
+         rdSer++;   // (pr: a record begun changes its item's reads)
          CompactRec &r = Rec(k);
          const Item &it = item[k];
          static std::atomic<long long> nKept { 0 }, nEnd { 0 }, nBuilt { 0 }, nList { 0 }, nFeat { 0 }, nNone { 0 };
@@ -6163,7 +6180,16 @@ namespace GroupStep
          const bool listed = nearOn && it.nearK >= 0 && shape[it.s]->part >= 0;   // (brief_wireB: a part's read takes the list the full read takes here, Probe's rule: a hinge's far floor)
          if (listed)
             part[shape[it.s]->part]->nearNow = &nearL[(size_t)it.nearK];
+         // (pr: the item's kept pieces, read only, as every trial's read takes them: a held piece whose bound says it cannot press is not tested, CoreSurf::FeatureReadHeld)
+         RubberContact::PieceKeep *const pk = PK(it);
+         RubberContact::PieceKeep *const pkWas = RubberContact::g_pieceKeep;
+         if (pk != nullptr && !pk->renew)
+         {
+            pk->check = CarryCheckOn();
+            RubberContact::g_pieceKeep = pk;
+         }
          const bool on = shape[it.s]->HeldRead(A.c, A.R, r.held, h);
+         RubberContact::g_pieceKeep = pkWas;
          if (listed)
             part[shape[it.s]->part]->nearNow = nullptr;
          shape[it.s]->trial = nullptr;
@@ -6201,11 +6227,15 @@ namespace GroupStep
       // kinds exactly): every field the static read writes (SurfaceShape::ProbeTail, HitPatches, Held): depth, normal, gradient, the radius raw and held, kb, ktb, turning
       // distance, the gap's floor, the counts (peaks, Hessian, terms, columns, patches, pieces), each peak and pass term (s, d, r, n, t, k2, own) or the one peak, each patch's
       // depth, normal, gradient, pieces and its deepest piece's geometry (gk, ga, gb, gc, ktG, ktW, ktS), each piece's id, depth, normal, geometry and neighbours, the seg
-      static const char *HeldDiff(const Hit &a, const Hit &b)
+      // exact (pr: the reuse check): every tolerance 0, the fields equal bit for bit
+      static const char *HeldDiff(const Hit &a, const Hit &b, const bool exact = false)
       {
-         const auto L = [](const double x, const double y) { return !(std::fabs(x - y) <= 1e-12); };
-         const auto U = [](const V3 &x, const V3 &y) { return !((x - y).Length() <= 1e-9); };
-         const auto P = [](const V3 &x, const V3 &y) { return !((x - y).Length() <= 1e-12); };
+         const double t12 = exact ? 0.0 : 1e-12, t9 = exact ? 0.0 : 1e-9;
+         const auto B = [](const double x, const double y) { return std::memcmp(&x, &y, sizeof x) != 0; };   // (exact: the bits)
+         const auto BV = [&](const V3 &x, const V3 &y) { return B(x.x, y.x) || B(x.y, y.y) || B(x.z, y.z); };
+         const auto L = [&](const double x, const double y) { return exact ? B(x, y) : !(std::fabs(x - y) <= t12); };
+         const auto U = [&](const V3 &x, const V3 &y) { return exact ? BV(x, y) : !((x - y).Length() <= t9); };
+         const auto P = [&](const V3 &x, const V3 &y) { return exact ? BV(x, y) : !((x - y).Length() <= t12); };
          const auto T = [&](const RubberContact::PeakTerm &x, const RubberContact::PeakTerm &y) {
             return x.s != y.s || L(x.d, y.d) || L(x.r, y.r) || U(x.n, y.n) || U(x.t, y.t) || L(x.k2, y.k2) || (x.own >= 0) != (y.own >= 0);
          };
@@ -6213,7 +6243,7 @@ namespace GroupStep
             return "delta";
          if (U(a.n, b.n))
             return "n";
-         if (!(std::fabs(a.grad - b.grad) <= 1e-9))
+         if (!(std::fabs(a.grad - b.grad) <= t9))
             return "grad";
          if (L(a.reff, b.reff))
             return "reff";
@@ -6228,7 +6258,7 @@ namespace GroupStep
          if (a.np != b.np || a.nh != b.nh || a.nc != b.nc)
             return "np / nh / nc";
          {   // brief_wireB: the turning term's block (hs over the centre and columns, the normal's slope tn, each column's point speed and spin slopes tv, tw), relative to its size
-            const auto Lr = [](const double x, const double y) { return !(std::fabs(x - y) <= 1e-12 * std::max(1.0, std::max(std::fabs(x), std::fabs(y)))); };
+            const auto Lr = [&](const double x, const double y) { return !(std::fabs(x - y) <= t12 * std::max(1.0, std::max(std::fabs(x), std::fabs(y)))); };
             for (int i = 0; i < a.nh; i++)
                for (int j = 0; j < a.nh; j++)
                   if (Lr(a.hs[i][j], b.hs[i][j]))
@@ -6244,7 +6274,7 @@ namespace GroupStep
                         return "tv / tw";
          }
          for (int j = 0; j < a.nc; j++)   // (brief_heldC: a slide mesh's column, its coordinate, slope n . a, point speed and spin)
-            if (a.c[j].coord != b.c[j].coord || !(std::fabs(a.c[j].slope - b.c[j].slope) <= 1e-9) || U(a.c[j].V(), b.c[j].V()) || U(a.c[j].W(), b.c[j].W()))
+            if (a.c[j].coord != b.c[j].coord || !(std::fabs(a.c[j].slope - b.c[j].slope) <= t9) || U(a.c[j].V(), b.c[j].V()) || U(a.c[j].W(), b.c[j].W()))
                return "column";
          if (a.off != b.off)
             return "off";
@@ -6263,7 +6293,7 @@ namespace GroupStep
             for (int e = 0; e < 9; e++)
                sc = std::max(sc, std::max(std::fabs(p[e]), std::fabs(q[e])));
             for (int e = 0; e < 9; e++)
-               if (!(std::fabs(p[e] - q[e]) <= 1e-12 * sc))
+               if (!(std::fabs(p[e] - q[e]) <= t12 * sc))
                   return true;
             return false;
          };
@@ -6281,7 +6311,7 @@ namespace GroupStep
                return "patch d";
             if (U(x.n, y.n))
                return "patch n";
-            if (!(std::fabs(x.grad - y.grad) <= 1e-9))
+            if (!(std::fabs(x.grad - y.grad) <= t9))
                return "patch grad";
             if (x.p0 != y.p0 || x.pn != y.pn)
                return "patch pieces";
@@ -6306,6 +6336,72 @@ namespace GroupStep
          }
          if (a.seg != b.seg)
             return "seg";
+         if (!exact)
+            return nullptr;
+         // exact (fin B1): every other field a read writes, within its counts, bit for bit
+         if (B(a.grad, b.grad))
+            return "grad bits";
+         if (B(a.rawKb, b.rawKb) || B(a.rawKtb, b.rawKtb))
+            return "rawKb / rawKtb";
+         if (a.fOn != b.fOn || BV(a.fx, b.fx) || BV(a.fy, b.fy) || BV(a.fz, b.fz) || BV(a.fp, b.fp))
+            return "frame";
+         for (int j = 0; j < a.nc; j++)
+            for (int e = 0; e < 3; e++)
+               if (B(a.c[j].slope, b.c[j].slope) || B(a.c[j].v[e], b.c[j].v[e]) || B(a.c[j].w[e], b.c[j].w[e]))
+                  return "column bits";
+         for (int i = 0; i < a.nh; i++)
+            for (int j = 0; j < a.nh; j++)
+               if (B(a.hs[i][j], b.hs[i][j]) || (i < 3 && B(a.tn[i][j], b.tn[i][j])))
+                  return "hs / tn bits";
+         for (int c = 0; c < a.nh - 3; c++)
+            for (int i = 0; i < 3; i++)
+               for (int j = 0; j < a.nh; j++)
+                  if (B(a.tv[c][i][j], b.tv[c][i][j]) || B(a.tw[c][i][j], b.tw[c][i][j]))
+                     return "tv / tw bits";
+         const auto TE = [&](const RubberContact::PeakTerm &x, const RubberContact::PeakTerm &y) {
+            return B(x.s, y.s) || B(x.d, y.d) || B(x.r, y.r) || BV(x.n, y.n) || BV(x.t, y.t) || B(x.k2, y.k2) || x.own != y.own;
+         };
+         if (TE(a.one, b.one))
+            return "one bits";
+         for (int j = 0; j < a.np; j++)
+            if (TE(a.pk[j], b.pk[j]))
+               return "pk bits";
+         if (a.pk.nOwn != b.pk.nOwn)
+            return "nOwn";
+         for (int x = 0; x < a.pk.nOwn; x++)
+            for (int e = 0; e < 9; e++)
+               if (B(a.pk.own[(size_t)x][e], b.pk.own[(size_t)x][e]))
+                  return "own bits";
+         for (int j = 0; j < a.npat; j++)
+         {
+            const HitPatch &x = a.pat[j], &y = b.pat[j];
+            if (B(x.grad, y.grad))
+               return "patch grad bits";
+         }
+         if (a.nn != b.nn || a.nl != b.nl)
+            return "nn / nl";
+         for (int j = 0; j < a.nn; j++)
+         {
+            const ContactList::Node &x = a.nd[j], &y = b.nd[j];
+            if (x.id != y.id || x.kind != y.kind || B(x.d, y.d) || B(x.g, y.g) || BV(x.n, y.n) || BV(x.p, y.p) || BV(x.nr, y.nr))
+               return "node";
+         }
+         for (int j = 0; j < a.nl; j++)
+            if (a.lk[j].a != b.lk[j].a || a.lk[j].b != b.lk[j].b)
+               return "link";
+         if (a.ne != b.ne)
+            return "ne";
+         for (int j = 0; j < a.ne; j++)
+         {
+            const HitEntry &x = a.en[j], &y = b.en[j];
+            if (B(x.d, y.d) || BV(x.n, y.n) || B(x.slope, y.slope) || x.own != y.own || x.id != y.id || x.keep != y.keep)
+               return "entry";
+         }
+         if (a.npp != b.npp || a.pseg != b.pseg)
+            return "npp / pseg";
+         for (int j = 0; j < a.npp; j++)
+            if (TE(a.pp[j], b.pp[j]))
+               return "pp";
          return nullptr;
       }
       // VPX_COMPACT_CHECK (diagnostic): today's read beside a compact one, counted by class: 1 open (the full read must press nothing too, a pressed one is a miss); a held
@@ -9011,6 +9107,14 @@ namespace GroupStep
 
    private:
       Buf<Hit> h1c, hmc;
+      // StepListDesign 8.1 (pr): each item's end and mid read of the last Eval that read it (h1e, hme; read in place), that Eval's serial (eRd), and the key of the last
+      // Eval whose item loop ran whole (evKeyOk, at rdSer): an Eval at the same rdSer, h and move x takes each item read by that Eval from here, no read. rdSer counts every
+      // change of a read's inputs other than the move (BeginAttempt, Accept, InRange's reads, an item made or its record begun); icX: InRange's move (VPX_CARRY_CHECK only)
+      Buf<Hit> h1e, hme;
+      Buf<long long> eRd;
+      Buf<double> icX;
+      long long rdSer = 0, evKeyRd = -1;
+      bool evKeyOk = false;
       Buf<double> d0s;
       Buf<Hit> h0s;   // each item's start read of the attempt, whole (BeginAttempt)
       Buf<Ball> b1r, bmr;        // InRange's moved balls
@@ -10011,6 +10115,7 @@ namespace GroupStep
          if (carried)
             SetTrials(xv);
          trialCached = false;
+         rdSer++;   // (pr: its reads may end a record)
          bool moved = false;
          for (int k = 0; k < ni; k++)
             if (!farNow[k] && law[k].cL > 0.0)
@@ -10037,6 +10142,8 @@ namespace GroupStep
             if (!part[p]->InRange(xv, partOff[p]))
                return false;
          trialCached = true;   // the layered contacts' probes at this move are in h1c / hmc
+         if (CarryCheckOn())
+            std::memcpy((double *)icX, xv, sizeof(double) * (size_t)nUnk);
          return true;
       }
 
@@ -10887,6 +10994,11 @@ namespace GroupStep
          evalCount++;
          touchStats.solveEvals++;
          books.evals++;
+         // StepListDesign 8.1 (pr): the last Eval's reads stand where nothing a read takes has changed (rdSer) and the move and step are the same bit for bit: each item it
+         // read is taken from h1e / hme (reuseOf: that Eval's serial; -1 none)
+         const long long reuseOf = evKeyOk && evKeyRd == rdSer && evN == nUnk && evH == h && std::memcmp((const double *)evX, xv, sizeof(double) * (size_t)nUnk) == 0 ? evalSerial : -1;
+         evKeyOk = false;
+         evKeyRd = rdSer;
          evalSerial++;   // (reads piece 1: the reads of this Eval, and its move, for Accept)
          const long long setFail0 = RubberContact::SetFailures();   // (soft_sink: a failed set solve in this Eval's reads fails it, below)
          evN = nUnk;
@@ -11170,14 +11282,57 @@ namespace GroupStep
             }
             e = ItemEnd();
             EpLap(epProbe);
-            Hit h1, hm;
+            Hit &h1w = h1e[k], &hmw = hme[k];   // (pr: the item's reads, in place; read again unless the last Eval read them at this same move)
             if (useCache && L.cL > 0.0)
             {
-               h1 = h1c[k];
-               hm = hmc[k];
+               if (CarryCheckOn() && std::memcmp((const double *)icX, xv, sizeof(double) * (size_t)nUnk) != 0)
+                  pieceStats.staleCache++;
+               h1w = h1c[k];
+               hmw = hmc[k];
+               eRd[k] = evalSerial;
+               pieceStats.evRead++;
+            }
+            else if (reuseOf >= 0 && eRd[k] == reuseOf)
+            {
+               eRd[k] = evalSerial;
+               pieceStats.evReuse++;
+               if (CarryCheckOn())   // (VPX_CARRY_CHECK: read again into scratch and compared)
+               {
+                  thread_local Hit c1, cm;
+                  c1 = Hit();
+                  cm = Hit();
+                  ProbeMove(it, b1, bm, c1, cm);
+                  pieceStats.reuseChk++;
+                  const char *const d1 = HeldDiff(c1, h1w, true), *const dm = d1 != nullptr ? d1 : HeldDiff(cm, hmw, true);
+                  if (dm != nullptr)
+                  {
+                     if (pieceStats.reuseBad++ == 0)   // (the first: its field, end or mid, item and shape)
+                        PLOGW << "eval reuse check: a reused read differs from a fresh one at '" << dm << "' (" << (d1 != nullptr ? "end" : "mid") << " read, item " << k
+                              << ", ball " << it.a << ", other ball " << it.b << ", shape " << it.s << ", part " << (it.b < 0 && shape[it.s] != nullptr ? shape[it.s]->part : -1) << ")";
+                  }
+               }
             }
             else
-               ProbeMove(it, b1, bm, h1, hm);
+            {
+               h1w = Hit();
+               hmw = Hit();
+               ProbeMove(it, b1, bm, h1w, hmw);
+               eRd[k] = evalSerial;
+               pieceStats.evRead++;
+               if (CarryCheckOn())   // (fin B3, VPX_CARRY_CHECK: the in-place read against the read before pr: a new Hit, no held piece skipped; every field bit for bit)
+               {
+                  Hit f1, fm;
+                  RubberContact::g_heldSkipOff = true;
+                  ProbeMove(it, b1, bm, f1, fm);
+                  RubberContact::g_heldSkipOff = false;
+                  pieceStats.evFreshChk++;
+                  const char *const d1 = HeldDiff(f1, h1w, true), *const dm = d1 != nullptr ? d1 : HeldDiff(fm, hmw, true);
+                  if (dm != nullptr && pieceStats.evFreshBad++ == 0)
+                     PLOGW << "eval fresh check: an in-place read differs from a new Hit's at '" << dm << "' (" << (d1 != nullptr ? "end" : "mid") << " read, item " << k << ", ball "
+                           << it.a << ", other ball " << it.b << ", shape " << it.s << ", part " << (it.b < 0 && shape[it.s] != nullptr ? shape[it.s]->part : -1) << ")";
+               }
+            }
+            const Hit &h1 = h1w, &hm = hmw;
             {   // reads piece 1: the written result, this Eval's own end read (Accept takes it if this Eval is the accepted one). A part contact on its cycle list: the
                 // list's read (reads piece 2: its unlisted pieces are outside the cycle's reach, KeepDesign 4.2)
                const char why = rdKind[k];
@@ -13085,6 +13240,7 @@ namespace GroupStep
             }
          }
          ecEval.LoopEnd();
+         evKeyOk = evKeyRd == rdSer && RubberContact::SetFailures() == setFail0;   // (pr: this Eval's reads stand for the next Eval at the same move; not after a failed set solve, which fails it)
          EpLap(epEvalPost, 0);   // (VPX_EVAL_PROF: after the item loop)
          if (anyMassless)
             MasslessEnergy(xv, dc, F, J, h);
@@ -13683,6 +13839,7 @@ namespace GroupStep
          EpScope eps(epBegin);   // (VPX_EVAL_PROF)
          PhaseScope ps(phBegin);
          const int nU = nUnk = NumUnk();
+         rdSer++;   // (pr: the reads' inputs change here)
          edgeAtt++;   // (friction_edge: every group's mode is set again at its first Eval of this attempt)
          edAttStops = edAttG2S = edAttS2G = edAttHeld = edAttGuess = 0;
          edAttJump = 0.0;
@@ -15050,6 +15207,7 @@ namespace GroupStep
       void Accept(double h, bool onStop)
       {
          EpScope eps(epAccept);   // (VPX_EVAL_PROF)
+         rdSer++;   // (pr: the reads' inputs change here)
          touchStats.AtFlush(true);   // (counters: the last attempt is the one accepted; none after EnergyStep's flush)
          nearOn = false;   // (from here the balls are at the step's end: the probes take every piece)
          const bool hist = np > 0 && HistoryTraceOn();   // (diagnostics, read only)

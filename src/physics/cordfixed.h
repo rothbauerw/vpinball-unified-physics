@@ -874,6 +874,8 @@ public:
          kp.sm = it.sm;
          kp.ra = it.ra;
          kp.lasting = it.lasting;
+         if (pl.on && it.s == postFirst + nShapes - 1)
+            GroupStep::pieceStats.cordTubeSkip += it.gapSkip;   // (the plate tube's step-start reads skipped by its kept bound)
       }
       for (int i = 0; i < nb; i++)
       {
@@ -890,7 +892,8 @@ public:
          if (pinned && !atRest && bandPath)
          {
             POut P;
-            if (PathAt(pl.span, &g.ball[0], nb, nullptr, 0.0, phi, P, false))
+            GroupStep::pieceStats.cordPath[3]++;
+            if (PathAt(pl.span, &g.ball[0], nb, nullptr, 0.0, phi, P, true))   // (with H: the end read the next start takes, as below)
             {
                const Span &sp = span[pl.span];
                dVdP = std::max(sp.k * (P.L - sp.l0), 0.0) * P.g[P.nv - 1];
@@ -934,7 +937,8 @@ public:
                   u.nh = sp.yh * (w0.Dot(sp.yh) - BaseY(sp, std::min(std::max(aRaw, 0.0), sp.len)).y >= 0.0 ? 1.0 : -1.0);
             }
             POut P;
-            const bool ok = PathAt(j, &g.ball[0], nb, nullptr, 0.0, phi, P, false);
+            GroupStep::pieceStats.cordPath[3]++;
+            const bool ok = PathAt(j, &g.ball[0], nb, nullptr, 0.0, phi, P, true);   // (with H: the read the next step's start takes, StepFactsPath, by the memo)
             for (int i = 0; i < nb; i++)
             {
                Touch &u = tch[(size_t)i * ns + j];
@@ -1614,6 +1618,16 @@ public:
       const double t = ph + pl.rest, ct = std::cos(t), st = std::sin(t);
       y = pl.originN + pl.a / ct + pl.h * st / ct + rc / ct;
       dy = (pl.a * st + pl.h) / (ct * ct) + rc * st / (ct * ct);
+   }
+   // the plate's lift at angle ph: how far the cord on its face stands off the rest line along the push (up * Limit's y), the one translation the plate tube moves by. Its
+   // reads (PlateTube::Probe, PlateStadium) measure the ball centre less it, and so does its kept frame (PlateTube::KeptFrame); dy: Limit's rate, if asked
+   V3 PlateLift(const double ph, double *const dy = nullptr) const
+   {
+      double yl, d;
+      Limit(ph, yl, d);
+      if (dy != nullptr)
+         *dy = d;
+      return span[pl.span].yh * pl.sgn * yl;
    }
    // The cord as the plate has bent it, with no ball: straight to the plate's edges from the posts, flat along its face. A function of the span's station and the plate's angle only, so no state and no choice. It follows the face with a bend rounded by the bending length, about the depth the cord sinks into the plate
    struct Base { double y = 0.0, ya = 0.0, yp = 0.0; };
@@ -2487,7 +2501,7 @@ public:
       for (int q = 1; q <= kMemo; q++)   // the reuse: newest first
       {
          const MemoE &e = M.e[(M.next - q + kMemo) % kMemo];
-         if (!e.used || (wantH && !e.hasH) || e.n != n || !SameBits(e.Rc, s.Rc) || (s.plate && !SameBits(e.ph, ph)) || !bandpd::sameKept(e.k0, K))
+         if (!e.used || (wantH && !e.hasH) || e.n != n || !SameBits(e.Rc, s.Rc) || (s.plate && !SameBits(e.ph, ph)) || !(bandpd::sameKept(e.k0, K) || bandpd::sameKept(e.k1, K)))   // (k1: a read from the path its search left gives the same bits, fin A1)
             continue;
          bool same = true;
          for (int i = 0; i < n && same; i++)
@@ -2495,6 +2509,7 @@ public:
          if (!same)
             continue;
          K = e.k1;
+         GroupStep::pieceStats.cordPath[4]++;
          if (!e.ok)
          {
             pathFail++;
@@ -2517,6 +2532,25 @@ public:
       bandpd::evaluateKept(ws[j], K, s, bb, n, ph, wantH, r);
       e.k1 = K;
       e.ok = r.ok;
+      if (GroupStep::Group::CarryCheckOn() && !bandpd::sameKept(e.k0, K))   // (fin A1, VPX_CARRY_CHECK: the search moved the kept path; a read from k1 at these inputs against this one, bit for bit)
+      {
+         thread_local bandpd::Result r2;
+         bandpd::Kept k2 = K;
+         bandpd::evaluateKept(ws[j], k2, s, bb, n, ph, wantH, r2);
+         bool eq = r2.ok == r.ok && bandpd::sameKept(k2, K) && r2.nseq == r.nseq;
+         for (int q = 0; eq && q < r.nseq; q++)
+            eq = bandpd::same(r2.seq[q], r.seq[q]);
+         if (eq && r.ok)
+         {
+            eq = SameBits(r2.L, r.L);
+            for (int q = 0; eq && q < r.nx; q++)
+               eq = SameBits(r2.g[q], r.g[q]);
+            for (int q = 0; eq && wantH && q < r.nx * r.nx; q++)
+               eq = SameBits(r2.H[q / r.nx][q % r.nx], r.H[q / r.nx][q % r.nx]);
+         }
+         GroupStep::pieceStats.cordK1[eq ? 1 : 2]++;
+         GroupStep::pieceStats.cordK1[0]++;
+      }
       if (!r.ok)
       {
          pathFail++;
@@ -2912,6 +2946,7 @@ public:
       const Span &sp = span[j];
       POut P;
       T = 0.0;
+      GroupStep::pieceStats.cordPath[1]++;
       if (!PathAt(j, b, nb, nullptr, 0.0, phi, P, false))
       {
          L0S[j] = std::numeric_limits<double>::quiet_NaN();
@@ -2952,6 +2987,7 @@ public:
       {
          const Span &sp = span[j];
          POut P;
+         GroupStep::pieceStats.cordPath[0]++;
          if (!PathAt(j, b, nb, nullptr, 0.0, phi, P, true))
             continue;
          const double T = std::max(sp.k * (P.L - sp.l0), 0.0);
@@ -2998,13 +3034,11 @@ public:
    void PlateStadium(const V3 &c, const double ph, double &dz, double &aa, double &Din, V3 &ein, bool &corner) const
    {
       const Span &sp = span[pl.span];
-      double yl, dy;
-      Limit(ph, yl, dy);
       const double re = kPlateEdgeM + rc;
       const V3 up = sp.yh * pl.sgn, w0 = c - sp.A;
       const double xa = w0.Dot(sp.t), u = std::min(std::max(xa, pl.x0), pl.x1);
       corner = xa < pl.x0 || xa > pl.x1;
-      const V3 d = c - (sp.A + sp.t * u + up * (yl - re));
+      const V3 d = c - PlateLift(ph) - (sp.A + sp.t * u - up * re);   // (in the plate's frame: the ball centre less its lift)
       dz = d.Dot(sp.up);
       const V3 din = d - sp.up * dz;
       Din = din.Length();
@@ -3083,8 +3117,8 @@ public:
    void Probe(const V3 &c, const double R, GroupStep::Hit &h, bool /*startPressed*/) const override
    {
       const Span &sp = pt->span[pt->pl.span];
-      double yl, dy;
-      pt->Limit(pt->phi + (trial ? trial[0] : 0.0), yl, dy);
+      double dy;
+      const V3 lift = pt->PlateLift(pt->phi + (trial ? trial[0] : 0.0), &dy);
       if (pt->bandPath)
       {
          // the cord on the plate (Part D2): its centre on the stadium round the plate's corner circles (radius re = edge + rc, centres on the face's line less re). On the face
@@ -3113,7 +3147,7 @@ public:
          h.c[0].Set(0, h.n.Dot(vq), vq, V3());
          return;
       }
-      const V3 up = sp.yh * pt->pl.sgn, p0 = sp.A + sp.t * pt->pl.x0 + up * yl, dp = sp.t * (pt->pl.x1 - pt->pl.x0);
+      const V3 up = sp.yh * pt->pl.sgn, p0 = sp.A + sp.t * pt->pl.x0 + lift, dp = sp.t * (pt->pl.x1 - pt->pl.x0);
       const double ll = dp.Dot(dp), u = std::min(std::max((c - p0).Dot(dp) / ll, 0.0), 1.0);
       const V3 d = c - (p0 + dp * u);
       const double dist = std::max(d.Length(), 1e-12), Rc = R + pt->rc, R1 = R * pt->rc / (R + pt->rc);
@@ -3125,6 +3159,13 @@ public:
       h.nc = 1;
       const V3 vq = up * dy;
       h.c[0].Set(0, h.n.Dot(vq), vq, V3());
+   }
+   // kept gap (StepListDesign 8.4): the tube is rigid and only translates with the plate by its lift, so in the ball centre less the lift (PlateLift, at the plate's angle now)
+   // it stands still and a ball's distance to it changes no faster than that centre moves
+   bool KeptFrame(const V3 &c, V3 &out) const override
+   {
+      out = c - pt->PlateLift(pt->phi);
+      return true;
    }
    // the part finder, the path test's motion term (group A; GroupStep::Shape::PathMotion): the tube's core is a segment along the span carried across it (up) by the face's offset
    // yl(phi) (Limit) as the plate turns by trial[0] (null: no move), a translation. The most it moves from its middle place over the step is yl's largest change from yl(phi middle) over
@@ -3161,6 +3202,7 @@ inline bool Part::EvalSpanPath(const int j, const double *x, const int off, cons
    if (!std::isfinite(L0S[j]))
       return false;
    POut P1, Pm;
+   GroupStep::pieceStats.cordPath[2]++;   // (one per round per span: two reads, the step's end and middle)
    if (!PathAt(j, b0, nb, x, 1.0, phi1, P1, false) || !PathAt(j, b0, nb, x, 0.5, phm, Pm, static_cast<bool>(J)))
       return false;
    const int nv = 3 * nb + 1, ip = nv - 1, nl = 6 * nb + 1;

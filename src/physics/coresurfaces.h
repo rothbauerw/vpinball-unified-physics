@@ -5013,8 +5013,31 @@ namespace CoreSurf
    // tail (MergeBars, Finish, the patches); no list walk, no box test (a feature makes a node only within R of c, where its box is too): the same answer as FeatureRead at every c
    // within the cycle's reach of the set's centre (no feature off the set comes within R there; the check mode compares it). P2b: a held groove or curved feature (id >= GrooveBase,
    // taken by id range before any role) by FeatCurvedAt, the full read's one copy (its own tests; a ring's spans found again at c every read)
-   inline void FeatureReadHeld(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, const std::vector<int> &held)
+   // StepListDesign 8.1 (pr): pk, the item's kept pieces (read only; null or another object's: none): a held region, edge, corner or hump whose kept bound lb - |c - its c|
+   // is beyond R + rho cannot press (PiecesNearest's rule; FeatNodeAt makes no node at R + its rounding or more) and is not tested; a groove or curve always is. nSkip: [0]
+   // pieces skipped, with pk->check (VPX_CARRY_CHECK) [1] of them tested anyway, [2] those that pressed (a bound fault, target 0)
+   inline void FeatureReadHeld(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, const std::vector<int> &held,
+                               const RubberContact::PieceKeep *const pk = nullptr, long *const nSkip = nullptr)
    {
+      const bool bound = pk != nullptr && pk->o == &o && nSkip != nullptr && !RubberContact::g_heldSkipOff;
+      const auto cannotPress = [&](const int i, const int role) {
+         const auto f = std::lower_bound(pk->p.begin(), pk->p.end(), i, [](const RubberContact::PieceRec &r, const int j) { return r.id < j; });
+         if (f == pk->p.end() || f->id != i)
+            return false;
+         const double m = f->lb - (R + rho);
+         if (!(m > 0.0) || !(m * m > (c - f->c).Dot(c - f->c)))
+            return false;
+         nSkip[0]++;
+         if (pk->check)
+         {
+            RubberContact::BarNode nd0;
+            V3 dv0;
+            nSkip[1]++;
+            if (role == kHeldHump ? FeatNodeAt(o, i, role, c, R, nd0, dv0) : FeatTakeAt(o, i, role, c, R, nd0, dv0))
+               nSkip[2]++;
+         }
+         return true;
+      };
       using RubberContact::BarNode;
       const Features &ft = o.feat;
       const int NR = (int)ft.regions.size(), GB = ft.GrooveBase();
@@ -5056,6 +5079,8 @@ namespace CoreSurf
             if (!creases.empty())
                SoftCutBeyondAt(o, c, R, creases, 1, regNode, nodes, nodeFeat, beyond, nd, dv);
          }
+         if (bound && i < GB && cannotPress(i, role))   // (pr: its kept bound says it cannot press)
+            continue;
          if (i >= GB)   // P2b: a groove or curved feature, by id (FeatCurvedAt: a groove's node, a curve's ring spans or node)
          {
             FeatCurvedAt(o, i, c, R, rho, out, nodes, nodeFeat);
