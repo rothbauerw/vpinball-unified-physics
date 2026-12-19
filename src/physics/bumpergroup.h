@@ -308,6 +308,9 @@ namespace BumperGroup
          // (on the stop the tilt's path is at most sB |dphi| + |db|, db the size's given move: 0, or the arrival step's, 2.2R d2)
          return (std::sqrt(P.x * P.x + P.y * P.y + (P.z - zm) * (P.z - zm)) + 0.5 * dLen + R) * (sStop ? sB * std::fabs(trial[kThx]) + std::fabs(trial[kThy]) : std::hypot(trial[kThx], trial[kThy]));
       }
+      // kept gap (StepListDesign 8.3; JetBumper::GroupKeptFrame): the ball's centre c in the skirt's body frame at its pose now, ProbeSkirt's frame (PoseAt, ToBody), where its
+      // fixed profile skirt0 stands still
+      V3 SkirtFrame(const V3 &c) const { return PoseAt(nullptr).ToBody(c); }
       // The skirt's top for a ball centre and radius, the coordinates moved by trial (null = where they are): depth, normal, radius, and how its point moves with each coordinate
       // (the tilt one rotation R(w), 2.2R b2-1a, and the depth's Hessian for the turning term, i3 piece 2: ProbeSkirtRv)
       void ProbeSkirt(const V3 &c, const double R, const double *const trial, Hit &h) const
@@ -1080,11 +1083,15 @@ namespace BumperGroup
       const JB::Revolve *prof = nullptr;
       double edgeMin = 0.0;
       const Part *owner = nullptr;   // the part that carries it (set at Build)
+      // the ball's centre c in the profile's frame, the ring dropped by its drop with the coordinates moved by tr (null = where it is now): Probe's frame, and the kept gap's
+      // (StepListDesign 8.3; JetBumper::GroupKeptFrame), where the profile stands still
+      V3 Frame(const V3 &c, const double *const tr) const { return V3(c.x, c.y, c.z + owner->RingDrop(tr)); }
       void Probe(const V3 &c, const double R, Hit &h, bool /*startPressed*/) const override
       {
-         const double rho = std::sqrt(c.x * c.x + c.y * c.y);
-         const double cphi = rho > 1e-9 ? c.x / rho : 1.0, sphi = rho > 1e-9 ? c.y / rho : 0.0;
-         const JB::Revolve::Near nr = prof->Closest(rho, c.z + owner->RingDrop(trial), edgeMin);
+         const V3 q = Frame(c, trial);
+         const double rho = std::sqrt(q.x * q.x + q.y * q.y);
+         const double cphi = rho > 1e-9 ? q.x / rho : 1.0, sphi = rho > 1e-9 ? q.y / rho : 0.0;
+         const JB::Revolve::Near nr = prof->Closest(rho, q.z, edgeMin);
          h.delta = R - nr.g;
          h.n = V3(nr.nr * cphi, nr.nr * sphi, nr.nz);
          h.reff = KappaEff(R, nr);

@@ -789,7 +789,7 @@ namespace GroupStep
       virtual void StartEntries(const V3 &, const double, Hit &) const {}
       virtual std::string Name() const { return std::string(); }   // diagnostics (VPX_GROUP_CLAMP_TRACE): its owner's name
       // kept gap (StepListDesign 8.3): the ball's centre c in the frame a part's surface stands still in, where the part is now, for a part whose read forms that frame inline
-      // (a button cap, a plunger's rod, an autoplunger's head: ContactMovingPart::GroupKeptFrame). False: none here (RestCentre's, if any)
+      // (a button cap, a plunger's rod, an autoplunger's head, a jet bumper's skirt and ring: ContactMovingPart::GroupKeptFrame). False: none here (RestCentre's, if any)
       virtual bool KeptFrame(const V3 & /*c*/, V3 & /*out*/) const { return false; }
       // P3b pieces 2-3: a surface its part translates (SlideMesh): the ball's centre c in the surface's rest frame, its part's coordinates moved by move (the part's own, from its first;
       // null = where they are). Its patch geometry is in that frame, so the friction groups take the centres there. False: none
@@ -7116,9 +7116,9 @@ namespace GroupStep
          return std::max(A.v.Length() + sp, set.vFloor) * set.hMax + 0.5 * aLen * set.hMax * set.hMax + 1e-9;
       }
       // kept gap (StepListDesign 8.3): the ball's centre in the surface's own frame now: world for a fixed surface and a part's surface that never moves (a disc about its own
-      // axis: FixedSurface), else the frame the part's read measures in at its pose now (KeptFrame: a button cap's, a plunger rod's, an autoplunger head's slide; RestCentre: a
-      // bat's body, a hinge's body, a drop target's or stand-up's slide). There a rigid surface stands still, so its distance changes no faster than that centre moves. False:
-      // no such frame (a jet bumper's skirt, whose size moves; a cord band, whose spans change shape): read every step as before
+      // axis: FixedSurface), else the frame the part's read measures in at its pose now (KeptFrame: a button cap's, a plunger rod's, an autoplunger head's slide, a jet bumper's
+      // skirt at its tilt and ring at its drop; RestCentre: a bat's body, a hinge's body, a drop target's or stand-up's slide). There a rigid surface stands still, so its
+      // distance changes no faster than that centre moves. False: no such frame (a cord band, whose spans change shape): read every step as before
       bool KeptCentre(const int k, V3 &out) const
       {
          const Item &it = item[k];

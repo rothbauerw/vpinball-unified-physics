@@ -357,6 +357,14 @@ namespace JetBumper
             h.off = true;   // (switched off: no gap to close, the far test's infinite gap)
          }
       }
+      // kept gap (StepListDesign 8.3): the ball's centre in the frame each surface stands still in, where the bumper is now, the probes' own: the skirt's body frame at its tilt
+      // (BumperGroup::Part::SkirtFrame), the ring's profile frame at its drop (RevolveShape::Frame)
+      bool GroupKeptFrame(const int surface, const V3 &c, V3 &out) const override
+      {
+         const V3 rel = c - origin;
+         out = surface == 0 ? gp.SkirtFrame(rel) : ringShape.Frame(rel, nullptr);
+         return true;
+      }
       const RubberContact::RubberParams *GroupLaw(const int surface, double &layerM) const override
       {
          layerM = 0.0;
