@@ -3517,10 +3517,7 @@ struct ContactSystemImpl
          kr.Clear();
          return;
       }
-      if (kr.h == nullptr)
-         kr.h = new GroupStep::Hit(*w);
-      else
-         *kr.h = *w;
+      kr.h.Set(*w);
       const GroupStep::Item &it = g.item[k];
       kr.c = g.ball[it.a].c;
       kr.c2 = it.b >= 0 ? g.ball[it.b].c : V3();
@@ -3839,34 +3836,41 @@ struct ContactSystemImpl
          {
             KeptHeld &kh = const_cast<SurfaceState &>(kept).held;
             if (kh.r == nullptr)
-               kh.r = new GroupStep::CompactRec();
+               kh.r.Reset(new GroupStep::CompactRec());
             else if (kh.epoch != g_keptEpoch || std::find(g_placed.begin(), g_placed.end(), balls[it.a]) != g_placed.end())
                kh.r->on = false;
             kh.epoch = g_keptEpoch;
             held = kh.r;
          }
-         g.SetShapeItem(k, km.xi, km.ra, keptWhy < 0 ? &keptNow : nullptr, held, km.touching ? &km.sm : nullptr);
          // kept gap (StepListDesign 8.3, s8b): a surface's kept g0, c0 (its own frame) and kept pieces from the last cycle's end while they stand: no settings reload since, kept
          // through the last cycle and the ball's static faces the same (a placed ball, or a part the script moved, needs no test: the move lowers each bound by |c - c0| in the
-         // surface's frame); else none (every piece measured when needed)
-         const bool stands = kept.keptGap.epoch == g_keptEpoch && cy.cycleNo != 0 && kept.keptGap.cycle + 1 == cy.cycleNo && ContactSurfaceHost::FinderSame(balls[it.a]);
-         if (stands && kept.keptGap.on)
+         // surface's frame); else none (every piece measured when needed). Given before SetShapeItem, whose touch test takes the bound first (OpenByBound). The pieces: the
+         // surface's own record, bound to the item (no copy), cleared in place when they do not stand
+         KeptGap &kg = const_cast<SurfaceState &>(kept).keptGap;
+         const bool stands = kg.epoch == g_keptEpoch && cy.cycleNo != 0 && kg.cycle + 1 == cy.cycleNo && ContactSurfaceHost::FinderSame(balls[it.a]);
+         if (stands && kg.on)
          {
             it.gapHas = true;
-            it.gapG0 = kept.keptGap.g0;
-            it.gapC0 = kept.keptGap.c0;
-            it.gapR0 = kept.keptGap.R0;
+            it.gapG0 = kg.g0;
+            it.gapC0 = kg.c0;
+            it.gapR0 = kg.R0;
          }
-         RubberContact::PieceKeep &pkG = g.PieceKeepOf(k);
-         if (stands)
-            pkG = kept.keptGap.pk;
-         else
+         if (kg.pk == nullptr)
+            kg.pk.Reset(new RubberContact::PieceKeep());
+         else if (!stands)
+            kg.ClearPieces();
+         it.pk = kg.pk;
+         // B1 (StepListDesign 15): the touch check's end entries of the last cycle's last Accept (a fixed surface): this first step's entries while the kept read stands (keptWhy:
+         // the same centre bit for bit, the same faces, the last cycle)
+         const KeptRead &ke = kept.endKept;
+         if (ke.h != nullptr)
          {
-            pkG.p.clear();
-            pkG.o = nullptr;
-            pkG.gMin = -INFINITY;
-            pkG.gC = V3();   // (with gMin: no centre kept from the group's earlier items, which the cycle's end would carry and the snapshot test hash)
+            if (keptWhy < 0 && sh->mp == nullptr && ke.cycle == kept.kr.cycle && ke.c.x == cNow.x && ke.c.y == cNow.y && ke.c.z == cNow.z)
+               it.ek = ke.h;
+            else
+               GroupStep::pieceStats.endKeep[3]++;
          }
+         g.SetShapeItem(k, km.xi, km.ra, keptWhy < 0 ? &keptNow : nullptr, held, km.touching ? &km.sm : nullptr);
          it.lasting = it.touching && km.touching && km.lasting;   // (lasting_rule: kept with the stretch)
          if (km.touching)   // (contact identity 2b-1: the static surface's contacts, the ball's list's; none while not touching)
             it.cl = km.cl;
@@ -4609,6 +4613,10 @@ struct ContactSystemImpl
                           ps.notTaken[0], ps.notTaken[1], ps.notTaken[2], ps.notTaken[3], ps.notTaken[4], ps.notTaken[5], ps.beyond[0], ps.beyond[1], ps.beyond[2]);
                   fprintf(f, "; item_sets: built %ld remade_ball_out %ld remade_part_range %ld pressed_reads %ld pieces_walked %ld trial_out_read %ld",
                           ps.setBuilt, ps.setRemade[0], ps.setRemade[1], ps.setReads, ps.setPieces, ps.trialOut);   // (StepListDesign 9: one set per item per cycle)
+                  fprintf(f, "; cycle_first (untouched): bound_skip %ld per_piece %ld full_read %ld; setup_read_kept %ld then bound_skip %ld per_piece %ld"
+                             "; end_entries_kept %ld taken %ld part %ld not_taken %ld",
+                          ps.firstRoute[0], ps.firstRoute[1], ps.firstRoute[2], ps.setupKept[0], ps.setupKept[1], ps.setupKept[2], ps.endKeep[0], ps.endKeep[1], ps.endKeep[2],
+                          ps.endKeep[3]);   // (B1, StepListDesign 15: a cycle's first step's routes; the setup read kept as the kept gap; the touch check's end entries carried)
                   fprintf(f, "; entries_per_piece: carry_check %ld mismatches %ld", ps.chkCarries, ps.chkMismatch);   // (StepListDesign 8, s8b: VPX_CARRY_CHECK, written results' entries)
                   fprintf(f, "; kept_gap (fixed / part): untouched %ld / %ld full_no_gap_kept %ld / %ld full_bound_in_reach %ld / %ld thrown_by_step_rule %ld / %ld late_at_attempt %ld / %ld kept_check %ld bound_above_gap %ld",
                           ps.keptSkipped[0], ps.keptSkipped[1], ps.keptNone[0], ps.keptNone[1], ps.keptMade[0], ps.keptMade[1], ps.keptThrown[0], ps.keptThrown[1], ps.keptLate[0], ps.keptLate[1],
@@ -4905,12 +4913,23 @@ struct ContactSystemImpl
          kept.keptGap.g0 = kept.keptGap.on ? gi.gapG0 : 0.0;
          kept.keptGap.R0 = kept.keptGap.on ? gi.gapR0 : 0.0;
          kept.keptGap.c0 = kept.keptGap.on ? gi.gapC0 : V3();
-         if (const RubberContact::PieceKeep *const pkG = g.PK(gi))
-            kept.keptGap.pk = *pkG;
+         if (g.PK(gi) == nullptr)   // (its pieces renewed in place through the cycle; an item not bound to them (a mid-step join) or an event-mode cycle: none kept)
+            kept.keptGap.ClearPieces();
+         // B1 (StepListDesign 15): the touch check's end entries of the cycle's last Accept, kept for the next cycle's first step (a fixed surface; a part's surface: measured
+         // there as at any first step, counted); none: null
+         if (const GroupStep::Hit *const e = g.EndKept(k); e != nullptr && sh->mp == nullptr)
+         {
+            kept.endKept.h.Set(*e);
+            kept.endKept.c = g.ball[gi.a].c;
+            kept.endKept.cycle = cy.cycleNo;
+            GroupStep::pieceStats.endKeep[0]++;
+         }
          else
          {
-            kept.keptGap.pk.p.clear();
-            kept.keptGap.pk.o = nullptr;
+            if (e != nullptr)
+               GroupStep::pieceStats.endKeep[2]++;
+            if (kept.endKept.h != nullptr)
+               kept.endKept.Clear();
          }
          kept.keptGap.cycle = cy.cycleNo;
          kept.keptGap.epoch = g_keptEpoch;
@@ -6576,16 +6595,19 @@ namespace
       h = FnvV(h, s.keptGap.g0);
       h = FnvV(h, s.keptGap.R0);
       h = FnvV(h, s.keptGap.c0);
-      h = FnvV(h, s.keptGap.pk.o != nullptr);
-      h = FnvV(h, s.keptGap.pk.p.size());
-      for (const RubberContact::PieceRec &r : s.keptGap.pk.p)
+      static const RubberContact::PieceKeep none;   // (no record made yet: as one cleared)
+      const RubberContact::PieceKeep &pk = s.keptGap.pk != nullptr ? *s.keptGap.pk : none;
+      h = FnvV(h, pk.o != nullptr);
+      h = FnvV(h, pk.p.size());
+      for (const RubberContact::PieceRec &r : pk.p)
       {
          h = FnvV(h, r.id);
          h = FnvV(h, r.lb);
          h = FnvV(h, r.c);
       }
-      h = FnvV(h, s.keptGap.pk.gMin);
-      h = FnvV(h, s.keptGap.pk.gC);
+      h = FnvV(h, pk.gMin);
+      h = FnvV(h, pk.gC);
+      h = FnvKept(h, s.endKept);   // (B1: the touch check's end entries kept for the next cycle's first step)
       h = FnvV(h, s.keptGap.cycle);
       return FnvV(h, s.keptGap.epoch);
    }
@@ -7006,77 +7028,53 @@ void ContactTraceBall(const char *const stage, const HitBall *const pb, const bo
    }
    PLOGI << o.str();
 }
-// reads piece 4 (contactsurface.h KeptRead): the kept read, owned and deep-copied
-KeptRead::KeptRead(const KeptRead &o) : h(o.h != nullptr ? new GroupStep::Hit(*o.h) : nullptr), c(o.c), c2(o.c2), ballA(o.ballA), cycle(o.cycle), epoch(o.epoch), full(o.full) {}
-KeptRead::KeptRead(KeptRead &&o) noexcept : h(o.h), c(o.c), c2(o.c2), ballA(o.ballA), cycle(o.cycle), epoch(o.epoch), full(o.full) { o.h = nullptr; }
-KeptRead &KeptRead::operator=(const KeptRead &o)
+// contactsurface.h Owned: the one owned record of KeptRead, KeptHeld and KeptGap (a copy deep-copies into the record already there, its address kept; none copied: freed)
+template <class T> Owned<T>::Owned(const Owned &o) : p(o.p != nullptr ? new T(*o.p) : nullptr) {}
+template <class T> Owned<T>::Owned(Owned &&o) noexcept : p(o.p) { o.p = nullptr; }
+template <class T> Owned<T> &Owned<T>::operator=(const Owned &o)
 {
-   if (this == &o)
-      return *this;
-   if (o.h == nullptr)
-      Clear();
-   else if (h == nullptr)
-      h = new GroupStep::Hit(*o.h);
+   if (o.p == nullptr)
+      Reset();
    else
-      *h = *o.h;
-   c = o.c;
-   c2 = o.c2;
-   ballA = o.ballA;
-   cycle = o.cycle;
-   epoch = o.epoch;
-   full = o.full;
+      Set(*o.p);
    return *this;
 }
-KeptRead &KeptRead::operator=(KeptRead &&o) noexcept
+template <class T> Owned<T> &Owned<T>::operator=(Owned &&o) noexcept
 {
-   if (this == &o)
-      return *this;
-   delete h;
-   h = o.h;
-   o.h = nullptr;
-   c = o.c;
-   c2 = o.c2;
-   ballA = o.ballA;
-   cycle = o.cycle;
-   epoch = o.epoch;
-   full = o.full;
-   return *this;
-}
-KeptRead::~KeptRead() { delete h; }
-// step 3a piece 3 (contactsurface.h KeptHeld): the kept held record, owned; a copy (the snapshot self-test only) deep-copies into the record already there (its address kept), none
-// copied over one: off
-KeptHeld::KeptHeld(const KeptHeld &o) : r(o.r != nullptr ? new GroupStep::CompactRec(*o.r) : nullptr), epoch(o.epoch) {}
-KeptHeld::KeptHeld(KeptHeld &&o) noexcept : r(o.r), epoch(o.epoch) { o.r = nullptr; }
-KeptHeld &KeptHeld::operator=(const KeptHeld &o)
-{
-   if (this == &o)
-      return *this;
-   if (o.r == nullptr)
+   if (this != &o)
    {
-      if (r != nullptr)
-         r->on = false;
+      Reset(o.p);
+      o.p = nullptr;
    }
-   else if (r == nullptr)
-      r = new GroupStep::CompactRec(*o.r);
-   else
-      *r = *o.r;
-   epoch = o.epoch;
    return *this;
 }
-KeptHeld &KeptHeld::operator=(KeptHeld &&o) noexcept
+template <class T> Owned<T>::~Owned() { delete p; }
+template <class T> void Owned<T>::Set(const T &x)
 {
-   if (this == &o)
-      return *this;
-   delete r;
-   r = o.r;
-   o.r = nullptr;
-   epoch = o.epoch;
-   return *this;
+   if (p == nullptr)
+      p = new T(x);
+   else if (p != &x)
+      *p = x;
 }
-KeptHeld::~KeptHeld() { delete r; }
+template <class T> void Owned<T>::Reset(T *const n)
+{
+   delete p;
+   p = n;
+}
+template struct Owned<GroupStep::Hit>;
+template struct Owned<GroupStep::CompactRec>;
+template struct Owned<RubberContact::PieceKeep>;
+void KeptGap::ClearPieces() const
+{
+   if (pk == nullptr)
+      return;
+   pk->p.clear();
+   pk->o = nullptr;
+   pk->gMin = -INFINITY;
+   pk->gC = RubberContact::V3();
+}
 void KeptRead::Clear()
 {
-   delete h;
-   h = nullptr;
+   h.Reset();
    cycle = 0;
 }

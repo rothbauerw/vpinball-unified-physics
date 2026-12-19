@@ -2212,7 +2212,7 @@ namespace RubberContact
    // false for those a step-start list leaves out); false: the step-start list (unpressed pieces only)
    inline thread_local bool g_entriesEndAll = false;
    // StepListDesign 8 (per piece, s8b): an item's kept pieces for its feature read (FeatureProbe) and its step-start entries (FeatureStepPiecesAll), kept with the item
-   // across steps and cycles (GroupStep::Group::pkS, SurfaceState::keptGap.pk): each piece's last measured distance lb (CoreSurf::PieceAt: the read's own nearest distance
+   // across steps and cycles (GroupStep::Item::pk, the record SurfaceState::keptGap.pk): each piece's last measured distance lb (CoreSurf::PieceAt: the read's own nearest distance
    // where the piece answers, else a lower bound of its surface's distance) and the ball's centre c then, in the read's own frame (a fixed mesh's world, a part's body or
    // rest frame: the surface stands still there), sorted by id; o the object they belong to (another: none kept). gMin, gC: a lower bound on every piece's distance at gC
    // (the last read's nearest, or its list's room: a piece new to the set takes gMin - |c - gC|). Set by the group for one read: reach (a piece whose bound is beyond

@@ -21,39 +21,45 @@ struct RubberObjectSettings;
 namespace CoreSurf { struct Object; }
 namespace GroupStep { struct Hit; struct CompactRec; }
 
+// One owned record on the heap (KeptRead, KeptHeld, KeptGap): its address stays while it lives (a group binds it for a cycle). A copy deep-copies into the record already there
+// (made if none; none copied: freed, null), a move takes it, the owner's end frees it. Read through the pointer (null = none). Members defined in contactsystem.cpp, which sees
+// every T (an incomplete T here), with one instantiation per T there
+template <class T> struct Owned
+{
+   Owned() = default;
+   Owned(const Owned &o);
+   Owned(Owned &&o) noexcept;
+   Owned &operator=(const Owned &o);
+   Owned &operator=(Owned &&o) noexcept;
+   ~Owned();
+   void Set(const T &x);         // a copy of x into the record (made if none)
+   void Reset(T *n = nullptr);   // free the record, take n
+   operator T *() const { return p; }
+   T *operator->() const { return p; }
+private:
+   T *p = nullptr;
+};
+
 // reads piece 4 (ReadsDesign 2): the written result of a contact's last Accept in a cycle (GroupStep::Group::Written), kept for the next cycle's start with what it was read at. The
-// next cycle takes it instead of reading again only while every input of the read is unchanged (contactsystem.cpp KeptCheck). Owned and deep-copied (its members are defined in
-// contactsystem.cpp, which sees GroupStep::Hit)
+// next cycle takes it instead of reading again only while every input of the read is unchanged (contactsystem.cpp KeptCheck)
 struct KeptRead
 {
-   GroupStep::Hit *h = nullptr;   // the read (null = none)
+   Owned<GroupStep::Hit> h;       // the read (null = none)
    RubberContact::V3 c, c2;       // the ball's centre then (a ball pair: the centre of its first ball, c2 of its second)
    const void *ballA = nullptr;   // a ball pair: its first ball then (the read's direction)
    uint64_t cycle = 0;            // the contact cycle it was written in
    uint64_t epoch = 0;            // the settings' reload count then (ReloadChangedIni)
    bool full = true;              // a moving part's surface: the part was stepped with its balls the whole cycle (not advanced alone after)
-   KeptRead() = default;
-   KeptRead(const KeptRead &o);
-   KeptRead(KeptRead &&o) noexcept;
-   KeptRead &operator=(const KeptRead &o);
-   KeptRead &operator=(KeptRead &&o) noexcept;
-   ~KeptRead();
    void Clear();
 };
 
 // step 3a piece 3 (brief_held4.md, StaticSurfaceDesign 11.5): a fixed surface contact's held record (GroupStep::CompactRec), kept between steps and cycles and bound to the group's item
-// each cycle (SetShapeItem); built again only after an event. Owned; deep-copied only by a copy (the snapshot self-test's save and restore: no per-cycle copy); a move keeps the record's
-// address (the group holds it through the cycle). epoch: the settings' reload count it stands for (ReloadChangedIni ends it); members in contactsystem.cpp
+// each cycle (SetShapeItem); built again only after an event. Owned (copied only by the snapshot self-test's save and restore: no per-cycle copy). epoch: the settings' reload count
+// it stands for (ReloadChangedIni ends it)
 struct KeptHeld
 {
-   GroupStep::CompactRec *r = nullptr;
+   Owned<GroupStep::CompactRec> r;
    uint64_t epoch = 0;
-   KeptHeld() = default;
-   KeptHeld(const KeptHeld &o);
-   KeptHeld(KeptHeld &&o) noexcept;
-   KeptHeld &operator=(const KeptHeld &o);
-   KeptHeld &operator=(KeptHeld &&o) noexcept;
-   ~KeptHeld();
 };
 
 // contact identity P1 (ContactIdentityDesign 5.5, AGREED 2026-12-11: THE BALL holds the list; brief_cidp1): one contact's friction memory between cycles, an entry of the ball's
@@ -89,15 +95,18 @@ struct ContactMem
 // contact identity P1)
 // kept gap (StepListDesign 8.3, s8b): a surface's kept state for its untouched step starts (GroupStep::Item::gapG0, gapC0, gapR0), carried from a cycle's end to the next
 // cycle's start: the gap g0 of its last step-start read, the ball's centre c0 then in the surface's own frame and radius R0 (on: one kept), and its kept pieces (pk: each
-// piece's last distance and centre in its read's frame, GroupStep's pkS); the cycle it was carried from and the settings' reload count then (stale: another reload, a cycle
+// piece's last distance and centre in its read's frame, GroupStep::Item::pk); the cycle it was carried from and the settings' reload count then (stale: another reload, a cycle
 // missed, or the ball's static faces found changed: contactsystem.cpp, where the group's item is set)
+// its kept pieces (pk): owned on the heap, made at first use and bound to the group's item for the cycle (GroupStep::Item::pk: read and renewed in place, no copy; the rows
+// can move inside a step, a mid-step join, the record does not); copied only by the snapshot self-test's save and restore, as KeptHeld
 struct KeptGap
 {
    double g0 = 0.0, R0 = 0.0;
    RubberContact::V3 c0;
    uint64_t cycle = 0, epoch = 0;
    bool on = false;
-   RubberContact::PieceKeep pk;
+   Owned<RubberContact::PieceKeep> pk;
+   void ClearPieces() const;   // (none kept: p, o, gMin, gC cleared in place)
 };
 
 struct SurfaceState
@@ -105,6 +114,8 @@ struct SurfaceState
    KeptRead kr;                     // reads piece 4: this surface's last written read of the cycle, for the next cycle's start
    KeptHeld held;                   // step 3a piece 3: a fixed surface's held record (compact_contact), kept until an event
    KeptGap keptGap;                 // kept gap (StepListDesign 8): the untouched start's kept gap, centre and pieces, for the next cycle's start
+   KeptRead endKept;                // B1 (StepListDesign 15): a fixed surface's written result's step-start entries from the touch check's end measure at the cycle's last Accept
+                                    // (GroupStep::Group::EndKept), its centre and cycle; the next cycle's first step takes them while the kept read stands (none: null)
 };
 
 // What one ball has with ONE surface: the material parameters, the shear state kept between cycles, and the faces near the ball this cycle.
