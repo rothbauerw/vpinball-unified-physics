@@ -4627,8 +4627,8 @@ struct ContactSystemImpl
                           ps.pkMeasured, ps.pkCarried, ps.pkLean[0], ps.pkLean[1], ps.pkLean[2], ps.pkFull[0], ps.pkFull[1], ps.pkFull[2], ps.pkChecked, ps.pkBad);   // (StepListDesign 8, s8b: per piece)
                   fprintf(f, "; eval_reads: read %ld reused %ld reuse_check %ld different %ld; held_pieces_skipped %ld skip_check %ld pressing %ld; layer_cache_other_move %ld",
                           ps.evRead, ps.evReuse, ps.reuseChk, ps.reuseBad, ps.heldSkip, ps.heldSkipChk, ps.heldSkipBad, ps.staleCache);   // (StepListDesign 8.1, pr)
-                  fprintf(f, "; fin_checks: cord_k1 %ld same %ld different %ld; fresh_read_check %ld different %ld", ps.cordK1[0], ps.cordK1[1], ps.cordK1[2], ps.evFreshChk,
-                          ps.evFreshBad);   // (fin A1, B3: VPX_CARRY_CHECK)
+                  fprintf(f, "; fin_checks: cord_k1 %ld same %ld different %ld; fresh_read_check %ld different %ld; quick_j_check %ld different %ld", ps.cordK1[0], ps.cordK1[1],
+                          ps.cordK1[2], ps.evFreshChk, ps.evFreshBad, ps.quickJChk, ps.quickJBad);   // (fin A1, B3, W1: VPX_CARRY_CHECK)
                   for (int w = 0; w < GroupStep::ReadStats::kWhys && w < 16; w++)
                      if (ps.notRead[w] != 0)
                         fprintf(f, "; start_read_no_entry why%d %ld", w, ps.notRead[w]);   // (a start not written that read and built no entry)

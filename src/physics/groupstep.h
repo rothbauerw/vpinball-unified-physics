@@ -311,6 +311,7 @@ namespace GroupStep
       // skipped by their kept bound (heldSkip); VPX_CARRY_CHECK: reused reads read again (reuseChk, different reuseBad), skipped pieces tried (heldSkipChk, pressing heldSkipBad),
       // the layered trial cache taken at a move not its own (staleCache)
       long evReuse = 0, evRead = 0, reuseChk = 0, reuseBad = 0, heldSkip = 0, heldSkipChk = 0, heldSkipBad = 0, staleCache = 0;
+      long quickJChk = 0, quickJBad = 0;   // (RoundCostDesign W1, VPX_CARRY_CHECK: the quick test's one Eval with J against the Eval without J at the same x: checked, different)
    };
    inline PieceStats pieceStats;
    // reads piece 1 counters (ReadsDesign 3, 4; always on, cheap; logged every 1000 contact cycles and at the table's end, ContactSystem): each caller's reads probed or taken
@@ -14321,8 +14322,10 @@ namespace GroupStep
                trFd = 0;
             }
             partEvalFailed = false;
-            if (jacNow == 0 && round > 1 && lastCh < set.tolCheckMove && !gripMoved && (touchStats.evQuick++, Eval(h, x, Res, nullptr, trialCached)))
-            {
+            // the quick test (RoundCostDesign W1): after a tiny move, this round's one Eval (with J) is tested first: its residual within tolRes ends the solve there (its J
+            // unread), else its J goes on to the solve. One Eval at this x, never a second
+            const bool quick = jacNow == 0 && round > 1 && lastCh < set.tolCheckMove && !gripMoved;
+            const auto resOk = [&]() {
                double rc = 0.0;
                for (int i = 0; i < nb; i++)
                {
@@ -14331,15 +14334,16 @@ namespace GroupStep
                      rc += Res[6 * i + a] * Res[6 * i + a] * ic * ic + Res[6 * i + 3 + a] * Res[6 * i + 3 + a] * iw * iw;
                }
                rc += CoordRes2(Res, h);
-               if (rc <= set.tolRes * set.tolRes)
-               {
-                  touchStats.lsRetakeOk += retook ? 1 : 0;   // (counters: the move tried was kept)
-                  touchStats.szOk += candTrial ? 1 : 0;
-                  touchStats.evQuickOk++;
-                  converged = true;
-                  endValuesHere = true;
-                  break;
-               }
+               return rc <= set.tolRes * set.tolRes;
+            };
+            thread_local std::vector<double> chkRes;   // VPX_CARRY_CHECK: the Eval without J at this x (the old quick Eval), its Res and verdict, against the one Eval's
+            bool chkOk = false, chkPass = false;
+            const bool chkQuick = quick && CarryCheckOn();
+            if (chkQuick)
+            {
+               chkOk = Eval(h, x, Res, nullptr, trialCached);
+               chkPass = chkOk && resOk();
+               chkRes.assign(Res, Res + nUnk);
             }
             jacWinDump = jacNow != 0 && jacWinLines < 2000 && JacWindow(phaseMs);
             if (jacWinDump)   // VPX_GROUP_JAC_WINDOW: the balls at the start and this round's move (read only)
@@ -14357,11 +14361,36 @@ namespace GroupStep
             clampCon.clear();
             jacFileDump = jacFileNow;   // (VPX_GROUP_JAC_FILE: the contacts' kinds of this round's Eval)
             jacFileCon.clear();
-            touchStats.evRound++;
             const long guessBefore = edAttGuess;
             guessSwitchNow = set.frictionEdge && set.edgeGuessSwitch && round == 1;   // (edge_guess_switch: round 1's Eval, at the first guess, only)
             const long outBefore = RubberContact::g_trialOut;   // (StepListDesign 9d: a trial point of this Eval beyond a ball's energy reach, counted by the finder's inside check)
+            touchStats.evQuick += quick ? 1 : 0;
             bool evOk = Eval(h, x, Res, J, trialCached);
+            const bool pass = quick && evOk && resOk();
+            if (chkQuick)
+            {
+               pieceStats.quickJChk++;
+               const bool same = chkOk == evOk && chkPass == pass && std::memcmp(chkRes.data(), Res, sizeof(double) * (size_t)nUnk) == 0;
+               if (!same && pieceStats.quickJBad++ == 0)   // (the first: its verdicts and first differing row)
+               {
+                  int r = 0;
+                  while (r < nUnk && std::memcmp(&chkRes[r], &Res[r], sizeof(double)) == 0)
+                     r++;
+                  PLOGW << "quick J check: the one Eval differs from the Eval without J at the same x (ok " << chkOk << "/" << evOk << ", pass " << chkPass << "/" << pass
+                        << ", first Res row " << r << (r < nUnk ? "" : " (none)") << ")";
+               }
+            }
+            if (pass)
+            {
+               touchStats.lsRetakeOk += retook ? 1 : 0;   // (counters: the move tried was kept)
+               touchStats.szOk += candTrial ? 1 : 0;
+               touchStats.evQuickOk++;
+               converged = true;
+               endValuesHere = true;
+               clampDump = false;   // (VPX_GROUP_CLAMP_FILE: no dump of a round that ends here)
+               break;
+            }
+            touchStats.evRound++;
             pieceStats.trialOut += RubberContact::g_trialOut != outBefore ? 1 : 0;   // (counted only: the trial is read with the cycle's list as it is)
             guessSwitchNow = false;
             if (evOk && jacNow != 0 && edAttGuess > guessBefore)   // (VPX_GROUP_JAC_MODE only: the differences were of the grip law; again on the switched law, then this Eval again)
