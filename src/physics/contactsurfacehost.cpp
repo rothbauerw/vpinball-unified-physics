@@ -617,7 +617,7 @@ namespace
          ContactSystem::NoticeRetired("soft_sink: object " + o.name + ": a set solve failed (" + (st == DentSet::kNoRoot ? "Newton found no root" : "the inner matrix not positive definite")
                                       + "): its evaluation failed and the step halved (counted: the group stats' soft_sink failed)");
    }
-   RubberContact::TubeProbe FeaturePressed(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const CoreSurf::FeatAnswer &fa,
+   RubberContact::TubeProbe FeaturePressed(const CoreSurf::Object &o, const double R, const RubberContact::V3 &c, const CoreSurf::FeatAnswer &fa,
                                            std::vector<RubberContact::TubeProbe> *const out);
    // StepListDesign 8 (s8b): FeatureNearest's listed search (room2's (a)) from the item's kept pieces pk, each piece measured only when needed and only once here (PieceAt).
    // Each listed piece's bound: its kept lb less the ball's move since (a distance changes no faster than the centre moves, in the read's frame where the surface stands
@@ -847,11 +847,11 @@ namespace
          }
          return pr;
       }
-      return FeaturePressed(o, bs, c, fa, out);
+      return FeaturePressed(o, bs.R, c, fa, out);
    }
    // FeatureProbe's pressed tail from the feature read fa (the full read's and the held read's, CoreSurf::HeldMeshRead): the merged answer, the single peak, the patch list and each
-   // patch's pieces
-   RubberContact::TubeProbe FeaturePressed(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const CoreSurf::FeatAnswer &fa,
+   // patch's pieces (R: the ball's radius)
+   RubberContact::TubeProbe FeaturePressed(const CoreSurf::Object &o, const double R, const RubberContact::V3 &c, const CoreSurf::FeatAnswer &fa,
                                            std::vector<RubberContact::TubeProbe> *const out)
    {
       using RubberContact::V3;
@@ -864,7 +864,7 @@ namespace
       pr.normal = fa.normal;
       pr.grad = fa.grad;
       pr.reff = fa.reff;
-      pr.dist = bs.R - tn.d;
+      pr.dist = R - tn.d;
       pr.point = c - tn.n * pr.dist;
       pr.seg = FeatPc(fa.deep);
       if (fa.nodes.size() < 2)   // (two or more: FeatureRead's MergeBars wrote them)
@@ -890,7 +890,7 @@ namespace
             q.d = b.d;
             q.n = b.n;
             q.g = b.own >= 0 ? RubberContact::OwnTerms()[(size_t)b.own].g : 1.0;
-            q.p = c - b.n * (bs.R - b.d);
+            q.p = c - b.n * (R - b.d);
          }
          for (size_t j = 0; j < fa.adj.size(); j++)   // (a link's first node is the hump: a crease edge pressed between its two pressed regions)
          {
@@ -931,7 +931,7 @@ namespace
                q.d = C.dk;
                q.n = C.n;
                q.g = 1.0;
-               q.p = c - C.n * (bs.R - C.dk);
+               q.p = c - C.n * (R - C.dk);
                pn.nodes.push_back(q);
             }
          }
@@ -969,7 +969,7 @@ namespace
             for (int x = rg->c0; x < rg->c0 + rg->cn; x++)
             {
                const CoreSurf::FeatAnswer::Cell &C = fa.cells[(size_t)x];
-               const V3 sq = c - C.n * (bs.R - C.dk);   // (its point: on its normal at its depth, the span's rule)
+               const V3 sq = c - C.n * (R - C.dk);   // (its point: on its normal at its depth, the span's rule)
                RubberContact::PieceGeo g;
                g.kind = 2;
                g.a = sq;
@@ -988,7 +988,7 @@ namespace
                q.normal = C.n;
                q.grad = 1.0;
                q.reff = rg->reffRef;
-               q.dist = bs.R - C.dk;
+               q.dist = R - C.dk;
                q.point = sq;
                q.seg = FeatPc(C.feat);
                q.ktW = C.ktW;
@@ -1020,7 +1020,7 @@ namespace
             const double ds = std::cbrt(Fs * Fs);
             const V3 dg = dFs * ((2.0 / 3.0) * ds / Fs);
             const RubberContact::BarNode &sn = fa.nodes[rg->node];   // (the span's contact: its normal -grad D / |grad D|, its point at R - D along it)
-            const V3 sq = c - sn.n * (bs.R - sn.d);
+            const V3 sq = c - sn.n * (R - sn.d);
             RubberContact::PieceGeo g;   // (its own point: the depth at another centre by the point's distance, plan 2.5 C1)
             g.kind = 2;
             g.a = sq;
@@ -1039,7 +1039,7 @@ namespace
             q.normal = sn.n;
             q.grad = 1.0;
             q.reff = rg->reffRef;
-            q.dist = bs.R - sn.d;
+            q.dist = R - sn.d;
             q.point = sq;
             q.seg = FeatPc(rg->feat);
             q.ktW = ktS;
@@ -1095,7 +1095,7 @@ namespace
             q.normal = fp.normal;
             q.grad = fp.grad;
             q.reff = fp.reff;
-            q.dist = bs.R - dn.d;
+            q.dist = R - dn.d;
             q.point = c - dn.n * q.dist;
             q.seg = FeatPc(fp.deep);
             out->push_back(q);
@@ -1461,7 +1461,7 @@ RubberContact::TubeProbe CoreSurf::FeatureProbeShared(const CoreSurf::Object &o,
 // the one held path's round read (HeldReadDesign 2, P1a): a feature-read mesh's held pieces at c, the ball's centre in the mesh's frame (a fixed mesh's c, a slide's rest-frame
 // c - s a): each held piece by its kind's node code (FeatureReadHeld: FeatTakeAt), then the one tail (FeatureReadTail; FeaturePressed: the merged answer, the single peak, the
 // patch list, the pressed nodes and links). The thread's read state cleared first (as ProbePatches); overlap false: no held piece presses at c (the caller reads in full)
-RubberContact::TubeProbe CoreSurf::HeldMeshRead(const CoreSurf::Object &o, const RubberContact::BallSI &bs, const RubberContact::V3 &c, const double rho, const std::vector<int> &held,
+RubberContact::TubeProbe CoreSurf::HeldMeshRead(const CoreSurf::Object &o, const double R, const RubberContact::V3 &c, const double rho, const std::vector<int> &held,
                                                 std::vector<RubberContact::TubeProbe> &out)
 {
    RubberContact::PeakTerms().clear();
@@ -1473,14 +1473,14 @@ RubberContact::TubeProbe CoreSurf::HeldMeshRead(const CoreSurf::Object &o, const
       return RubberContact::TubeProbe();
    thread_local CoreSurf::FeatAnswer fa;
    long nSkip[3] = {};   // (pr: the held pieces skipped by the item's kept bounds, g_pieceKeep: set by the group around a fixed surface's held read; null: none)
-   CoreSurf::FeatureReadHeld(o, c, bs.R, rho, fa, held, RubberContact::g_pieceKeep, nSkip);
+   CoreSurf::FeatureReadHeld(o, c, R, rho, fa, held, RubberContact::g_pieceKeep, nSkip);
    GroupStep::pieceStats.heldSkip += nSkip[0];
    GroupStep::pieceStats.heldSkipChk += nSkip[1];
    GroupStep::pieceStats.heldSkipBad += nSkip[2];
    SinkFailNotice(o);
    if (!fa.overlap)
       return RubberContact::TubeProbe();
-   return FeaturePressed(o, bs, c, fa, &out);
+   return FeaturePressed(o, R, c, fa, &out);
 }
 // the push-out's rows of a table object (coresurfaces.h): exact within bs.R (the push-out's R + reach as passed): the list where complete for bs.R at c (c0, r: the ball's query),
 // else the object's tree (a moving part's table: list nullptr, always its tree)

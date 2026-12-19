@@ -2537,9 +2537,7 @@ struct ContactSystemImpl
             V3 cr = c;
             if (mp != nullptr)
                mp->GroupRestCentre(surface, c, trial, cr);
-            RubberContact::BallSI b = bs;
-            b.R = R;
-            const TubeProbe pr = CoreSurf::HeldMeshRead(*o, b, cr, rho, held, plist);
+            const TubeProbe pr = CoreSurf::HeldMeshRead(*o, R, cr, rho, held, plist);
             if (!pr.overlap)
                return false;
             if (mp == nullptr)

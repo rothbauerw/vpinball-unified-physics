@@ -606,6 +606,8 @@ namespace GroupStep
          return *this;
       }
    };
+   // a read not made yet (Hit's defaults), one for the program: a reset assigns it (operator= writes the same fields as from a new Hit, with no temporary of the inline lists built)
+   inline const Hit kNone;
    // compact_contact's record of one item (Group::CompactBegin; its fields there): a fixed surface contact's or slide mesh's kept state (SurfaceState::held, owned there; the
    // group binds it, SetShapeItem, and empties its set there: one set per item per cycle, StepListDesign 9), else the group's own. The item's state, set at every attempt's
    // start: on (pressed and touching at the start: its reads over the set), open, openEnd, touch, R, c0 and gap2 = reach^2 (the list's query centre and travel bound; an open
@@ -6165,16 +6167,16 @@ namespace GroupStep
          hp.off = false;       // (a switched-off surface says so)
       }
       // compact_contact: item k's read at the trial positions bs from its held record (Shape::HeldRead over its held set): 0 outside the cycle's reach (today's read takes it,
-      // the record ends), 1 the held read in h, 2 inside it but no held feature presses (today's read for this trial). Counted: the held features tested and those pressing
+      // the record ends), 1 the held read in h, 2 inside it but no held feature presses (today's read for this trial). Counted (pieceStats): the reads and the held features they walk
       // brief_heldC: q the trial's coordinates (qEnd, qMid; null: where they are now), a slide mesh's read in its rest frame there (HeldC, Shape::trial)
-      int CompactRead(const int k, const Ball *bs, Hit &h, const double *const q = nullptr) const
+      // inside: the trial's centre within the record's reach (the caller's one test, HeldInReach or ProbeMove's own)
+      int CompactRead(const int k, const Ball *bs, Hit &h, const double *const q, const bool inside) const
       {
          const CompactRec &r = Rec(k);
          const Item &it = item[k];
          const Ball &A = bs[it.a];
          const double *const mv = HeldMove(it, q);
-         const V3 a = HeldC(it, A.c, mv) - r.c0;
-         if (!(a.Dot(a) < r.gap2))
+         if (!inside)
             return 0;
          ProbeClear(h);
          shape[it.s]->trial = mv;
@@ -6194,13 +6196,17 @@ namespace GroupStep
          if (listed)
             part[shape[it.s]->part]->nearNow = nullptr;
          shape[it.s]->trial = nullptr;
-         static std::atomic<long long> nRd { 0 }, nTest { 0 }, nPress { 0 };
          pieceStats.setReads++;   // (one set per item per cycle: the pressed reads and the pieces they walk)
          pieceStats.setPieces += (long)r.held.size();
-         CpCount(nRd, 1, "held reads (end, mid and step starts)", pfMs);
-         CpCount(nTest, (long long)r.held.size(), "held features tested in the held reads (sum, humps included)", pfMs);
-         CpCount(nPress, on ? (long long)h.npc : 0, "held features pressing in the held reads (sum of pieces, humps included)", pfMs);
          return on ? 1 : 2;
+      }
+      // item k's trial centre (bs, a part's coordinates q; null: now) within its record's reach (CompactRead's 'inside')
+      bool HeldInReach(const int k, const Ball *bs, const double *const q) const
+      {
+         const CompactRec &r = Rec(k);
+         const Item &it = item[k];
+         const V3 a = HeldC(it, bs[it.a].c, HeldMove(it, q)) - r.c0;
+         return a.Dot(a) < r.gap2;
       }
       // the check class of a held read h: 0 one piece, 2 several pieces in one patch, 3 several patches (1: open)
       static int HeldClass(const Hit &h) { return h.npat > 1 ? 3 : h.npc > 1 ? 2 : 0; }
@@ -6214,10 +6220,8 @@ namespace GroupStep
          const CompactRec &r = Rec(k);
          if (!HeldKeep(k, r, ball))
             return false;
-         if (CompactRead(k, ball, h) != 1)
+         if (CompactRead(k, ball, h, nullptr, HeldInReach(k, ball, nullptr)) != 1)
             return false;
-         static std::atomic<long long> nStart { 0 };
-         CpCount(nStart, 1, "held start reads (step starts)", pfMs);
          const Item &it = item[k];
          shape[it.s]->HeldStartEntries(ball[it.a].c, ball[it.a].R, r.held, h);
          if (CompactCheckOn())
@@ -9742,7 +9746,7 @@ namespace GroupStep
             CompactRec *const rp = k >= 0 && k < ni ? &Rec(k) : nullptr;
             if (rp != nullptr && rp->on)   // (step 3a piece 3: a held record stands across steps)
             {
-               static std::atomic<long long> nRead { 0 }, nOff { 0 }, nOpenOff { 0 }, nOpenR { 0 };
+               static std::atomic<long long> nOff { 0 };
                const CompactRec &r = *rp;
                const double *const qE = (const double *)qEnd, *const qM = (const double *)qMid;   // (brief_heldC: a slide mesh's trial coordinates; its reads in its rest frame there)
                const auto full = [&](const Ball *bs, Hit &h, const double *const q, const bool sp) {   // (today's read at the trial, a slide mesh's at its coordinates q)
@@ -9767,7 +9771,6 @@ namespace GroupStep
                      const EpRead epr(false, 1);   // (VPX_EVAL_PROF: the end read)
                      full(b1, h1, qE, d0s[k] > 0.0);   // (room2: pressing at the step's start, StaticSurfaceDesign 11.3 rule c; touch prediction reads this end gap's value: a real read, pressing nothing here)
                   }
-                  CpCount(nOpenR, 1, "open read pairs (mid open; end open or read for touch prediction)", pfMs);
                   if (CompactCheckOn())
                   {
                      CpTally(3, pfMs);
@@ -9779,10 +9782,9 @@ namespace GroupStep
                }
                // a held record: the end and mid reads over its held set while the trial stays within its radius; a read where no held feature presses is today's (counted,
                // the record kept); a trial outside the radius ends the record (today's reads for the rest of the attempt)
-               const int e1 = r.open ? 0 : CompactRead(k, b1, h1, qE), em = e1 != 0 ? CompactRead(k, bm, hm, qM) : 0;
+               const int e1 = r.open ? 0 : CompactRead(k, b1, h1, qE, a1.Dot(a1) < r.gap2), em = e1 != 0 ? CompactRead(k, bm, hm, qM, am.Dot(am) < r.gap2) : 0;
                if (e1 != 0 && em != 0)
                {
-                  static std::atomic<long long> nFull { 0 };
                   if (e1 == 2)
                   {
                      const EpRead epr(false, 1);   // (VPX_EVAL_PROF: the end read)
@@ -9795,8 +9797,6 @@ namespace GroupStep
                      full(bm, hm, qM, false);
                   }
                   rp->heldNow = e1 == 1 && em == 1;
-                  CpCount(nRead, rp->heldNow ? 1 : 0, "held read pairs (end + mid)", pfMs);
-                  CpCount(nFull, (e1 == 2 ? 1 : 0) + (em == 2 ? 1 : 0), "reads inside a held record's radius with no held feature pressing (today's read, the record kept)", pfMs);
                   if (CompactCheckOn())
                   {
                      CpTally(rp->heldNow ? 0 : 1, pfMs);
@@ -9809,9 +9809,7 @@ namespace GroupStep
                }
                rp->on = false;
                rp->heldNow = false;
-               if (r.open)
-                  CpCount(nOpenOff, 1, "open records ended by a trial leaving their start gap (today's read for the rest of the attempt)", pfMs);
-               else
+               if (!r.open)   // (a fault only: an open record leaving its start gap is the rule's own end)
                   CpCount(nOff, 1, "held records ended by a trial outside the cycle's reach (a fault of the reach bound, target 0; today's read for the rest of the attempt)", pfMs);
                if (CompactCheckOn())
                   CpTally(2, pfMs);
@@ -11300,8 +11298,8 @@ namespace GroupStep
                if (CarryCheckOn())   // (VPX_CARRY_CHECK: read again into scratch and compared)
                {
                   thread_local Hit c1, cm;
-                  c1 = Hit();
-                  cm = Hit();
+                  c1 = kNone;
+                  cm = kNone;
                   ProbeMove(it, b1, bm, c1, cm);
                   pieceStats.reuseChk++;
                   const char *const d1 = HeldDiff(c1, h1w, true), *const dm = d1 != nullptr ? d1 : HeldDiff(cm, hmw, true);
@@ -11315,8 +11313,8 @@ namespace GroupStep
             }
             else
             {
-               h1w = Hit();
-               hmw = Hit();
+               h1w = kNone;   // (no read yet: operator= writes the scalars and the zero counts, no temporary built)
+               hmw = kNone;
                ProbeMove(it, b1, bm, h1w, hmw);
                eRd[k] = evalSerial;
                pieceStats.evRead++;

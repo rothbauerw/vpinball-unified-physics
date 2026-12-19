@@ -5663,7 +5663,7 @@ namespace CoreSurf
    RubberContact::TubeProbe FeatureProbeShared(const Object &o, const RubberContact::BallSI &bs, const V3 &c, double rho, std::vector<RubberContact::TubeProbe> *out, bool startPressed,   // (startPressed: FeatureProbe's, StaticSurfaceDesign 11.3 rule c)
                                                const std::vector<int> *list = nullptr, const V3 &c0 = V3(), double r = 0.0);   // (step 2b: the ball's per-cycle list, complete within r of c0; nullptr: the tree)
    // the one held path's round read (HeldReadDesign 2, P1a; contactsurfacehost.cpp): a feature-read mesh's held pieces at c in its frame, FeatureReadHeld then the one tail
-   RubberContact::TubeProbe HeldMeshRead(const Object &o, const RubberContact::BallSI &bs, const V3 &c, double rho, const std::vector<int> &held, std::vector<RubberContact::TubeProbe> &out);
+   RubberContact::TubeProbe HeldMeshRead(const Object &o, const double R, const V3 &c, double rho, const std::vector<int> &held, std::vector<RubberContact::TubeProbe> &out);
    // step 2b: a translating mesh's contact reads with no per-ball list (a probe outside a group attempt), by the object's tree: [0] stand-up, [1] drop target (logged with the finder totals)
    inline std::atomic<long long> g_slideNoList[2] { { 0 }, { 0 } };
    // P1c step 3 (brief_p1c3; HeldReadDesign 4, 5): the push-out's rows of a table object, geometry only (a free place: every distance >= R): every feature within bs.R of c
