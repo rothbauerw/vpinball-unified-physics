@@ -1196,6 +1196,40 @@ namespace RubberContact
       return d < 0.0 ? d + k2Pi : d;
    }
    constexpr double kRingAxis = 1e-9;   // (brief_ring2 S1) m: below it the azimuth slope e_phi / rho is replaced by its limit at the axis (brief_axis: CurveFootOf's foot at e1)
+   // P2a border 3 (brief_bd): a circle rim's (kind 0) radial frame at c, the one calculation of rho and er for every reader (CurveDecides, the point read, the ring read):
+   // dx, dy, dz c's coordinates in the shape's frame, rho its distance from the axis, er its radial direction (on the axis, rho <= kRingAxis: e1, as the foot's limit)
+   struct RimFrame
+   {
+      double dx = 0.0, dy = 0.0, dz = 0.0, rho = 0.0;
+      V3 er;
+   };
+   // the one calculation of rho (dx, dy, rho; dz and er not filled): CurveDecides reads it alone (every face test with a round rim), RimAt extends it
+   inline RimFrame RimPlan(const CurveShape &s, const V3 &c)
+   {
+      RimFrame f;
+      const V3 dc = c - s.c;
+      f.dx = dc.Dot(s.e1);
+      f.dy = dc.Dot(s.e2);
+      f.rho = std::sqrt(f.dx * f.dx + f.dy * f.dy);
+      return f;
+   }
+   inline RimFrame RimAt(const CurveShape &s, const V3 &c)
+   {
+      RimFrame f = RimPlan(s, c);
+      f.dz = (c - s.c).Dot(s.u);
+      f.er = f.rho > kRingAxis ? s.e1 * (f.dx / f.rho) + s.e2 * (f.dy / f.rho) : s.e1;
+      return f;
+   }
+   // the rim's normal cone (its faces' sides k: dv . (er sr + ez sz) <= 0), dv given by its radial and axial parts dvr, dvz (at c's own azimuth: rho - a and dz, so a face
+   // decided by rho >= a (CurveDecides) and the cone's side of it read the one sign of rho - a). Its sides nSide, sr, sz: a circle rim's (kind 0) or a rim loop segment's
+   // (kind 4: dvr the face's own dot (p - q) . out, LoopNearest's)
+   inline bool RimCone(const int nSide, const double *const sr, const double *const sz, const double dvr, const double dvz)
+   {
+      for (int k = 0; k < nSide; k++)
+         if (dvr * sr[k] + dvz * sz[k] > 0.0)
+            return false;
+      return true;
+   }
    // P1d (arcs): c's azimuth in a shape's frame lies in its arc a0 .. a0 + da (a whole shape: always; within kRingAxis of the axis e1's azimuth). The one arc test (brief_dedup2
    // row 8): CurveFootOf, CurveDecides, RingSpansOf, CurveRingAt
    // (the arc a0 .. a0 + da given: one part of the shape's circle, CurveFootOf's arc)
@@ -1320,29 +1354,52 @@ namespace RubberContact
       return (c - q0).Dot(c - q0) <= (c - q1).Dot(c - q1) ? u0 : u1;
    }
    inline double CurveLoopLen(const CurveShape &s) { return s.loop->len; }
-   // the loop's nearest point to c over its arc length s0 .. s1 (default the whole loop): segment, u, point, direction; none in the range: -1
-   inline int LoopNearest(const RimLoop &L, const V3 &c, double &u, V3 &q, V3 &tg, const double s0 = 0.0, const double s1 = INFINITY)
+   // the loop's nearest point to c over its arc length s0 .. s1 (default the whole loop): segment, u, point, direction; none in the range: -1. P2a border 5 (brief_t1): the
+   // one nearest rule of every reader (the face's CurveDecides, the foot's CurveFootOf, the load's band and wall ends): in plan (p = c at the loop's height) the nearest
+   // distance d; within 1e-15 m of it (a loop vertex: two segments' shared point) the segment c lies farthest out of (the max of dot = (p - q) . out), so the face (dot >= 0)
+   // and the foot (its cone on that segment, dvr = dot) read one segment and one dot. dOut: d (the first of a tie's); dotOut: dot
+   inline int LoopNearest(const RimLoop &L, const V3 &c, double &u, V3 &q, V3 &tg, const double s0 = 0.0, const double s1 = INFINITY, double *const dOut = nullptr,
+      double *const dotOut = nullptr)
    {
+      const V3 p(c.x, c.y, L.z);
       int best = -1;
-      double bd = INFINITY;
+      double bd = INFINITY, dot = -INFINITY;
+      // brief_sq: hi2 = (bd + 1e-15)^2 (1 + 1e-14): a segment with d^2 > hi2 has d > (bd + 1e-15)(1 + 5e-15), so its rounded root is above the tie window too and both tests
+      // below reject it: it is skipped without its root (the same nearest and tie choice as with every root taken; the margin covers hi2's own rounding)
+      double hi2 = INFINITY;
       for (int i = 0; i < (int)L.seg.size(); i++)
       {
          const LoopSeg &g = L.seg[(size_t)i];
          const double lo = std::max(s0 - g.s0, 0.0), hi = std::min(s1 - g.s0, g.len);   // (the range's part on this segment)
          if (lo > hi)
             continue;
-         const double ui = LoopSegNearest(g, L.z, c, lo, hi);
+         const double ui = LoopSegNearest(g, L.z, p, lo, hi);
          V3 qi, ti;
          LoopSegAt(g, L.z, ui, qi, ti);
-         if (const double d2 = (c - qi).Dot(c - qi); d2 < bd)
+         const V3 pq = p - qi;
+         const double d2 = pq.Dot(pq);
+         if (d2 > hi2)
+            continue;
+         const double d = std::sqrt(d2), dt = pq.Dot(LoopOut(ti));
+         const bool nearer = d < bd - 1e-15;
+         if (nearer || (d <= bd + 1e-15 && dt > dot))
          {
-            bd = d2;
+            if (nearer)
+            {
+               bd = d;
+               hi2 = (bd + 1e-15) * (bd + 1e-15) * (1.0 + 1e-14);
+            }
+            dot = dt;
             best = i;
             u = ui;
             q = qi;
             tg = ti;
          }
       }
+      if (dOut != nullptr)
+         *dOut = bd;
+      if (dotOut != nullptr)
+         *dotOut = dot;
       return best;
    }
    // c's foot on the shape (false: none: a wall not holding c, or with ends false an edge's foot off its arc). ends: an edge's foot off its arc taken at the arc's
@@ -1359,7 +1416,8 @@ namespace RubberContact
          const RimLoop &L = *s.loop;
          double u = 0.0;
          V3 tg;
-         const int i = arc != nullptr ? LoopNearest(L, c, u, o.q, tg, arc->lo, arc->lo + arc->span) : LoopNearest(L, c, u, o.q, tg);
+         double dot = 0.0;   // (P2a border 5: (p - q) . out, the face's own dot, LoopNearest's rule)
+         const int i = arc != nullptr ? LoopNearest(L, c, u, o.q, tg, arc->lo, arc->lo + arc->span, nullptr, &dot) : LoopNearest(L, c, u, o.q, tg, 0.0, INFINITY, nullptr, &dot);
          if (i < 0)
             return false;
          const LoopSeg &g = L.seg[(size_t)i];
@@ -1381,20 +1439,19 @@ namespace RubberContact
             o.k2 = std::abs(rhoC) > 1e-12 ? nRho / rhoC : o.k2s / (1.0 + o.f * o.k2s);
          }
          const V3 out = LoopOut(tg), ez(0.0, 0.0, 1.0);
-         o.cone = true;
          o.nSide = g.nSide;
          for (int k = 0; k < g.nSide; k++)
-         {
-            o.cone = o.cone && dv.Dot(out * g.sr[k] + ez * g.sz[k]) <= 0.0;
             o.nf[k] = out * g.nr[k] + ez * g.nz[k];
-         }
+         // P2a border 5: the cone on the face's segment with the face's dot (dv's out part) and dv's height
+         o.cone = RimCone(g.nSide, g.sr, g.sz, dot, c.z - o.q.z);
          return true;
       }
-      const V3 dc = c - s.c;
-      const double dx = dc.Dot(s.e1), dy = dc.Dot(s.e2), rho = std::sqrt(dx * dx + dy * dy);   // (part G2: in its frame; the world's for a cut)
+      const RimFrame fr = RimAt(s, c);   // (part G2: in its frame; the world's for a cut. P2a border 3: the one rho, the readers' own)
+      const double dx = fr.dx, dy = fr.dy, rho = fr.rho;
       // (brief_noang: no angle per read) the foot's azimuth as its cos / sin: c's direction dx / rho, dy / rho (brief_axis: on the axis every azimuth at one distance: e1's)
       const bool onAxis = !(rho > kRingAxis);
       double cphi = onAxis ? 1.0 : dx / rho, sphi = onAxis ? 0.0 : dy / rho;
+      bool atEnd = false;   // (the foot moved to the arc's nearer end: its cone read on dv's own parts)
       const double da = arc != nullptr ? arc->span : s.da;
       if (da < k2Pi - 1e-12)
       {
@@ -1409,9 +1466,10 @@ namespace RubberContact
             const bool to1 = u1x * px + u1y * py > u0x * px + u0y * py;   // (the nearer end: the smaller angle to c's direction; a tie: a0's, as before)
             cphi = to1 ? u1x : u0x;
             sphi = to1 ? u1y : u0y;
+            atEnd = true;
          }
       }
-      const V3 er = s.e1 * cphi + s.e2 * sphi, ep = s.e2 * cphi - s.e1 * sphi, ez = s.u;
+      const V3 er = atEnd ? s.e1 * cphi + s.e2 * sphi : fr.er, ep = s.e2 * cphi - s.e1 * sphi, ez = s.u;
       if (s.kind == 0)
       {
          o.q = V3(s.c.x, s.c.y, s.c.z) + er * s.a;
@@ -1428,13 +1486,12 @@ namespace RubberContact
          const double nRho = o.n.Dot(er), rhoC = s.a + o.f * nRho;
          o.k2s = nRho / s.a;
          o.k2 = std::abs(rhoC) > 1e-12 ? nRho / rhoC : o.k2s / (1.0 + o.f * o.k2s);
-         o.cone = true;
          o.nSide = s.nSide;
          for (int k = 0; k < s.nSide; k++)
-         {
-            o.cone = o.cone && dv.Dot(er * s.sr[k] + ez * s.sz[k]) <= 0.0;
             o.nf[k] = er * s.nr[k] + ez * s.nz[k];
-         }
+         // P2a border 3: at c's own azimuth dv's parts are rho - a and dz (the face's rho >= a, CurveDecides, reads the same sign); at an arc end or the axis dv's own
+         const bool own = !onAxis && !atEnd;
+         o.cone = RimCone(s.nSide, s.sr, s.sz, own ? rho - s.a : dv.Dot(er), own ? fr.dz : dv.Dot(ez));
          return true;
       }
       if (s.kind == 2 || s.kind == 6)   // a cone (brief_ring2 K: a cut's chamfer, world z; P1c: an author's, its frame): the foot on its generator in c's half-plane, held where it lies on it (brief_dedup3 row 10: one foot)
@@ -1516,29 +1573,18 @@ namespace RubberContact
          const RimLoop &L = *s.loop;
          if (c.x < L.x0 - L.band || c.x > L.x1 + L.band || c.y < L.y0 - L.band || c.y > L.y1 + L.band)
             return false;
-         const V3 p(c.x, c.y, L.z);
-         double bd = INFINITY, dot = -INFINITY;
-         for (const LoopSeg &g : L.seg)
-         {
-            V3 q, tg;
-            LoopSegAt(g, L.z, LoopSegNearest(g, L.z, p, 0.0, g.len), q, tg);
-            const double d = (p - q).Length(), dt = (p - q).Dot(LoopOut(tg));
-            if (d < bd - 1e-15)
-            {
-               bd = d;
-               dot = dt;
-            }
-            else if (d <= bd + 1e-15)
-               dot = std::max(dot, dt);
-         }
+         double bd = INFINITY, dot = -INFINITY, u;
+         V3 q, tg;
+         LoopNearest(L, c, u, q, tg, 0.0, INFINITY, &bd, &dot);   // (P2a border 5: the foot's rule, one segment and its dot)
          if (bd > L.band)
             return false;
          holds = dot >= 0.0;
          return true;
       }
-      const V3 dc = c - s.c;
-      const double dx = dc.Dot(s.e1), dy = dc.Dot(s.e2), rho = std::sqrt(dx * dx + dy * dy);   // (part G2: in its frame)
-      if (s.kind != 0 || (s.bLo > 0.0 ? rho < s.bLo || rho > s.bHi : rho > s.rPoly) || !CurveInArc(s, c))
+      if (s.kind != 0)
+         return false;
+      const double rho = RimPlan(s, c).rho;   // (part G2: in its frame; P2a border 3: the readers' one rho, without RimAt's dz and er)
+      if ((s.bLo > 0.0 ? rho < s.bLo || rho > s.bHi : rho > s.rPoly) || !CurveInArc(s, c))
          return false;
       holds = s.regionOut > 0 ? rho >= s.a : rho <= s.a;   // (part G2: a region inside the arc holds within it)
       return true;
@@ -1759,17 +1805,18 @@ namespace RubberContact
       if (s.kind != 0)
          return 0;
       const V3 dc = c - s.c;
-      const double dx = dc.Dot(s.e1), dy = dc.Dot(s.e2), dz = dc.Dot(s.u), rho = std::sqrt(dx * dx + dy * dy);   // (part G2: in its frame)
+      const RimFrame fr = RimAt(s, c);   // (part G2: in its frame; P2a border 3: the point read's and the face's one rho)
+      const double dx = fr.dx, dy = fr.dy, dz = fr.dz, rho = fr.rho;
       const bool axis = !(rho > 1e-12);
-      const double phiC = axis ? s.a0 : std::atan2(dy, dx);
+      const double phiC = axis ? s.a0 : std::atan2(dy, dx);   // (the span's centre)
       const bool whole = s.da >= k2Pi - 1e-12;
       if (!axis && !CurveInArc(s, c))
          return 0;   // (c's azimuth off the arc: as the point read, the arc's neighbours read it)
       {
-         const V3 er = s.e1 * std::cos(phiC) + s.e2 * std::sin(phiC), ez = s.u, dv = c - (V3(s.c.x, s.c.y, s.c.z) + er * s.a);
-         for (int k = 0; k < s.nSide; k++)   // the normal cone at c's own azimuth
-            if (dv.Dot(er * s.sr[k] + ez * s.sz[k]) > 0.0)
-               return 0;
+         // the normal cone at c's own azimuth: dv's parts rho - a and dz (RimCone, the point read's); on the axis (every azimuth at one distance) the arc's start a0's dv
+         const V3 erA = s.e1 * std::cos(phiC) + s.e2 * std::sin(phiC), dvA = c - (V3(s.c.x, s.c.y, s.c.z) + erA * s.a);
+         if (!(axis ? RimCone(s.nSide, s.sr, s.sz, dvA.Dot(erA), dvA.Dot(s.u)) : RimCone(s.nSide, s.sr, s.sz, rho - s.a, dz)))
+            return 0;
       }
       const double A = rho * rho + s.a * s.a + dz * dz, B = 2.0 * s.a * rho;
       double half;   // the span's half angle about phi_c

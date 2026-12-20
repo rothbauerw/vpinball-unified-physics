@@ -1213,11 +1213,10 @@ namespace
                   put(S - dist, dv / dist);
                return;
             }
-            const V3 ab = b - a;
-            const double ab2 = ab.Dot(ab), t = ab2 > 0.0 ? (c - a).Dot(ab) / ab2 : -1.0;
-            if (t < 0.0 || t > 1.0 || (S - dist > 0.0 && !all) || dist <= 1e-12
-                || (ef.ra >= 0 && (dv.Dot(L.tA[i - NR]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[i - NR]) > 0.0) || (L.gEdge[i - NR] >= 0 && dv.Dot(L.tG[i - NR]) > 0.0))))
-               return;   // (its foot off its segment, pressed, or c outside its normal cone; piece 5a: or on a groove's side; build 1: a free line (no region) has no cone)
+            const bool ends = CoreSurf::PastCorner(a, b, c) && CoreSurf::PastCorner(b, a, c);   // (P2a border 1: the edge's ends by its corners' own test, as FeatTakeAt)
+            if (!ends || (S - dist > 0.0 && !all) || dist <= 1e-12
+                || (ef.ra >= 0 && (dv.Dot(L.tA[i - NR]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[i - NR]) > 0.0) || CoreSurf::EdgeOffGroove(o, i - NR, c))))
+               return;   // (its foot off its segment, pressed, or c outside its normal cone; piece 5a: or on a groove's side (P2a border 2: the groove's own test); build 1: a free line (no region) has no cone)
             put(S - dist, dv / dist);
          }
          else if (i >= ft.CurveBase())   // surface bundle B: a curved feature where c's foot is on it and c in its normal cone, not pressed: its gap and normal
@@ -1241,7 +1240,6 @@ namespace
          {
             const int k = i - NR - NE;
             const V3 &p = o.vtx[ft.corners[k]];
-            const V3 dv = c - p;   // (the cone test's direction)
             double delta, dist;
             V3 n;
             if (!RubberContact::SphereGap(c, p, R + ft.Round(i), delta, n, dist) || (delta > 0.0 && !all))   // (S = R + Round, build 1: as an edge's)
@@ -1249,8 +1247,8 @@ namespace
             for (int x = L.cOff[k]; x < L.cOff[k + 1]; x++)
             {
                const CoreSurf::EdgeFeat &ef = ft.edges[L.cEdge[x] - NR];
-               const V3 d = ef.v0 == ft.corners[k] ? o.vtx[ef.v1] - o.vtx[ef.v0] : o.vtx[ef.v0] - o.vtx[ef.v1];
-               if (dv.Dot(d) > 0.0 || regionHolds(ef.ra) || regionHolds(ef.rb))
+               const bool at0 = ef.v0 == ft.corners[k];
+               if (CoreSurf::PastCorner(o.vtx[at0 ? ef.v0 : ef.v1], o.vtx[at0 ? ef.v1 : ef.v0], c) || regionHolds(ef.ra) || regionHolds(ef.rb))   // (P2a border 1: the edge's end test)
                   return;   // (c outside its cone, or a region holds the foot)
             }
             if (L.gCorner[k] >= 0 && ft.grooves[L.gCorner[k]].Holds(c))
@@ -3546,6 +3544,19 @@ void ContactSurfaceHost::FinderBuild(const bool atLoad)
                }
             }
             k++;
+         }
+         {   // RoundCostDesign 6.5 P1: the neighbour lists' load check, every feature object built by now (bats, hinge sides, slides, rubbers, the meshes above); a mismatch is a fault
+            std::vector<std::string> nl;
+            const long nm = CoreSurf::FeatNbrsReport(nl);
+            for (const std::string &s : nl)
+               PLOGI << s;
+            if (nm > 0)
+            {
+               const std::string msg = "Feature neighbours: " + std::to_string(nm) + " mismatches against the links (see vpinball.log 'Feature neighbours')";
+               PLOGW << msg;
+               if (g_pplayer != nullptr && g_pplayer->m_liveUI != nullptr)
+                  g_pplayer->m_liveUI->PushNotification(msg, 5000);
+            }
          }
          PLOGI << "Feature compare: edge feature sides without an in-plane direction (piece 2b's pressing test passes them): " << unoriented << "; piece 3: T-junction edges dropped " << tjDropped
                << ", runs only partly across in the region (kept) " << tjMixed << ", collinear merges " << merges << ", chains cut at the chord test " << runSplits;

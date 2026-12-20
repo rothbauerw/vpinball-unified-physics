@@ -374,8 +374,9 @@ namespace CoreSurf
       int lines = 0, arcs = 0, chained = 0, chainFail = 0, edges = 0, corners = 0, regions = 0;   // (the log)
       double band = 0.0;
    };
-   // static features piece 2 (compare mode only, VPX_FEATURE_COMPARE=1; built at load by BuildFeatLinks when it is on, else empty): each corner's edges, each outline mesh edge's
-   // edge feature (for today's piece ids), each welded vertex's corner or (inside a merged edge) its edge feature, and the object's float band
+   // static features piece 2 (built at load for every feature object: BuildFeatLinks for each static mesh host and slide mesh, BuildRubberFeatures, the bat and hinge tables'
+   // builders): each corner's edges, each outline mesh edge's edge feature (for today's piece ids), each welded vertex's corner or (inside a merged edge) its edge feature,
+   // and the object's float band
    struct FeatLinks
    {
       bool built = false;
@@ -387,11 +388,19 @@ namespace CoreSurf
                                                 // oriented, no face of the region on the edge found)
       std::vector<double> fBand;                // piece 2b, per feature: the float band FitBand at its region's size (an edge: the larger of its regions'; a corner: of its edges')
       int unoriented = 0;                       // edge feature sides left without t (counted at build; the read then treats that side as passed)
-      // piece 5a (lead decision 3): per edge feature, the groove it bounds (-1 none: an open edge whose both ends lie on a groove's held boundary) and tG, the cylinder's tangent there
-      // normal to the edge pointing into the groove (the pressing rule's t for the cylinder side); per corner, the groove it bounds (-1 none: the cylinder is an incident surface,
-      // it presses only where the groove does not hold c, as an incident region)
+      // piece 5a (lead decision 3): per edge feature, the groove it bounds (-1 none: an open edge whose both ends lie on a groove's held boundary; the edge presses only where the
+      // groove does not hold c, EdgeOffGroove); per corner, the groove it bounds (-1 none: the cylinder is an incident surface, it presses only where the groove does not hold c,
+      // as an incident region)
       std::vector<int> gEdge, gCorner;
-      std::vector<V3> tG;
+      // RoundCostDesign 6.5 P1 (BuildFeatNbrs, at load; read by nothing in play yet). fold, per edge feature: k = nb . tA; seen from the ball the edge is inward iff
+      // s_b k > 0, s_b the ball's side of region rb's plane (p0.md 1); 0 for an open edge (rb -1), a free line or a side without t
+      std::vector<double> fold;
+      // per region r: its outline's slots [rOff[r], rOff[r + 1]), one per out2 edge in out2's order (its loops in turn, holes included: BuildOutline2D's). rSlot: the feature
+      // adjoining that side (its edge feature, a merged one repeated; else the curved feature the side runs on; -1 none); rCorner: the corner at the side's end vertex (-1:
+      // inside a merged edge, or a table without corners)
+      std::vector<int> rOff, rSlot, rCorner;
+      std::vector<int> grOff, grEdge;   // per groove g: its edge features [grOff[g], grOff[g + 1]) (the reverse of gEdge)
+      std::vector<int> cvOff, cvReg;    // per curved feature ci: the regions whose outline it decides [cvOff[ci], cvOff[ci + 1]) (the reverse of Region::over)
    };
    struct Features
    {
@@ -2541,11 +2550,15 @@ namespace CoreSurf
                }
                pc.push_back({ a, b, ra, -1, list.size() > 2, f });
             }
-      // each region's outline: its pieces chained into closed loops (at a vertex the lowest unused piece next)
-      {
+      std::vector<char> tjOut(pc.size(), 0);   // P2a border 4 (brief_bd): pieces of T-junction runs (dropped below), left out of their region's outline
+      // each region's outline: its pieces chained into closed loops (at a vertex the lowest unused piece next); built after the edge features (below), without the pieces of
+      // T-junction runs (tjOut): a slit A-B with A-M, M-B across it takes two pieces from each of A, B, M, so every vertex keeps an even count and the loops still close (unclosed)
+      const auto buildOutlines = [&]() {
          std::vector<std::vector<int>> per(ft.regions.size());
          for (int i = 0; i < (int)pc.size(); i++)
          {
+            if (tjOut[(size_t)i])
+               continue;
             per[pc[i].ra].push_back(i);
             if (pc[i].rb >= 0)
                per[pc[i].rb].push_back(i);
@@ -2595,7 +2608,7 @@ namespace CoreSurf
             }
          }
          ft.meanOutline = ft.regions.empty() ? 0.0 : (double)total / (double)ft.regions.size();
-      }
+      };
       // edge features (static features piece 3, lead decision 3b): the pieces between the same regions chain through each vertex where exactly two pieces of that pair meet;
       // a chain is cut into runs from its first end: a run grows while EVERY inner vertex lies within FitBand of the segment from the run's first to its last vertex (gaps.md
       // 4a: a point inside a side, not a corner), not of its neighbours' line, so a long run cannot drift off its chord
@@ -2736,6 +2749,8 @@ namespace CoreSurf
                if (across == (int)g.size())
                {
                   ft.tjDropped++;
+                  for (const int i : g)
+                     tjOut[(size_t)i] = 1;
                   continue;
                }
                ft.tjMixed += across > 0;
@@ -2763,6 +2778,7 @@ namespace CoreSurf
                   addEdge(pc[i].a, pc[i].b, i, 1, pc[i].from3);
          }
       }
+      buildOutlines();   // (the regions' outlines, without the T-junction runs' pieces)
       // corners: every edge feature's ends, once (two or more non-collinear edges meet there, or an open chain ends)
       {
          std::vector<char> seen(nv, 0);
@@ -2845,6 +2861,212 @@ namespace CoreSurf
       t.rc = rc;
       t.a = rc;   // the circle THROUGH its points (EngineDesign 8.3, user 2026-12-05): a drawn centreline's points lie on the curve
    }
+   // ---- RoundCostDesign 6.5 P1 (lead 40, brief_p1): the neighbour lists closest-feature tracking walks (FeatLinks fold, rOff / rSlot / rCorner, grOff / grEdge, cvOff /
+   // cvReg), built once at load after an object's links (every feature object's builder calls BuildFeatNbrs last), and the load check proving them against the links
+   // (ra / rb, cEdge, gEdge, Region::over). Per object kind a tally, logged once per load by FeatNbrsReport (contactsurfacehost.cpp FinderBuild) ----
+   // an outline mesh edge a - b lies on edge feature ef: both its ends within tol of ef's segment (a merged edge's inner vertices lie within FitBand of its line: BuildFeatures).
+   // The one copy of the match rule: BuildFeatLinks' edgeOf and BuildFeatNbrs' slots
+   inline bool EdgeOnFeat(const std::vector<V3> &vtx, const EdgeFeat &ef, const int a, const int b, const double tol)
+   {
+      return SegDist(vtx[(size_t)a], vtx[(size_t)ef.v0], vtx[(size_t)ef.v1]) <= tol && SegDist(vtx[(size_t)b], vtx[(size_t)ef.v0], vtx[(size_t)ef.v1]) <= tol;
+   }
+   struct FeatNbrTally
+   {
+      int objects = 0;
+      long faces = 0, slots = 0, slotCurve = 0, slotNone = 0, mism = 0;   // slotCurve: slots naming a curved feature; slotNone: slots with nothing adjoining (-1)
+      double ms = 0.0;                                                     // BuildFeatNbrs' own time, build and check
+   };
+   inline std::map<std::string, FeatNbrTally> &FeatNbrTallies()   // (per object kind, since the last report)
+   {
+      static std::map<std::string, FeatNbrTally> t;
+      return t;
+   }
+   inline std::vector<std::string> &FeatNbrMismLines()   // (one line per object with mismatches, since the last report)
+   {
+      static std::vector<std::string> v;
+      return v;
+   }
+   inline void BuildFeatNbrs(Object &o, const std::string &kind)
+   {
+      const auto t0 = std::chrono::steady_clock::now();
+      Features &ft = o.feat;
+      FeatLinks &L = ft.links;
+      const int R = (int)ft.regions.size(), E = (int)ft.edges.size(), G = (int)ft.grooves.size(), NV = (int)ft.curves.size(), CB = ft.CurveBase();
+      constexpr double kOn = 1e-4;   // (a side runs on a curve: its middle within 0.1 mm of the curve's foot, the load's band for curves, BuildFeatLinks' kBand)
+      double M = 0.0;
+      for (const V3 &v : o.vtx)
+         M = std::max(M, MaxAbs(v));
+      const double tol = FitBand(M);   // (the match band at the object's size: BuildFeatLinks' tol)
+      L.fold.assign((size_t)E, 0.0);
+      for (int i = 0; i < E; i++)
+         if (ft.edges[(size_t)i].ra >= 0 && ft.edges[(size_t)i].rb >= 0 && i < (int)L.tA.size())
+            L.fold[(size_t)i] = ft.edges[(size_t)i].nb.Dot(L.tA[(size_t)i]);
+      std::vector<std::vector<int>> rEdges((size_t)R);   // (each region's edge features from their ra / rb: the lookup without edgeOf and the check)
+      for (int i = 0; i < E; i++)
+         for (const int r : { ft.edges[(size_t)i].ra, ft.edges[(size_t)i].rb })
+            if (r >= 0 && r < R)
+               rEdges[(size_t)r].push_back(R + i);
+      // corner feature c bounds face r: one of its edges (cEdge) has r as ra or rb (the slots' rule and the check's)
+      const auto cornerBounds = [&](const int c, const int r) {
+         const int k = c - R - E;
+         bool bounds = false;
+         if (k >= 0 && k + 1 < (int)L.cOff.size())
+            for (int y = L.cOff[(size_t)k]; y < L.cOff[(size_t)k + 1] && !bounds; y++)
+               bounds = ft.edges[(size_t)(L.cEdge[(size_t)y] - R)].ra == r || ft.edges[(size_t)(L.cEdge[(size_t)y] - R)].rb == r;
+         return bounds;
+      };
+      long slotCurve = 0, slotNone = 0;
+      long mSide = 0, mMiss = 0, mCorner = 0, mEnd = 0, mOut2 = 0, mGroove = 0, mCurve = 0;   // (the check's mismatches by kind, below)
+      L.rOff.assign(1, 0);
+      L.rSlot.clear();
+      L.rCorner.clear();
+      for (int r = 0; r < R; r++)
+      {
+         for (const std::vector<int> &Lp : ft.regions[(size_t)r].loops)
+            for (size_t i = 0, j = Lp.size() - 1; i < Lp.size(); j = i++)   // (BuildOutline2D's order: out2.e's)
+            {
+               const int a = Lp[j], b = Lp[i];
+               // only an edge feature bounding this face (ra or rb = r): edgeOf's when it does; else (a mesh edge on 3+ faces: edgeOf keeps one of its edge features; a table
+               // without edgeOf: the bat's, a hinge side's) this face's edge holding both ends (EdgeOnFeat, BuildFeatLinks' rule)
+               int id = -1;
+               if (const auto it = L.edgeOf.find(EKey(a, b)); it != L.edgeOf.end() && (ft.edges[(size_t)(it->second - R)].ra == r || ft.edges[(size_t)(it->second - R)].rb == r))
+                  id = it->second;
+               else
+                  for (const int x : rEdges[(size_t)r])
+                     if (EdgeOnFeat(o.vtx, ft.edges[(size_t)(x - R)], a, b, tol))
+                     {
+                        id = x;
+                        break;
+                     }
+               if (id < 0)
+               {
+                  const V3 mid = (o.vtx[(size_t)a] + o.vtx[(size_t)b]) * 0.5;
+                  for (int ci = 0; ci < NV && id < 0; ci++)
+                  {
+                     RubberContact::CurveFoot cf;
+                     if (RubberContact::CurveFootOf(ft.curves[(size_t)ci], mid, cf, true) && (cf.q - mid).Length() <= kOn)
+                        id = CB + ci;
+                  }
+                  (id < 0 ? slotNone : slotCurve)++;
+               }
+               L.rSlot.push_back(id);
+               // the side's end corner, only if one of its edges bounds this face (P1's load fault: a vertex inside this face's merged edge is a corner of other faces' edges)
+               const int cn = b < (int)L.vCorner.size() ? L.vCorner[(size_t)b] : -1;
+               L.rCorner.push_back(cn >= 0 && cornerBounds(cn, r) ? cn : -1);
+            }
+         L.rOff.push_back((int)L.rSlot.size());
+      }
+      L.grOff.assign((size_t)G + 1, 0);
+      for (int i = 0; i < E && i < (int)L.gEdge.size(); i++)
+         if (L.gEdge[(size_t)i] >= 0 && L.gEdge[(size_t)i] < G)
+            L.grOff[(size_t)L.gEdge[(size_t)i] + 1]++;
+      for (int g = 0; g < G; g++)
+         L.grOff[(size_t)g + 1] += L.grOff[(size_t)g];
+      L.grEdge.assign((size_t)L.grOff[(size_t)G], -1);
+      {
+         std::vector<int> fill(L.grOff.begin(), L.grOff.end() - 1);
+         for (int i = 0; i < E && i < (int)L.gEdge.size(); i++)
+            if (L.gEdge[(size_t)i] >= 0 && L.gEdge[(size_t)i] < G)
+               L.grEdge[(size_t)fill[(size_t)L.gEdge[(size_t)i]]++] = R + i;
+      }
+      const auto curveIx = [&ft, NV](const RubberContact::CurveShape *s) { return NV > 0 && s >= ft.curves.data() && s < ft.curves.data() + NV ? (int)(s - ft.curves.data()) : -1; };
+      L.cvOff.assign((size_t)NV + 1, 0);
+      for (int r = 0; r < R; r++)
+         for (const RubberContact::CurveShape *s : ft.regions[(size_t)r].over)
+            if (const int ci = curveIx(s); ci >= 0)
+               L.cvOff[(size_t)ci + 1]++;
+            else
+               mCurve++;   // (an over entry outside this object's curves)
+      for (int ci = 0; ci < NV; ci++)
+         L.cvOff[(size_t)ci + 1] += L.cvOff[(size_t)ci];
+      L.cvReg.assign((size_t)L.cvOff[(size_t)NV], -1);
+      {
+         std::vector<int> fill(L.cvOff.begin(), L.cvOff.end() - 1);
+         for (int r = 0; r < R; r++)
+            for (const RubberContact::CurveShape *s : ft.regions[(size_t)r].over)
+               if (const int ci = curveIx(s); ci >= 0)
+                  L.cvReg[(size_t)fill[(size_t)ci]++] = r;
+      }
+      // the check: mSide a listed edge not bounding its face (neither ra nor rb); mMiss an edge with ra / rb not listed in that face; mCorner a listed corner none of whose
+      // edges (cEdge) bounds the face; mEnd a listed edge's end corner not listed in the face; mOut2 a face whose slot count is not its out2 edge count; mGroove a groove's
+      // listed edge whose gEdge is not that groove, or an edge with gEdge not listed in its groove; mCurve a curve's listed face whose over lacks it, or an over entry not
+      // listed (or outside the object's curves)
+      std::vector<int> ids, cns;
+      for (int r = 0; r < R; r++)
+      {
+         const int s0 = L.rOff[(size_t)r], s1 = L.rOff[(size_t)r + 1];
+         mOut2 += (size_t)(s1 - s0) != ft.regions[(size_t)r].out2.e.size();
+         ids.assign(L.rSlot.begin() + s0, L.rSlot.begin() + s1);
+         cns.assign(L.rCorner.begin() + s0, L.rCorner.begin() + s1);
+         std::sort(ids.begin(), ids.end());
+         std::sort(cns.begin(), cns.end());
+         for (int x = s0; x < s1; x++)
+         {
+            const int id = L.rSlot[(size_t)x];
+            if (id >= R && id < R + E)
+            {
+               const EdgeFeat &ef = ft.edges[(size_t)(id - R)];
+               mSide += ef.ra != r && ef.rb != r;
+               for (const int v : { ef.v0, ef.v1 })
+                  if (v < (int)L.vCorner.size() && L.vCorner[(size_t)v] >= 0)
+                     mEnd += !std::binary_search(cns.begin(), cns.end(), L.vCorner[(size_t)v]);
+            }
+            const int c = L.rCorner[(size_t)x];
+            if (c >= 0)
+               mCorner += !cornerBounds(c, r);
+         }
+         for (const int id : rEdges[(size_t)r])
+            mMiss += !std::binary_search(ids.begin(), ids.end(), id);
+      }
+      for (int g = 0; g < G; g++)
+         for (int y = L.grOff[(size_t)g]; y < L.grOff[(size_t)g + 1]; y++)
+            mGroove += L.gEdge[(size_t)(L.grEdge[(size_t)y] - R)] != g;
+      for (int i = 0; i < E && i < (int)L.gEdge.size(); i++)
+         if (const int g = L.gEdge[(size_t)i]; g >= 0)
+            mGroove += g >= G || std::find(L.grEdge.begin() + L.grOff[(size_t)g], L.grEdge.begin() + L.grOff[(size_t)g + 1], R + i) == L.grEdge.begin() + L.grOff[(size_t)g + 1];
+      for (int ci = 0; ci < NV; ci++)
+         for (int y = L.cvOff[(size_t)ci]; y < L.cvOff[(size_t)ci + 1]; y++)
+         {
+            const std::vector<const RubberContact::CurveShape *> &ov = ft.regions[(size_t)L.cvReg[(size_t)y]].over;
+            mCurve += std::find(ov.begin(), ov.end(), &ft.curves[(size_t)ci]) == ov.end();
+         }
+      for (int r = 0; r < R; r++)
+         for (const RubberContact::CurveShape *s : ft.regions[(size_t)r].over)
+            if (const int ci = curveIx(s); ci >= 0)
+               mCurve += std::find(L.cvReg.begin() + L.cvOff[(size_t)ci], L.cvReg.begin() + L.cvOff[(size_t)ci + 1], r) == L.cvReg.begin() + L.cvOff[(size_t)ci + 1];
+      const long mism = mSide + mMiss + mCorner + mEnd + mOut2 + mGroove + mCurve;
+      FeatNbrTally &t = FeatNbrTallies()[kind];
+      t.objects++;
+      t.faces += R;
+      t.slots += (long)L.rSlot.size();
+      t.slotCurve += slotCurve;
+      t.slotNone += slotNone;
+      t.mism += mism;
+      t.ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      if (mism > 0)
+         FeatNbrMismLines().push_back("Feature neighbours: " + kind + " " + o.name + ": mismatches " + std::to_string(mism) + " (side " + std::to_string(mSide) + ", unlisted edge "
+                                      + std::to_string(mMiss) + ", corner " + std::to_string(mCorner) + ", end corner " + std::to_string(mEnd) + ", out2 count " + std::to_string(mOut2)
+                                      + ", groove " + std::to_string(mGroove) + ", curve " + std::to_string(mCurve) + ")");
+   }
+   // the load's report (contactsurfacehost.cpp FinderBuild, after every feature object is built): one line per object kind, one per object with mismatches; returns the
+   // mismatches (the caller warns and notifies when > 0); the tallies restart
+   inline long FeatNbrsReport(std::vector<std::string> &lines)
+   {
+      long mism = 0;
+      char buf[320];
+      for (const auto &[kind, t] : FeatNbrTallies())
+      {
+         std::snprintf(buf, sizeof(buf), "Feature neighbours (RoundCostDesign 6.5 P1): %s: %d objects, %ld faces, %ld outline slots (%ld a curved feature, %ld nothing adjoining), mismatches %ld, %.3f ms",
+                       kind.c_str(), t.objects, t.faces, t.slots, t.slotCurve, t.slotNone, t.mism, t.ms);
+         lines.push_back(buf);
+         mism += t.mism;
+      }
+      for (const std::string &s : FeatNbrMismLines())
+         lines.push_back(s);
+      FeatNbrTallies().clear();
+      FeatNbrMismLines().clear();
+      return mism;
+   }
    // ---- build 1 (runs/2026-12-13-lead29/brief_b1.md): a rubber's (static tube's) shape table, beside BuildTube: pts the centreline as the host reads it (ContactSurfaceHost m_ptsSI;
    // a closed ring repeats its first point at the end, the two one joint: BarsTube's rule), r the tube radius. vtx the joints; edges the segments i -> i + 1 (no regions: a free line);
    // corners the joints (a ring's point n - 1 is joint 0); links cOff / cEdge from the polyline (corner j: its segments j - 1, j); every feature rounded r; per edge the tube's
@@ -2890,7 +3112,6 @@ namespace CoreSurf
       L.vEdge.assign((size_t)nv, -1);
       L.tA.assign((size_t)ns, V3());
       L.tB.assign((size_t)ns, V3());
-      L.tG.assign((size_t)ns, V3());
       L.gEdge.assign((size_t)ns, -1);
       L.gCorner.assign((size_t)nv, -1);
       L.built = true;
@@ -2915,7 +3136,8 @@ namespace CoreSurf
       RubberContact::BuildTree(ft.nodes, ft.order, [&o](const int i, V3 &lo, V3 &hi) { FeatureBox(o, i, lo, hi); }, 0, N, 4);
       ft.bytes = sizeof(Features) + ft.edges.size() * sizeof(EdgeFeat) + ft.corners.size() * sizeof(int) + ft.nodes.size() * sizeof(RubberContact::FinderNode)
                  + ft.order.size() * sizeof(int) + (L.cOff.size() + L.cEdge.size() + L.vCorner.size() + L.vEdge.size() + L.gEdge.size() + L.gCorner.size()) * sizeof(int)
-                 + (L.tA.size() + L.tB.size() + L.tG.size() + o.vtx.size()) * sizeof(V3) + ft.round.size() * sizeof(double) + ft.bend.size() * sizeof(Features::EdgeBend);
+                 + (L.tA.size() + L.tB.size() + o.vtx.size()) * sizeof(V3) + ft.round.size() * sizeof(double) + ft.bend.size() * sizeof(Features::EdgeBend);
+      BuildFeatNbrs(o, "rubber tube table");   // (RoundCostDesign 6.5 P1: a free line: no regions, folds 0)
    }
 
    // ---- the check (core_surfaces 2): distances of a point to the object as today holds it (its faces) and as held here (closed forms) ----
@@ -3323,9 +3545,8 @@ namespace CoreSurf
       ForSamples(o, one);
    }
 
-   // ---- static features piece 2 (StaticSurfaceDesign 7.3 piece 2; runs/2026-12-07-surface-p2/brief.md): the feature read, plain SI. Read only by the compare mode
-   // (VPX_FEATURE_COMPARE=1, contactsurfacehost.cpp FeatureCompare); nothing in the engine's path reads it ----
-   // the links the read and the compare need, built once at load when the compare is on
+   // ---- static features piece 2 (StaticSurfaceDesign 7.3 piece 2; runs/2026-12-07-surface-p2/brief.md): the feature read, plain SI ----
+   // the links the read needs, built once at load for every static mesh host (contactsurfacehost.cpp FinderBuild) and slide mesh (BuildOwnObject)
    // a region's outline in its 2-D frame and, past 16 edges, its row index (Region::out2), at load
    inline void BuildOutline2D(Region &rg, const std::vector<V3> &vtx)
    {
@@ -3431,7 +3652,7 @@ namespace CoreSurf
                for (const int id : it->second)
                {
                   const EdgeFeat &ef = ft.edges[id - R];
-                  if (SegDist(o.vtx[a], o.vtx[ef.v0], o.vtx[ef.v1]) <= tol && SegDist(o.vtx[b], o.vtx[ef.v0], o.vtx[ef.v1]) <= tol)
+                  if (EdgeOnFeat(o.vtx, ef, a, b, tol))
                   {
                      // piece 2b: this face's side of the edge (its region ra or rb): t in that region's plane, normal to the edge, toward the face's third vertex
                      const int side = ra == ef.ra ? 0 : ra == ef.rb ? 1 : -1;
@@ -3479,11 +3700,10 @@ namespace CoreSurf
          BuildOutline2D(ft.regions[r], o.vtx);   // (lead 24 cost fix)
       }
       // piece 5a (lead decision 3): the edges and corners on a groove's held boundary (the rim along the top, the square end's bottom): an open edge whose both ends lie within
-      // 0.1 mm of the cylinder in plan at -0.1 mm <= sp <= Lg + 0.1 mm and at most 0.1 mm over the top; tG the cylinder's tangent at its middle, normal to the edge, on the side where the
-      // cylinder holds (tested 0.5 mm along it): the edge presses only where (c - p) . tG <= 0. A corner whose vertex lies so: the cylinder is an incident surface (it presses only
-      // where the groove does not hold c)
+      // 0.1 mm of the cylinder in plan at -0.1 mm <= sp <= Lg + 0.1 mm and at most 0.1 mm over the top, the cylinder holding one side of
+      // it only (tested 0.5 mm along the cylinder's tangent at its middle, normal to the edge): the edge presses only where the groove does not hold c (EdgeOffGroove). A corner
+      // whose vertex lies so: the cylinder is an incident surface (it presses only where the groove does not hold c)
       L.gEdge.assign(E, -1);
-      L.tG.assign(E, V3());
       L.gCorner.assign(NC, -1);
       {
          constexpr double kBand = 1e-4, kSide = 5e-4;
@@ -3517,7 +3737,6 @@ namespace CoreSurf
                if (plus == minus)
                   continue;   // (neither or both sides held: not on its boundary)
                L.gEdge[i] = gi;
-               L.tG[i] = plus ? t : t * -1.0;
                g.rimEdges++;
             }
             for (int k = 0; k < NC; k++)
@@ -3639,6 +3858,7 @@ namespace CoreSurf
          for (int ci = 0; ci < (int)ft.curves.size(); ci++)   // (the float band of a curved feature: at its box's size)
             L.fBand[ft.CurveBase() + ci] = FitBand(std::max(MaxAbs(ft.curves[ci].lo), MaxAbs(ft.curves[ci].hi)));
       }
+      BuildFeatNbrs(o, o.kind.empty() ? std::string("static mesh") : o.kind);   // (RoundCostDesign 6.5 P1: a static mesh's kind as its host's, a slide's "translating mesh")
       FeatEpoch()++;   // (a region test kept from before this build is not reused)
    }
    // a region holds the point c (closed: on its outline counts as inside, 1e-12 m in its plane, by squared distance): c's projection lies inside its loops (Outline2D::Holds,
@@ -4022,6 +4242,16 @@ namespace CoreSurf
    // feature i's node at c in its role with its own test (FeatureRead's per-kind tests, the one copy: the full read and the held read call it): a region where it holds c's foot;
    // an edge with its foot on its segment and c in its normal cone (piece 2b), not on a groove's side (piece 5a); a corner with c in its cone (beyond no incident edge's end), no
    // incident region holding the foot and no groove holding c (piece 5a); a hump: FeatNodeAt's (its two regions pressing is the caller's test)
+   // P2a border 1 (brief_bd): the one test of the border between an edge and its end corner at v (the edge's other end w): c lies past the corner, along the edge
+   // ((c - v) . (w - v) > 0): the corner fails there (the edge takes it), the edge fails where it does not, at either end
+   inline bool PastCorner(const V3 &v, const V3 &w, const V3 &c) { return (c - v).Dot(w - v) > 0.0; }
+   // P2a border 2 (brief_bd, brief_t1): the one test of the border between edge e and the groove it bounds: the edge fails where the groove holds c (GrooveFeat::Holds, the
+   // groove's own test and its corners'); every reader of an edge's groove side calls it (FeatTakeAt, the step start's entries FeatureStepPieces)
+   inline bool EdgeOffGroove(const Object &o, const int e, const V3 &c)
+   {
+      const int g = o.feat.links.gEdge[(size_t)e];
+      return g >= 0 && o.feat.grooves[(size_t)g].Holds(c);
+   }
    inline bool FeatTakeAt(const Object &o, const int i, const int role, const V3 &c, const double R, RubberContact::BarNode &nd, V3 &dv)
    {
       const Features &ft = o.feat;
@@ -4033,12 +4263,15 @@ namespace CoreSurf
       {
          const int e = i - NR;
          const EdgeFeat &ef = ft.edges[(size_t)e];
-         const double t = EdgeT(o, ef, c);
-         if (t < 0.0 || t > 1.0 || !FeatNodeAt(o, i, role, c, R, nd, dv))
+         const V3 &p0 = o.vtx[ef.v0], &p1 = o.vtx[ef.v1];
+         // P2a border 1: its ends are its corners' own tests (PastCorner): c fails here exactly where it lies on a corner's side
+         if (!(PastCorner(p0, p1, c) && PastCorner(p1, p0, c)) || !FeatNodeAt(o, i, role, c, R, nd, dv))
             return false;
          if (ef.ra < 0)   // (build 1: a free line, a tube's segment: its foot inside its segment is its whole test)
             return true;
-         return !(dv.Dot(L.tA[(size_t)e]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[(size_t)e]) > 0.0) || (L.gEdge[(size_t)e] >= 0 && dv.Dot(L.tG[(size_t)e]) > 0.0));
+         if (dv.Dot(L.tA[(size_t)e]) > 0.0 || (ef.rb >= 0 && dv.Dot(L.tB[(size_t)e]) > 0.0))
+            return false;
+         return !EdgeOffGroove(o, e, c);   // (P2a border 2: its groove side is the groove's own test)
       }
       if (role == kHeldCorner)
       {
@@ -4050,8 +4283,8 @@ namespace CoreSurf
          for (int x = L.cOff[k]; x < L.cOff[k + 1] && !held; x++)   // piece 2b: c beyond an incident edge's end (outside the corner's normal cone) or an incident region holds
          {
             const EdgeFeat &ef = ft.edges[L.cEdge[x] - NR];
-            const V3 d = ef.v0 == ft.corners[k] ? o.vtx[ef.v1] - o.vtx[ef.v0] : o.vtx[ef.v0] - o.vtx[ef.v1];
-            held = dv.Dot(d) > 0.0 || regionHolds(ef.ra) || regionHolds(ef.rb);
+            const bool at0 = ef.v0 == ft.corners[k];
+            held = PastCorner(o.vtx[at0 ? ef.v0 : ef.v1], o.vtx[at0 ? ef.v1 : ef.v0], c) || regionHolds(ef.ra) || regionHolds(ef.rb);   // (P2a border 1: the edge's end test)
          }
          if (!held && L.gCorner[k] >= 0)   // piece 5a: a groove that holds c (an incident surface)
             held = ft.grooves[L.gCorner[k]].Holds(c);

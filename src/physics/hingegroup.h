@@ -953,7 +953,6 @@ namespace HingeGroup
             L.vEdge.assign(o.vtx.size(), -1);
             L.tA.assign((size_t)NE, V3());
             L.tB.assign((size_t)NE, V3());
-            L.tG.assign((size_t)NE, V3());
             L.gEdge.assign((size_t)NE, -1);
             L.gCorner.assign((size_t)NC, -1);
             for (int k = 0; k < NQ; k++)   // (a plate edge's t: in its region's plane, normal to it, into the quad)
@@ -1041,6 +1040,7 @@ namespace HingeGroup
                ft.order[(size_t)i] = i;
             if (N > 0)
                RubberContact::BuildTree(ft.nodes, ft.order, [&o](const int i, V3 &lo, V3 &hi) { CoreSurf::FeatureBox(o, i, lo, hi); }, 0, N, 4);
+            CoreSurf::BuildFeatNbrs(o, "hinge side table");   // (RoundCostDesign 6.5 P1)
             // outward_only (StepListDesign 4, our own parts declared by kind): a side outward-only only when it is ONE flat quad (both sides; its four corners on its plane within
             // the fit band); a bent plate is several quads (on the bend's inner side a ball presses both flats at once: it keeps its list), wires and shared lines keep theirs
             bool flatQuad = NQ == 1 && NW == 0 && NL == 0 && NJ == 0;

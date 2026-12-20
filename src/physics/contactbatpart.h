@@ -127,7 +127,6 @@ namespace BatPart
          L.vEdge.assign(o.vtx.size(), -1);
          L.tA.assign((size_t)NE, V3());
          L.tB.assign((size_t)NE, V3());
-         L.tG.assign((size_t)NE, V3());
          L.gEdge.assign((size_t)NE, -1);
          L.gCorner.clear();
          for (int k = 0; k < 2; k++)
@@ -175,6 +174,7 @@ namespace BatPart
             sh.over = &rg.over;
          }
          RubberContact::BuildTree(ft.nodes, ft.order, [&o](const int i, V3 &lo, V3 &hi) { CoreSurf::FeatureBox(o, i, lo, hi); }, 0, N, 4);
+         CoreSurf::BuildFeatNbrs(o, "bat table");   // (RoundCostDesign 6.5 P1)
          CoreSurf::FeatEpoch()++;   // (a region test kept from before this build is not reused: the table is rebuilt in place)
          BuildTop();
          // outward_only (StepListDesign 4, our own parts declared by kind): the rubber is outward-only when the plastic top fills its middle (with no top a ball can get over
@@ -259,7 +259,6 @@ namespace BatPart
          L.vEdge.assign(o.vtx.size(), -1);
          L.tA.assign((size_t)NE, V3());
          L.tB.assign((size_t)NE, V3());
-         L.tG.assign((size_t)NE, V3());
          L.gEdge.assign((size_t)NE, -1);
          L.gCorner.clear();
          for (int k = 0; k < 2; k++)
@@ -297,6 +296,7 @@ namespace BatPart
             sh.over = &rg.over;
          }
          RubberContact::BuildTree(ft.nodes, ft.order, [&o](const int i, V3 &lo, V3 &hi) { CoreSurf::FeatureBox(o, i, lo, hi); }, 0, N, 4);
+         CoreSurf::BuildFeatNbrs(o, "bat top table");   // (RoundCostDesign 6.5 P1)
          CoreSurf::FeatEpoch()++;
          const double rFar = std::max(rb, ol.Lc + re);
          topReach = std::sqrt(rFar * rFar + zT * zT);
