@@ -21,6 +21,7 @@
 #include "physics/cordband.h"
 #include "physics/meshholes.h"
 #include "physics/coresurfaces.h"
+#include "physics/contactmovingpart.h"   // (brief_wo2: the one per-patch writer and node turn, WritePatch / TurnNode)
 #include "physics/contactsystem.h"
 #include "physics/hitball.h"
 #include "physics/magnet.h"
@@ -870,21 +871,56 @@ namespace
       if (fa.nodes.size() < 2)   // (two or more: FeatureRead's MergeBars wrote them)
       {
          RubberContact::PeakTerms().clear();
-         RubberContact::OnePeak() = RubberContact::PeakTerm { 1.0, tn.d, tn.r, tn.n, tn.t, tn.k2 };
-         RubberContact::OnePeak().own = tn.own;   // (ring contact R4: its own M, OwnTerms(); GroupStep::OwnTake / OwnHessHit)
+         RubberContact::PeakSink *const ps = RubberContact::PeakSinkNow();   // (brief_wo2: the caller's peak sink, if set: its one peak)
+         if (ps != nullptr)
+         {
+            ps->n = 0;
+            ps->wrote = true;
+         }
+         RubberContact::PeakTerm &one = ps != nullptr ? *ps->at(ps->obj, -1) : RubberContact::OnePeak();
+         one = RubberContact::PeakTerm { 1.0, tn.d, tn.r, tn.n, tn.t, tn.k2 };
+         one.own = tn.own;   // (ring contact R4: its own M, OwnTerms(); GroupStep::OwnTake / OwnHessHit)
       }
+      // brief_wo: the caller's hit (GroupStep::FeatHitSink, every feature read with a hit): the pressed nodes and links, the pieces and the patches written straight into it
+      // (Hit::nd, lk, pc, pd, pat; nn, nl, npc, npat), each node's normal kept as read (nr) and turned by the hit's frame (n, HitNodes' rule); none (a depth-only probe, a
+      // sink fault): the thread's lists (PressedNodes, PatchPieces, out)
+      GroupStep::HitSink &sk = GroupStep::FeatHitSink();
+      GroupStep::Hit *hw = out != nullptr ? sk.h : nullptr;   // (a read with no patch list, a depth-only probe: the lists)
+      if (hw != nullptr && sk.o != nullptr && sk.o != &o)
+      {
+         GroupStep::FeatHitSinkFault(GroupStep::kSinkOtherObject);
+         hw = nullptr;
+      }
+      else if (hw != nullptr && sk.wrote)
+      {
+         GroupStep::FeatHitSinkFault(GroupStep::kSinkSecondWrite);
+         hw = nullptr;
+      }
+      if (hw != nullptr)
+         sk.wrote = true;
       {   // contact identity 2b-1 (ContactList, brief_cidp2b1): the read's pressed nodes and pressed links before MergeBars (each node's piece id, kind, own depth, normal, gradient
-          // length and point), for the contacts formed at events (the static surface's probe copies them into its hit: GroupStep::Hit::nd, lk)
+          // length and point), for the contacts formed at events (GroupStep::Hit::nd, lk)
          const CoreSurf::Features &ft = o.feat;
          const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size(), GB = ft.GrooveBase(), CB = ft.CurveBase();
          ContactList::Pressed &pn = ContactList::PressedNodes();
-         pn.nodes.resize(fa.nodes.size());
-         pn.links.resize(fa.adj.size());
+         const auto N = [&](const size_t x) -> ContactList::Node & { return hw != nullptr ? hw->nd[(int)x] : pn.nodes[x]; };
+         const auto L = [&](const size_t j) -> ContactList::Link & { return hw != nullptr ? hw->lk[(int)j] : pn.links[j]; };
+         size_t nN = fa.nodes.size(), nL = fa.adj.size();
+         if (hw != nullptr)
+         {
+            hw->nd.Fit((int)(nN + fa.cells.size()));
+            hw->lk.Fit((int)nL);
+         }
+         else
+         {
+            pn.nodes.resize(nN);
+            pn.links.resize(nL);
+         }
          for (size_t x = 0; x < fa.nodes.size(); x++)
          {
             const RubberContact::BarNode &b = fa.nodes[x];
             const int f = fa.nodeFeat[x];
-            ContactList::Node &q = pn.nodes[x];
+            ContactList::Node &q = N(x);
             q.id = FeatPc(f);
             q.kind = f < NR ? ContactList::kRegion : f < NR + NE ? ContactList::kEdge : f < GB ? ContactList::kCorner : f < CB ? ContactList::kGroove : ContactList::kCurve;
             q.d = b.d;
@@ -894,59 +930,112 @@ namespace
          }
          for (size_t j = 0; j < fa.adj.size(); j++)   // (a link's first node is the hump: a crease edge pressed between its two pressed regions)
          {
-            pn.links[j] = ContactList::Link { fa.adj[j].first, fa.adj[j].second };
-            pn.nodes[(size_t)fa.adj[j].first].kind = ContactList::kHump;
+            L(j) = ContactList::Link { fa.adj[j].first, fa.adj[j].second };
+            N((size_t)fa.adj[j].first).kind = ContactList::kHump;
          }
          for (const CoreSurf::FeatAnswer::Ring &r : fa.rings)   // (a ring span: its node, its span's id as its friction patch's)
             if (r.node >= 0)
             {
-               pn.nodes[(size_t)r.node].id = CoreSurf::RingPieceId(ft, r.feat, r.span);
-               pn.nodes[(size_t)r.node].kind = ContactList::kRing;
+               N((size_t)r.node).id = CoreSurf::RingPieceId(ft, r.feat, r.span);
+               N((size_t)r.node).kind = ContactList::kRing;
             }
          if (!fa.cells.empty())   // rim_cells: a celled feature's spans press no node of their own; each touched cell is one (its own contact: no pressed link), its id RingPieceId(feature, cell)
          {
             thread_local std::vector<int> keep;
-            keep.assign(pn.nodes.size(), 0);
+            keep.assign(nN, 0);
             for (const CoreSurf::FeatAnswer::Ring &r : fa.rings)
                if (r.node >= 0 && r.celled)
                   keep[(size_t)r.node] = -1;
             int nk = 0;
-            for (size_t x = 0; x < pn.nodes.size(); x++)
+            for (size_t x = 0; x < nN; x++)
                if (keep[x] == 0)
                {
                   keep[x] = nk;
-                  pn.nodes[(size_t)nk++] = pn.nodes[x];
+                  N((size_t)nk++) = N(x);
                }
-            pn.nodes.resize((size_t)nk);
+            nN = (size_t)nk;
             size_t nl = 0;
-            for (size_t j = 0; j < pn.links.size(); j++)   // (a ring joins nothing: no link holds a span's node)
-               if (keep[(size_t)pn.links[j].a] >= 0 && keep[(size_t)pn.links[j].b] >= 0)
-                  pn.links[nl++] = ContactList::Link { keep[(size_t)pn.links[j].a], keep[(size_t)pn.links[j].b] };
-            pn.links.resize(nl);
+            for (size_t j = 0; j < nL; j++)   // (a ring joins nothing: no link holds a span's node)
+               if (keep[(size_t)L(j).a] >= 0 && keep[(size_t)L(j).b] >= 0)
+                  L(nl++) = ContactList::Link { keep[(size_t)L(j).a], keep[(size_t)L(j).b] };
+            nL = nl;
+            if (hw == nullptr)
+            {
+               pn.nodes.resize(nN);   // (the cells' nodes new: as push_back of a fresh node)
+               pn.nodes.resize(nN + fa.cells.size());
+            }
             for (const CoreSurf::FeatAnswer::Cell &C : fa.cells)
             {
-               ContactList::Node q;
+               ContactList::Node &q = N(nN++);
                q.id = CoreSurf::RingPieceId(ft, C.feat, C.cell);
                q.kind = ContactList::kRing;
                q.d = C.dk;
                q.n = C.n;
                q.g = 1.0;
                q.p = c - C.n * (R - C.dk);
-               pn.nodes.push_back(q);
             }
          }
+         if (hw != nullptr)
+         {
+            hw->nn = (int)nN;
+            hw->nl = (int)nL;
+            for (int j = 0; j < hw->nn; j++)   // (HitNodes' rule: the read's normal kept, turned to world by the hit's frame)
+               TurnNode(*hw, j);
+         }
+         else
+         {
+            pn.nodes.resize(nN);
+            pn.links.resize(nL);
+         }
       }
-      if (out == nullptr)
+      if (out == nullptr && hw == nullptr)
          return pr;
       const CoreSurf::Features &ft = o.feat;
       const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
       PatchPieceList &pl = RubberContact::PatchPieces();
       const int np = (int)fa.patches.size();
-      pl.off.assign(1, 0);
-      pl.id.clear();
-      pl.pd.clear();
-      pl.geo.clear();
-      out->clear();
+      int nPat = 0, nPc = 0;   // (brief_wo: the hit's patches and pieces written so far)
+      if (hw != nullptr)
+      {
+         hw->pat.Fit(np);
+         hw->npat = hw->npc = 0;
+      }
+      else
+      {
+         pl.off.assign(1, 0);
+         pl.id.clear();
+         pl.pd.clear();
+         pl.geo.clear();
+         out->clear();
+      }
+      // a patch's piece (its id and data), then the patch itself (its geometry and its answer q): into the hit (HitPatches' fields), else the lists
+      const auto addPiece = [&](const int id, const RubberContact::PieceData &d) {
+         if (hw == nullptr)
+         {
+            pl.id.push_back(id);
+            pl.pd.push_back(d);
+            return;
+         }
+         hw->pc.Fit(nPc + 1);
+         hw->pd.Fit(nPc + 1);
+         hw->pc[nPc] = id;
+         hw->pd[nPc] = d;
+         nPc++;
+      };
+      int p0 = 0;
+      const auto endPatch = [&](const RubberContact::PieceGeo &g, const TubeProbe &q) {
+         if (hw == nullptr)
+         {
+            pl.off.push_back((int)pl.id.size());
+            pl.geo.push_back(g);
+            out->push_back(q);
+            return;
+         }
+         WritePatch(hw->pat[nPat++], q, &g, p0, nPc - p0);
+         p0 = nPc;
+         hw->npat = nPat;
+         hw->npc = nPc;
+      };
       RubberContact::KtGrads().clear();   // (brief_ring2 S3)
       for (int p = 0; p < np; p++)
       {
@@ -978,10 +1067,7 @@ namespace
                d.n = C.n;
                d.g = g;
                d.nbA = d.nbB = PatchPieceList::kNoPiece;
-               pl.id.push_back(CoreSurf::RingPieceId(ft, C.feat, C.cell));   // (grip memory per cell)
-               pl.pd.push_back(d);
-               pl.off.push_back((int)pl.id.size());
-               pl.geo.push_back(g);
+               addPiece(CoreSurf::RingPieceId(ft, C.feat, C.cell), d);   // (grip memory per cell)
                TubeProbe q;
                q.overlap = true;
                q.delta = C.dk;
@@ -996,7 +1082,7 @@ namespace
                q.ktG = (int)RubberContact::KtGrads().size();
                RubberContact::KtGrads().push_back({ C.ktWg.x, C.ktWg.y, C.ktWg.z, ktSg.x, ktSg.y, ktSg.z, C.dkg.x, C.dkg.y, C.dkg.z });
                RubberContact::KtGrads().push_back(C.dn);
-               out->push_back(q);
+               endPatch(g, q);
             }
             continue;
          }
@@ -1029,10 +1115,7 @@ namespace
             d.n = sn.n;
             d.g = g;
             d.nbA = d.nbB = PatchPieceList::kNoPiece;
-            pl.id.push_back(CoreSurf::RingPieceId(ft, rg->feat, rg->span));   // (grip memory per span)
-            pl.pd.push_back(d);
-            pl.off.push_back((int)pl.id.size());
-            pl.geo.push_back(g);
+            addPiece(CoreSurf::RingPieceId(ft, rg->feat, rg->span), d);   // (grip memory per span)
             TubeProbe q;
             q.overlap = true;
             q.delta = ds;
@@ -1047,7 +1130,7 @@ namespace
             q.ktG = (int)RubberContact::KtGrads().size();   // (brief_ring2 S3: its grip slopes; its depth's exact slope)
             RubberContact::KtGrads().push_back({ ktSg.x, ktSg.y, ktSg.z, ktSg.x, ktSg.y, ktSg.z, dg.x, dg.y, dg.z });
             RubberContact::KtGrads().push_back(rg->dn);   // (its normal's slope from the span's own Hessian, the next entry)
-            out->push_back(q);
+            endPatch(g, q);
             continue;
          }
          for (int x = 0; x < (int)fa.nodes.size(); x++)
@@ -1078,14 +1161,12 @@ namespace
                   d.nbC = k > 0 ? FeatPc(NR + NE + k - 1) : ring ? FeatPc(NR + NE + nv - 1) : PatchPieceList::kNoPiece;
                   d.nbD = k < NE ? FeatPc(NR + NE + (k + 1 >= nv ? 0 : k + 1)) : PatchPieceList::kNoPiece;
                }
-               pl.id.push_back(FeatPc(f));
-               pl.pd.push_back(d);
+               addPiece(FeatPc(f), d);
             }
-         pl.off.push_back((int)pl.id.size());
          const CoreSurf::FeatPatch &fp = fa.patches[p];
-         pl.geo.push_back(FeatPieceGeo(o, fa.nodeFeat[fp.deepNode], true));
+         const RubberContact::PieceGeo pg = FeatPieceGeo(o, fa.nodeFeat[fp.deepNode], true);
          if (np == 1)
-            out->push_back(pr);
+            endPatch(pg, pr);
          else
          {
             TubeProbe q;
@@ -1098,7 +1179,7 @@ namespace
             q.dist = R - dn.d;
             q.point = c - dn.n * q.dist;
             q.seg = FeatPc(fp.deep);
-            out->push_back(q);
+            endPatch(pg, q);
          }
          // soft_cut (brief_cutturn): a patch of cut dents (SoftCutNodes' own-term nodes; a ring's patch took the branch above) has the normal n = G / |G|, G = sum_k D_k^1.5 g_k n_k
          // = -sum_k grad U_k (MergeBars' sum over its dents, U_k at kH 1; a link adds nothing), which turns with the ball's centre: dn/dc = (I - n n^T) (dG/dc) / |G|
@@ -1132,7 +1213,7 @@ namespace
                         a += ((i == k ? 1.0 : 0.0) - nv[i] * nv[k]) * H[3 * k + j];
                      dn[(size_t)(3 * i + j)] = -a / gl;
                   }
-               out->back().dnG = (int)RubberContact::KtGrads().size();
+               (hw != nullptr ? hw->pat[nPat - 1].dnG : out->back().dnG) = (int)RubberContact::KtGrads().size();
                RubberContact::KtGrads().push_back(dn);
             }
          }
@@ -1464,9 +1545,12 @@ RubberContact::TubeProbe CoreSurf::HeldMeshRead(const CoreSurf::Object &o, const
 {
    RubberContact::PeakTerms().clear();
    RubberContact::OnePeak().s = 0.0;
-   ContactList::PressedNodes().nodes.clear();   // (contact identity 2b-1: the feature read writes its pressed nodes)
-   ContactList::PressedNodes().links.clear();
-   RubberContact::PatchPieces().Clear();
+   if (GroupStep::FeatHitSink().h == nullptr)   // (brief_wo: a read into the caller's hit writes no list; the parts' reads the lists)
+   {
+      ContactList::PressedNodes().nodes.clear();   // (contact identity 2b-1: the feature read writes its pressed nodes)
+      ContactList::PressedNodes().links.clear();
+      RubberContact::PatchPieces().Clear();
+   }
    if (held.empty())
       return RubberContact::TubeProbe();
    thread_local CoreSurf::FeatAnswer fa;
@@ -2555,7 +2639,10 @@ RubberContact::TubeProbe ContactSurfaceHost::Probe(const RubberContact::BallSI &
       const bool otKept = !RubberContact::OwnTerms().empty();
       if (otKept)
          keepOT = RubberContact::OwnTerms();
+      RubberContact::PeakSink *const keepPS = RubberContact::PeakSinkNow();   // (brief_wo2: a caller's peak sink kept as its lists are: this probe writes the thread's)
+      RubberContact::PeakSinkNow() = nullptr;
       const RubberContact::TubeProbe r = FeatureProbeOf(CoreSurf::TheWorld().objs[m_coreObj], bs, c, m_set.edgeRadiusMm * 1e-3, it, FinderObjIndex(), nullptr, false);
+      RubberContact::PeakSinkNow() = keepPS;
       RubberContact::PeakTerms() = keepPT;
       RubberContact::OnePeak() = keepOP;
       if (otKept)
@@ -2579,7 +2666,10 @@ RubberContact::TubeProbe ContactSurfaceHost::Probe(const RubberContact::BallSI &
       RubberContact::V3 c0;
       double room = 0.0;
       const std::vector<int> &list = RubberFeatsFor(*o, it, c, bs.R + m_radiusSI, c0, room);
+      RubberContact::PeakSink *const keepPS = RubberContact::PeakSinkNow();   // (brief_wo2: as above)
+      RubberContact::PeakSinkNow() = nullptr;
       const RubberContact::TubeProbe r = FeatureProbe(*o, bs, c, 0.0, &list, c0, room, nullptr, false);
+      RubberContact::PeakSinkNow() = keepPS;
       RubberContact::PeakTerms() = keepPT;
       RubberContact::OnePeak() = keepOP;
       if (otKept)
@@ -4427,7 +4517,8 @@ void ContactSurfaceHost::FinderTotals(const bool force)
                  << ", feature reads " << (double)r.featReads / cyc << " (totals " << r.featQ << " " << r.featLists << " " << r.featReads << ")"
                  << "; nearest reads by the tree (list not complete for the radius) " << g_nearTree.load() << "; room2 unpressed reads: exact in room " << g_room2[0].load()
                  << ", searched again " << g_room2[1].load() << ", dL kept " << g_room2[2].load() << ", none listed: searched (tree) " << g_room2[3].load() << ", not there " << g_room2[4].load()
-                 << "; translating-mesh reads with no list (by the tree): stand-up " << CoreSurf::g_slideNoList[0].load() << ", drop target " << CoreSurf::g_slideNoList[1].load();
+                 << "; translating-mesh reads with no list (by the tree): stand-up " << CoreSurf::g_slideNoList[0].load() << ", drop target " << CoreSurf::g_slideNoList[1].load()
+                 << "; sink faults " << GroupStep::FeatHitSinkFaults().load();   // (the hit sink's net, GroupStep::FeatHitSinkFault; target 0)
                // surface bundle A: each object's reads whose curvature sum took the guard (CurvReff), the total and the objects with any
                {
                   long long tot = 0;

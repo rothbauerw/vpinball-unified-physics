@@ -260,33 +260,47 @@ namespace HingeGroup
          const CoreSurf::Object &o = tables[(size_t)surface];
          BallSI b;
          b.R = R;
-         RubberContact::PeakTerms().clear();   // (the thread's read state, as ProbePatches: the read writes what it finds)
-         RubberContact::OnePeak().s = 0.0;
+         RubberContact::OnePeak().s = 0.0;   // (the one-peak slot TableHit reads, HitPassAt)
          RubberContact::OwnTerms().clear();
-         RubberContact::PatchPieces().Clear();
-         ContactList::PressedNodes().nodes.clear();   // (contact identity 2b-1: the feature read writes its pressed nodes; brief_hinges2: cleared here as the static reads clear theirs)
-         ContactList::PressedNodes().links.clear();
          thread_local std::vector<TubeProbe> plist;   // (scratch kept per thread: capacity reused)
          const std::vector<int> *const list = nearNow != nullptr ? &nearNow->ids : nullptr;
+         SetFrame(h, dn, fr);   // (brief_wo2: the read's nodes, pieces and patches written into h, its nodes turned by the frame set first; its peaks as the hit's passes)
+         GroupStep::FeatHitSinkSet(&h, &o, GroupStep::HitPassAt);
          const TubeProbe pr = CoreSurf::FeatureProbeShared(o, b, cb, 0.0, &plist, startPressed, list, list != nullptr ? nearNow->c0 : V3(), list != nullptr ? nearNow->r : 0.0);
-         TableHit(surface, cb, dn, fr, pr, plist, R, h);
+         GroupStep::FeatHitSinkEnd();
+         TableHit(surface, cb, dn, fr, pr, R, h, GroupStep::FeatHitSink().wrote);
+      }
+      // the read's frame as data (Hit::fOn): the body axes E, dn, fr (TableHit's; brief_wo2: set before a read that writes the hit in place, TurnNode)
+      void SetFrame(Hit &h, const V3 &dn, const V3 &fr) const
+      {
+         h.fOn = true;
+         h.fx = E;
+         h.fy = dn;
+         h.fz = fr;
+      }
+      // brief_wo2: the held read's frame at angle q + dq, set before it (the part's GroupHeldFrame)
+      void HeldFrame(const double dq, Hit &h) const
+      {
+         const double th = q + dq;
+         SetFrame(h, Down(th), Front(th));
       }
       // the held round's extras (GroupHeldColumns, after CoreSurf::HeldMeshRead at the body-frame centre cb at angle q + dq): TableHit over the held set; the far floor as ProbeSurface's
       void TableColumns(const int surface, const V3 &cb, const double dq, const TubeProbe &pr, const std::vector<TubeProbe> &plist, const double R, Hit &h, const std::vector<int> &held) const
       {
          const double th = q + dq;
          const V3 dn = Down(th), fr = Front(th);
-         TableHit(surface, cb, dn, fr, pr, plist, R, h);
+         TableHit(surface, cb, dn, fr, pr, R, h, GroupStep::FeatHitSink().wrote);   // (brief_wo2: the held read just made wrote the hit in place)
          if (nearNow != nullptr && nearNow->floorReach >= 0.0)
             h.gapFloor = nearNow->floorReach - (A + E * cb.x + dn * cb.y + fr * cb.z - nearNow->floorC0).Length();
       }
-      // the hinge's own extras after the one tail, unchanged in law (the old bars read's tail): from the read pr (body frame; pressed: the merged answer, its peaks in PeakTerms / OnePeak,
-      // its patches plist with PatchPieces; open: the nearest feature, seg -1 none) the world normal, the column (cb x n).x at pb = cb - n (R - D+/2), the bend at the deepest
+      // the hinge's own extras after the one tail, unchanged in law (the old bars read's tail): from the read pr (body frame; pressed: the merged answer, its peaks in h.pp / OnePeak,
+      // its patches in h; open: the nearest feature, seg -1 none) the world normal, the column (cb x n).x at pb = cb - n (R - D+/2), the bend at the deepest
       // feature's wire (featWire: an edge its wire, a joint its first wire, else -1), the turning term's Hessian at every depth (PeakHessian pressed; open the nearest feature's
-      // -(I - n n^T - t t^T) / r: an edge its axis where the foot is inside it, a corner a point, a plate's face 0), TurnHess, NormalSlope, tv, tw; patches only on a side whose
-      // ids hold no plate face or shared line (today's rule: a plate's faces write none), their normals world, gk the deepest feature's wire (1) or none (2); no step-start
-      // entries (its passes and seg kept in the Hit, the step start builds them: TableStartEntries)
-      void TableHit(const int surface, const V3 &cb, const V3 &dn, const V3 &fr, const TubeProbe &pr, const std::vector<TubeProbe> &plist, const double R, Hit &h) const
+      // -(I - n n^T - t t^T) / r: an edge its axis where the foot is inside it, a corner a point, a plate's face 0), TurnHess, NormalSlope, tv, tw; its patches' normals world,
+      // their geometry the read's own; no step-start entries (its passes and seg kept in the Hit, the step start builds them: TableStartEntries)
+      // wrote: the read wrote the hit's nodes, pieces and patches in place (GroupStep::FeatHitSink, brief_wo2; its frame set first, SetFrame), so only the side's own rules
+      // run on them here; false (not pressed, or a sink fault): none
+      void TableHit(const int surface, const V3 &cb, const V3 &dn, const V3 &fr, const TubeProbe &pr, const double R, Hit &h, const bool wrote) const
       {
          const CoreSurf::Object &o = tables[(size_t)surface];
          const CoreSurf::Features &ft = o.feat;
@@ -311,28 +325,30 @@ namespace HingeGroup
          // the read's frame as data (Hit::fOn, brief_hinges2): the body frame's axes E, dn, fr and the column's point pb (body frame), so the shared per-contact code
          // turns the patches' slopes and the nodes' normals to world and forms the column's turning term (GroupStep::SetTurn); its pressed nodes and links through the one copy
          // (HitNodes, normals turned, points in the body frame)
-         h.fOn = true;
-         h.fx = E;
-         h.fy = dn;
-         h.fz = fr;
+         SetFrame(h, dn, fr);
          h.fp = pb;
-         h.nn = h.nl = 0;
-         if (pressed)
-            HitNodes(h);
+         if (!wrote)   // (not pressed, or a sink fault: no nodes, no patches; the fault counted and shown, GroupStep::FeatHitSinkFault)
+            h.nn = h.nl = h.npat = h.npc = 0;
+         // the step-start entries (FeatureStepPieces: each feature not pressed whose nearest point is its own, its gap and normal; the ridges and passes about to let go), each with
+         // its world normal and column slope: the one part entry code (contactmovingpart.h PartStepEntries) in the body frame (axes E, dn, fr), the column a turn about its x axis
+         // (slope n . (x x pb) = nb.z pb.y - nb.y pb.z at pb = cb - nb R, as a term's): none here; the read's passes (written by it into h.pp, body frame, the count in the sink:
+         // GroupStep::HitPassAt) and seg kept in the Hit (pp, pseg), the step start builds the entries (TableStartEntries)
+         const GroupStep::HitSink &sk = GroupStep::FeatHitSink();
+         h.npp = pressed && sk.pk.wrote ? sk.pk.n : 0;
+         h.pseg = pr.seg;
          Bend(nb, pb, deep >= 0 ? fw[(size_t)deep] : -1, h.kb, h.ktb);
          h.nh = 0;
          double Hw[3][3] = {};
          bool hOn = false;
          if (pressed)
          {
-            const std::vector<RubberContact::PeakTerm> &pt = RubberContact::PeakTerms();
-            const RubberContact::PeakTerm &one = RubberContact::OnePeak();
-            thread_local GroupStep::HitPeaks pkW;   // (scratch kept per thread: capacity reused)
-            int npk = (int)pt.size();
+            const RubberContact::PeakTerm &one = RubberContact::OnePeak();   // (the read's one peak: HitPassAt's slot)
+            thread_local GroupStep::HitPeaks pkW;   // the passes turned to world for PeakHessian: a turn, not a copy (scratch kept per thread)
+            int npk = h.npp;
             pkW.Fit(std::max(npk, 1));
             pkW.nOwn = 0;
             for (int j = 0; j < npk; j++)
-               pkW[j] = pt[(size_t)j];
+               pkW[j] = h.pp[j];
             if (npk == 0 && one.s != 0.0)
                pkW[npk++] = one;
             for (int j = 0; j < npk; j++)
@@ -387,61 +403,15 @@ namespace HingeGroup
             }
             h.nh = 4;
          }
-         const RubberContact::PatchPieceList &pl = RubberContact::PatchPieces();
-         h.npat = 0;
-         h.npc = 0;
-         if (pressed && !plist.empty() && pl.off.size() == plist.size() + 1)
+         // its patches, written by the read in place with their own feature geometry (body frame, as a static patch's: a face its plane 0, an edge its segment 1, a corner its
+         // point 2; FeatPieceGeo)
+         for (int p = 0; p < h.npat; p++)   // the side's own rules on them: the world normal, no grip slopes, no normal slope
          {
-            const int npat = (int)plist.size(), m = (int)pl.id.size();
-            h.npat = npat;
-            h.pat.Fit(npat);
-            h.npc = m;
-            h.pc.Fit(m);
-            h.pd.Fit(m);
-            for (int j = 0; j < m; j++)
-            {
-               h.pc[j] = pl.id[(size_t)j];
-               h.pd[j] = pl.pd.size() == pl.id.size() ? pl.pd[(size_t)j] : RubberContact::PieceData();
-            }
-            for (int p = 0; p < npat; p++)
-            {
-               GroupStep::HitPatch &P = h.pat[p];
-               const TubeProbe &t = plist[(size_t)p];
-               P.p0 = pl.off[(size_t)p];
-               P.pn = pl.off[(size_t)p + 1] - pl.off[(size_t)p];
-               P.d = t.overlap ? t.delta : -1.0;
-               P.n = toW(t.normal);
-               P.grad = t.grad;
-               const int df = featOf(t.seg), bW = df >= 0 ? fw[(size_t)df] : -1;
-               P.gk = bW >= 0 ? 1 : 2;
-               P.ga = bW >= 0 ? wires[(size_t)bW].a : V3();
-               P.gb = bW >= 0 ? wires[(size_t)bW].b : V3();
-               P.gc = nullptr;
-               if (pl.geo.size() == plist.size())   // (the read's own feature geometry, body frame, as a static patch's: a face its plane 0, an edge its segment 1,
-               {                                             // a corner its point 2; FeatPieceGeo)
-                  P.gk = pl.geo[(size_t)p].kind;
-                  P.ga = pl.geo[(size_t)p].a;
-                  P.gb = pl.geo[(size_t)p].b;
-                  P.gc = pl.geo[(size_t)p].cur;
-                  P.dnG = -1;
-               }
-               P.ktW = P.ktS = 0.0;
-               P.ktG = -1;
-            }
-         }
-         // the step-start entries (FeatureStepPieces: each feature not pressed whose nearest point is its own, its gap and normal; the ridges and passes about to let go), each with
-         // its world normal and column slope: the one part entry code (contactmovingpart.h PartStepEntries) in the body frame (axes E, dn, fr), the column a turn about its x axis
-         // (slope n . (x x pb) = nb.z pb.y - nb.y pb.z at pb = cb - nb R, as a term's): none here; the read's passes and seg kept in the Hit
-         // (pp, pseg), the step start builds the entries (TableStartEntries)
-         h.npp = 0;
-         h.pseg = pr.seg;
-         if (pressed && pl.off.size() == plist.size() + 1)
-         {
-            const std::vector<RubberContact::PeakTerm> &pt = RubberContact::PeakTerms();
-            h.npp = (int)pt.size();
-            h.pp.Fit(h.npp);
-            for (int j = 0; j < h.npp; j++)
-               h.pp[j] = pt[(size_t)j];
+            GroupStep::HitPatch &P = h.pat[p];
+            P.n = toW(P.n);
+            P.dnG = -1;
+            P.ktW = P.ktS = 0.0;
+            P.ktG = -1;
          }
          if (ProbeNoteOn())
             snprintf(probeNote, sizeof probeNote, "table nodes %s feature %d -> depth %.4g um n (%.3f %.3f %.3f) slope %.4g patches %d entries %d", pressed ? "pressed" : "open", deep,

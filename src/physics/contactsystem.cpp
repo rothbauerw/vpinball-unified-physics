@@ -2537,12 +2537,18 @@ struct ContactSystemImpl
             V3 cr = c;
             if (mp != nullptr)
                mp->GroupRestCentre(surface, c, trial, cr);
+            const GroupStep::HitSink &sk = GroupStep::FeatHitSink();   // (the read writes the hit in place: a fixed surface's, a slide mesh's, a bat's, a hinge side's)
+            if (mp != nullptr)
+               mp->GroupHeldFrame(surface, trial, h);   // (brief_wo2: the frame the read turns its nodes by, set before it)
+            // (its peaks: a fixed surface's and a slide mesh's as the hit's own peaks, a bat's and a hinge side's as its passes)
+            GroupStep::FeatHitSinkSet(&h, o, mp == nullptr || mp->GroupSlideMesh() != nullptr ? GroupStep::HitPeakAt : GroupStep::HitPassAt);
             const TubeProbe pr = CoreSurf::HeldMeshRead(*o, R, cr, rho, held, plist);
+            GroupStep::FeatHitSinkEnd();
             if (!pr.overlap)
                return false;
             if (mp == nullptr)
             {
-               ProbeTail(pr, plist, R, h);
+               ProbeTail(pr, plist, R, h, sk.wrote, sk.pk.wrote);
                h.seg = pr.seg;
                return true;
             }
@@ -2677,41 +2683,54 @@ struct ContactSystemImpl
          }
          RubberContact::PeakTerms().clear();   // the level form's peaks and passes (the per-peak slope; the ridge arrival's passes), written by MergeBars at 2 or more peaks
          RubberContact::OnePeak().s = 0.0;     // (push_average: the single peak, written by MergeBars at exactly 1)
-         ContactList::PressedNodes().nodes.clear();   // (contact identity 2b-1: a feature read writes its pressed nodes; every other read none)
+         const GroupStep::HitSink &sk = GroupStep::FeatHitSink();
+         GroupStep::FeatHitSinkSet(&h, nullptr, GroupStep::HitPeakAt);   // (a feature read writes the hit in place, its peaks too; the object: the one the surface's read takes)
+         ContactList::PressedNodes().nodes.clear();   // (contact identity 2b-1: the lists a read not by features writes, a tube's: no pressed nodes)
          ContactList::PressedNodes().links.clear();
          thread_local std::vector<TubeProbe> plist;   // the patch list and each patch's pieces beside the merged answer (ProbePatches)
          const TubeProbe pr = r->ProbePatches(bs, *it, c, plist, startPressed);
+         GroupStep::FeatHitSinkEnd();
          RubberContact::EpProbeLap(RubberContact::kEpHit);   // (VPX_EVAL_PROF: the probe's tail)
          seg = pr.seg;
-         ProbeTail(pr, plist, R, h);
+         ProbeTail(pr, plist, R, h, sk.wrote, sk.pk.wrote);
       }
-      // ProbeSeg's tail from a fixed surface's read pr and its patch list (the full read's and the held read's): the hit's fields
-      void ProbeTail(const TubeProbe &pr, const std::vector<TubeProbe> &plist, const double R, GroupStep::Hit &h) const
+      // ProbeSeg's tail from a fixed surface's read pr and its patch list (the full read's and the held read's): the hit's fields; inHit: the feature read wrote the hit's nodes,
+      // pieces and patches in place (FeaturePressed, brief_wo); pkIn: its peaks and one peak (h.pk, h.one; the count in the sink, brief_wo2). Neither (the lists: PressedNodes,
+      // PatchPieces, plist, PeakTerms / OnePeak): a surface not read by features (a tube rubber's BarsTube), or a sink fault
+      void ProbeTail(const TubeProbe &pr, const std::vector<TubeProbe> &plist, const double R, GroupStep::Hit &h, const bool inHit, const bool pkIn) const
       {
          h.delta = pr.overlap ? pr.delta : (pr.dist > 0.0 ? R + pr.rho - pr.dist : -1.0);
          h.gapFloor = pr.gapFloor;   // (a feature read's 'not there': its gap's floor, for the far tests)
          h.n = pr.normal;
          h.grad = pr.grad;
-         h.np = 0;
-         h.one.s = 0.0;
+         const bool pkHere = pkIn && pr.overlap;   // (written in place: the count from the sink; beside a list no one peak)
+         h.np = pkHere ? GroupStep::FeatHitSink().pk.n : 0;
+         if (!pkHere || h.np > 0)
+            h.one.s = 0.0;
          h.nh = 0;   // (ring contact: only OwnHessHit below writes it for a fixed surface)
-         h.npat = 0;
-         h.npc = 0;
-         h.nn = h.nl = 0;   // (contact identity 2b-1: the read's pressed nodes and links, ContactList::PressedNodes)
-         if (pr.overlap)
-            HitNodes(h);   // (one copy: contactmovingpart.h, the translating mesh copies its nodes with it)
-         if (pr.overlap)
-            HitPatches(plist, h);   // (one copy: contactmovingpart.h, the translating mesh writes its patches with it)
+         if (!(inHit && pr.overlap))   // (inHit: written in place by the read)
+         {
+            h.npat = 0;
+            h.npc = 0;
+            h.nn = h.nl = 0;   // (contact identity 2b-1: the read's pressed nodes and links, ContactList::PressedNodes)
+            if (pr.overlap)
+               HitNodes(h);   // (one copy: contactmovingpart.h, the translating mesh copies its nodes with it)
+            if (pr.overlap)
+               HitPatches(plist, h);   // (one copy: contactmovingpart.h, the translating mesh writes its patches with it)
+         }
          if (pr.overlap)
          {
-            const std::vector<RubberContact::PeakTerm> &pt = RubberContact::PeakTerms();
-            h.np = (int)pt.size();
-            h.pk.Fit(h.np);
-            for (int j = 0; j < h.np; j++)
-               h.pk[j] = pt[j];
-            if (h.np == 0)
-               h.one = RubberContact::OnePeak();
-            GroupStep::OwnTake(h);      // (ring contact R4: its terms' own Hessians into the hit's store; every other read: none)
+            if (!pkHere)
+            {
+               const std::vector<RubberContact::PeakTerm> &pt = RubberContact::PeakTerms();
+               h.np = (int)pt.size();
+               h.pk.Fit(h.np);
+               for (int j = 0; j < h.np; j++)
+                  h.pk[j] = pt[j];
+               if (h.np == 0)
+                  h.one = RubberContact::OnePeak();
+            }
+            GroupStep::OwnTake(h);     // (ring contact R4: its terms' own Hessians into the hit's store; every other read: none)
             GroupStep::OwnHessHit(h);   // (ring contact R4: a single summed contact's own depth Hessian, nh 3; every other read: nothing)
          }
          h.rawReff = pr.reff;

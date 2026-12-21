@@ -1097,6 +1097,23 @@ namespace RubberContact
       thread_local PeakTerm v { 0.0, 0.0, 0.0, V3(), V3(), 0.0 };
       return v;
    }
+   // brief_wo2 (RoundCostDesign 5 item 4): where a read's peaks go when its caller takes them in place (GroupStep::HitPeakAt: a hit's own list and one peak; HitPassAt: a
+   // part's passes and the thread's one peak): at(obj, k) the
+   // k-th term's slot (k >= 0, the list grown to hold it), at(obj, -1) the one peak's; n the terms written (0 at one peak or none, as PeakTerms is emptied); wrote: a write was
+   // made through it. Set by the caller around its read (PeakSinkNow; GroupStep::FeatHitSinkSet), taken by MergeBars from the feature read and by the feature read's
+   // single-peak write; null (a read with no hit, a depth-only probe): PeakTerms / OnePeak
+   struct PeakSink
+   {
+      PeakTerm *(*at)(void *, int) = nullptr;
+      void *obj = nullptr;
+      int n = 0;
+      bool wrote = false;
+   };
+   inline PeakSink *&PeakSinkNow()
+   {
+      thread_local PeakSink *s = nullptr;
+      return s;
+   }
 
    // patch_friction (plan 2.1, piece 2b-1): each patch's pressed pieces (permanent ids: a mesh face t, a shared edge -(1 + 3 t + e) of its lower face t; a tube segment i, a joint
    // -(j + 1)), patch p's ids id[off[p]] .. id[off[p + 1] - 1]. Written by BarsTriangles / BarsTube beside their patch list; thread-local, capacity reused.
@@ -2379,7 +2396,9 @@ namespace RubberContact
 
    // nodes: the pieces pressing the ball (d > 0); adj: pairs of nodes that touch on the surface. Returns the number of peaks; sum holds their s25 and g.
    // patches (optional): one entry per patch, in the order of its first peak; sum itself is unchanged (the same additions in the same order).
-   inline int MergeBars(const std::vector<BarNode> &nodes, const std::vector<std::pair<int, int>> &adj, FoldSum &sum, std::vector<PatchSum> *patches = nullptr)
+   // pk (optional, brief_wo2): the peaks and the one peak written through it instead of PeakTerms / OnePeak (the thread's list left empty)
+   inline int MergeBars(const std::vector<BarNode> &nodes, const std::vector<std::pair<int, int>> &adj, FoldSum &sum, std::vector<PatchSum> *patches = nullptr,
+                        PeakSink *const pk = nullptr)
    {
       const int m = (int)nodes.size();
       thread_local std::vector<int> ord, parent, peak, first, nbr, fill;   // scratch kept per thread: capacity reused, no heap use per call
@@ -2427,7 +2446,18 @@ namespace RubberContact
       passK2.assign(m, 0.0);
       std::vector<PeakTerm> &terms = PeakTerms();
       terms.clear();
-      const auto deeper = [&](const int pa, const int pb) { return key(pa) != key(pb) ? key(pa) > key(pb) : pa < pb; };
+      if (pk != nullptr)
+      {
+         pk->n = 0;
+         pk->wrote = true;
+      }
+      const auto put = [&](const PeakTerm &t) {
+         if (pk != nullptr)
+            *pk->at(pk->obj, pk->n++) = t;
+         else
+            terms.push_back(t);
+      };
+      const auto deeper =[&](const int pa, const int pb) { return key(pa) != key(pb) ? key(pa) > key(pb) : pa < pb; };
       for (const int x : ord)
       {
          on[x] = 1;
@@ -2468,14 +2498,17 @@ namespace RubberContact
          const double d = nodes[i].d, d15 = nodes[i].own >= 0 ? d * std::sqrt(d) * OwnTerms()[nodes[i].own].g : d * std::sqrt(d);   // (ring contact: its gradient's length)
          sum.s25 += nodes[i].own >= 0 ? d * d * std::sqrt(d) : d * d15;
          sum.g = sum.g + nodes[i].n * d15;
-         terms.push_back({ 1.0, d, nodes[i].r, nodes[i].n, nodes[i].t, nodes[i].k2 });
-         terms.back().own = nodes[i].own;   // (ring contact: its index into OwnTerms(); -1 every other node)
+         {
+            PeakTerm t { 1.0, d, nodes[i].r, nodes[i].n, nodes[i].t, nodes[i].k2 };
+            t.own = nodes[i].own;   // (ring contact: its index into OwnTerms(); -1 every other node)
+            put(t);
+         }
          if (passed[i] && pass[i] > 0.0)
          {
             const double p = pass[i], p15 = p * std::sqrt(p);
             sum.s25 -= p * p15;
             sum.g = sum.g - passN[i] * p15;
-            terms.push_back({ -1.0, p, passR[i], passN[i], passT[i], passK2[i] });
+            put({ -1.0, p, passR[i], passN[i], passT[i], passK2[i] });
          }
          if (patches != nullptr)   // the same terms into the peak's own patch (a root is its group's deepest node: the deeper group always keeps its root)
          {
@@ -2504,6 +2537,16 @@ namespace RubberContact
          np.resize(m);
          for (int x = 0; x < m; x++)
             np[x] = slot[find(x)];
+      }
+      if (pk != nullptr)   // (the caller's: its one peak where the list is empty, as its tail took it from OnePeak; beside a list the caller's own rule)
+      {
+         if (peaks <= 1)
+         {
+            PeakTerm &one = *pk->at(pk->obj, -1);
+            one = peaks == 1 && pk->n == 1 ? *pk->at(pk->obj, 0) : PeakTerm { 0.0, 0.0, 0.0, V3(), V3(), 0.0 };
+            pk->n = 0;
+         }
+         return peaks;
       }
       OnePeak() = peaks == 1 && terms.size() == 1 ? terms[0] : PeakTerm { 0.0, 0.0, 0.0, V3(), V3(), 0.0 };   // (push_average: the one peak's geometry)
       if (peaks <= 1)

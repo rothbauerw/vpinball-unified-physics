@@ -35,6 +35,31 @@
 // depth's slope along s is n . a (times Hit::grad, the group's rule), the point's speed a per unit rate, no spin. Links and folds built once at load (RubberContact::LinkFaces). Pure SI
 // The per-patch friction: a pressed probe's patch list (plist, the probe's BarsTriangles / BarsTube patchesOut) and each patch's pieces (RubberContact::PatchPieces) into the hit (npat, pat,
 // npc, pc, pd). One copy: the static surfaces (ContactSystem's SurfaceShape::ProbeSeg) and the translating mesh (SlideMesh::Probe)
+// one patch's fields from its answer t and its feature geometry g (null: none) over the hit's pieces [p0, p0 + pn). One copy: HitPatches and a read writing the hit in place
+// (contactsurfacehost.cpp FeaturePressed, brief_wo2)
+inline void WritePatch(GroupStep::HitPatch &q, const RubberContact::TubeProbe &t, const RubberContact::PieceGeo *const g, const int p0, const int pn)
+{
+   q.d = t.overlap ? t.delta : -1.0;
+   q.n = t.normal;
+   q.grad = t.grad;
+   q.p0 = p0;
+   q.pn = pn;
+   q.gk = g != nullptr ? g->kind : 0;
+   q.ga = g != nullptr ? g->a : GroupStep::V3();
+   q.gb = g != nullptr ? g->b : GroupStep::V3();
+   q.gc = g != nullptr ? g->cur : nullptr;
+   q.ktW = t.ktW;   // (ring contact R5: a ring node's line grip and its span's total; 0 every other patch)
+   q.ktS = t.ktS;
+   q.ktG = t.ktG;   // (brief_ring2 S3: the thread-local KtGrads index; GroupStep::OwnTake moves it into the hit's own store)
+   q.dnG = t.dnG;   // (soft_cut, brief_cutturn: a cut-dent patch's normal slope, the same store)
+}
+// one pressed node's normal: kept as read (nr, the frame of its point) and turned to world by the hit's frame (n; no frame: nr = n). One copy: HitNodes and a read writing the
+// hit in place (FeaturePressed, brief_wo2)
+inline void TurnNode(GroupStep::Hit &h, const int j)
+{
+   h.nd[j].nr = h.nd[j].n;
+   h.nd[j].n = h.ToWorld(h.nd[j].n);
+}
 inline void HitPatches(const std::vector<RubberContact::TubeProbe> &plist, GroupStep::Hit &h)
 {
    const RubberContact::PatchPieceList &pl = RubberContact::PatchPieces();
@@ -50,25 +75,9 @@ inline void HitPatches(const std::vector<RubberContact::TubeProbe> &plist, Group
       h.pc[j] = pl.id[j];
       h.pd[j] = withPd ? pl.pd[j] : RubberContact::PieceData();
    }
+   const bool withGeo = withIds && pl.geo.size() == plist.size();
    for (int j = 0; j < h.npat; j++)
-   {
-      GroupStep::HitPatch &q = h.pat[j];
-      const RubberContact::TubeProbe &t = plist[j];
-      q.d = t.overlap ? t.delta : -1.0;
-      q.n = t.normal;
-      q.grad = t.grad;
-      q.p0 = withIds ? pl.off[j] : 0;
-      q.pn = withIds ? pl.off[j + 1] - pl.off[j] : 0;
-      const bool withGeo = withIds && pl.geo.size() == plist.size();
-      q.gk = withGeo ? pl.geo[j].kind : 0;
-      q.ga = withGeo ? pl.geo[j].a : GroupStep::V3();
-      q.gb = withGeo ? pl.geo[j].b : GroupStep::V3();
-      q.gc = withGeo ? pl.geo[j].cur : nullptr;
-      q.ktW = t.ktW;   // (ring contact R5: a ring node's line grip and its span's total; 0 every other patch)
-      q.ktS = t.ktS;
-      q.ktG = t.ktG;   // (brief_ring2 S3: the thread-local KtGrads index; GroupStep::OwnTake moves it into the hit's own store)
-      q.dnG = t.dnG;   // (soft_cut, brief_cutturn: a cut-dent patch's normal slope, the same store)
-   }
+      WritePatch(h.pat[j], plist[j], withGeo ? &pl.geo[j] : nullptr, withIds ? pl.off[j] : 0, withIds ? pl.off[j + 1] - pl.off[j] : 0);
 }
 // contact identity 2b-1: a pressed feature read's nodes and links (ContactList::PressedNodes, written by its tail FeaturePressed) into the hit (Hit::nn, nd, nl, lk). One copy:
 // the static surfaces (ContactSystem's SurfaceShape::ProbeTail), the translating mesh (SlideMesh::PressedOf, contact identity step 2; its nodes' points in its rest frame) and a
@@ -82,8 +91,7 @@ inline void HitNodes(GroupStep::Hit &h)
    for (int j = 0; j < h.nn; j++)
    {
       h.nd[j] = pn.nodes[(size_t)j];
-      h.nd[j].nr = h.nd[j].n;
-      h.nd[j].n = h.ToWorld(h.nd[j].n);
+      TurnNode(h, j);
    }
    h.nl = (int)pn.links.size();
    h.lk.Fit(h.nl);
@@ -193,19 +201,17 @@ struct SlideMesh
       {
          RubberContact::BallSI b;
          b.R = R;
-         RubberContact::PeakTerms().clear();
          thread_local std::vector<RubberContact::TubeProbe> fplist;
-         RubberContact::PatchPieces().Clear();
          // step 2b: the ball's per-cycle list (GroupCycleNear) where it is complete for R at cr (ListReach::Complete), else the object's tree; no list: the tree, counted
          const bool useList = list != nullptr && list->r >= 0.0 && list->Complete(cr, R);
          if (list == nullptr)
             CoreSurf::g_slideNoList[kind].fetch_add(1, std::memory_order_relaxed);
+         GroupStep::FeatHitSinkSet(&h, feat.get(), GroupStep::HitPeakAt);   // (brief_wo2: its nodes, pieces, patches and peaks into h; a translation turns nothing)
          const RubberContact::TubeProbe pr = useList ? CoreSurf::FeatureProbeShared(*feat, b, cr, edgeRho, &fplist, startPressed, &list->ids, list->c0, list->r) : CoreSurf::FeatureProbeShared(*feat, b, cr, edgeRho, &fplist, startPressed);
+         GroupStep::FeatHitSinkEnd();
          if (pr.overlap)
          {
-            PressedOf(pr, fplist, R, h);
-            if (h.np == 0)
-               h.one = RubberContact::OnePeak();   // (as ContactSystem's static read: the one peak's r, t, k2')
+            PressedOf(pr, fplist, R, h, true);   // (its one peak in h.one too, written by the read)
             GroupStep::OwnTake(h);   // (ring contact: own Hessians into the hit's store; a translating mesh has no rims: none)
             return;
          }
@@ -247,29 +253,35 @@ struct SlideMesh
    // (PressedOf: the move's column n . a, rest-frame patches), the one peak, the ring Hessians (none on a translating mesh)
    void HeldColumns(const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &plist, const double R, GroupStep::Hit &h) const
    {
-      PressedOf(pr, plist, R, h);
-      if (h.np == 0)
-         h.one = RubberContact::OnePeak();   // (as Probe's)
+      PressedOf(pr, plist, R, h, true);   // (brief_wo / wo2: the held read just made wrote the hit's nodes, patches, peaks and one peak in place)
       GroupStep::OwnTake(h);
    }
-   // a pressed answer's fill (the triangle read and the feature read, one copy): its patches (rest-frame geometry), the merged answer, the move's column n . a, the level form's peaks
-   void PressedOf(const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &plist, const double R, GroupStep::Hit &h) const
+   // a pressed answer's fill (the triangle read and the feature read, one copy): its patches (rest-frame geometry), the merged answer, the move's column n . a, the level form's peaks.
+   // feature: the feature read, which wrote the nodes, patches, peaks and one peak in place (the count in the sink, brief_wo2; a sink fault: no nodes, no patches, counted and
+   // shown, GroupStep::FeatHitSinkFault); else the triangle read's lists (plist with PatchPieces, PeakTerms; it writes no nodes)
+   void PressedOf(const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &plist, const double R, GroupStep::Hit &h, const bool feature = false) const
    {
       h.nc = 1;
-      HitPatches(plist, h);   // (rest-frame geometry)
+      if (!feature)
+         HitPatches(plist, h);   // (rest-frame geometry)
+      else if (!GroupStep::FeatHitSink().wrote)
+         h.nn = h.nl = h.npc = h.npat = 0;
       h.delta = pr.delta;
       h.n = pr.normal;
       h.grad = pr.grad;
       h.reff = pr.reff > 0.0 ? pr.reff : R;
       h.curvDist = pr.reff > 0.0 && pr.reff < 0.999 * R ? pr.dist : 0.0;   // (as the fixed mesh: an edge the ball rolls round)
       h.c[0].Set(0, pr.normal.Dot(a), a, V3());
-      const std::vector<RubberContact::PeakTerm> &pt = RubberContact::PeakTerms();   // (as ContactSystem's ProbeSeg for a static surface)
-      h.np = (int)pt.size();
-      h.pk.Fit(h.np);
-      for (int j = 0; j < h.np; j++)
-         h.pk[j] = pt[j];
-      if (feat != nullptr)   // (the feature read's pressed nodes and links, rest-frame points, as a static mesh's; the triangle read writes none)
-         HitNodes(h);
+      if (feature)
+         h.np = GroupStep::FeatHitSink().pk.n;
+      else
+      {
+         const std::vector<RubberContact::PeakTerm> &pt = RubberContact::PeakTerms();   // (as ContactSystem's ProbeSeg for a static surface)
+         h.np = (int)pt.size();
+         h.pk.Fit(h.np);
+         for (int j = 0; j < h.np; j++)
+            h.pk[j] = pt[j];
+      }
    }
    // contact identity 2a (contact identity step 2): the step-start entries at the rest-frame centre cr (the read's: GroupRestCentre at its trial) from the hit's patches and
    // passes (rs) over ids (held: a held set; null: every feature of its object o, the read's own: GroupHeldMesh, none when it is off): the one part entry code
@@ -469,6 +481,9 @@ public:
    virtual const CoreSurf::Object *GroupHeldMesh(int, bool /*round*/, double & /*rho*/) const { return nullptr; }
    virtual void GroupHeldColumns(int, const V3 & /*cr*/, const double * /*trial*/, const RubberContact::TubeProbe &, const std::vector<RubberContact::TubeProbe> &, double, GroupStep::Hit &,
                                  const std::vector<int> & /*held*/) const {}
+   // brief_wo2: a part's read frame set on the hit before its held read (Hit::fOn, fx, fy, fz at the trial: the frame the read turns its nodes' normals by, TurnNode);
+   // none (a slide mesh: a translation turns nothing): the hit's as it is
+   virtual void GroupHeldFrame(int /*surface*/, const double * /*trial*/, GroupStep::Hit &) const {}
    // contact identity 2a (contact identity step 2; GroupStep::Shape::StartEntries, HeldStartEntries): the step-start entries of a surface whose read writes none itself, from
    // the hit h at the ball's centre c (its patches and passes rs, its seg), the part's coordinates moved by trial as its read's: a slide mesh's (GroupSlideMesh) at its rest-frame
    // centre (GroupRestCentre) over its feature object while it is there (GroupHeldMesh at a round: none when off), SlideMesh::StartEntries; ids, held as PartStepEntries'

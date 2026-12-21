@@ -606,6 +606,70 @@ namespace GroupStep
          return *this;
       }
    };
+   // brief_wo (RoundCostDesign 5): the hit every feature read (a fixed surface's, a slide mesh's, a bat's, a hinge side's; full and held) writes its pressed nodes, pieces,
+   // patches and peaks into, in place (CoreSurf FeaturePressed, MergeBars); set by the caller around its read and cleared after it (null, a read with no hit: the thread's
+   // lists); o: the object the caller reads (null: the one its read takes); wrote: the read wrote them (valid until the sink is set again). A fault (FeatHitSinkFault): a
+   // setter finding it set, a read of another object finding it set, or a second write while set (a read nested in the caller's): the hit is not written by it
+   struct HitSink
+   {
+      Hit *h = nullptr;
+      const void *o = nullptr;
+      bool wrote = false;
+      RubberContact::PeakSink pk;   // brief_wo2: the read's peaks through the caller's slot (HitPeakAt or HitPassAt; pk.wrote: written, pk.n: the count)
+   };
+   inline HitSink &FeatHitSink() { thread_local HitSink s; return s; }
+   // the peak sink's slot from a list and a one-peak place (RubberContact::PeakSink::at, the one rule behind HitPeakAt and HitPassAt): k >= 0 the list's k-th (grown), -1 the one peak
+   template <class L> inline RubberContact::PeakTerm *PeakSlot(L &list, RubberContact::PeakTerm &one, const int k)
+   {
+      if (k < 0)
+         return &one;
+      list.Fit(k + 1);
+      return &list[k];
+   }
+   // a fixed surface's and a slide mesh's slot: the hit's peaks and one peak (h.pk, h.one; h.np the count)
+   inline RubberContact::PeakTerm *HitPeakAt(void *const obj, const int k)
+   {
+      Hit &h = *static_cast<Hit *>(obj);
+      return PeakSlot(h.pk, h.one, k);
+   }
+   // a bat's and a hinge side's slot: the hit's passes (h.pp, body frame; h.npp the count) and the thread's one peak (RubberContact::OnePeak, its TableHit's world turn reads it)
+   inline RubberContact::PeakTerm *HitPassAt(void *const obj, const int k)
+   {
+      Hit &h = *static_cast<Hit *>(obj);
+      return PeakSlot(h.pp, RubberContact::OnePeak(), k);
+   }
+   // a sink fault (DevelopmentRules 8, the net; target 0): counted (FeatHitSinkFaults, in the group stats' line) and told once per cause (one WARN and one on-screen notice,
+   // ContactSystem::NoticeRetired). The read's nodes, pieces and patches go to the thread's lists, not the hit: a fixed surface's tail takes them there (ProbeTail), a part's
+   // read loses them for that read (its hit's counts 0)
+   enum { kSinkSetWhileSet, kSinkOtherObject, kSinkSecondWrite, kSinkCauses };
+   inline std::atomic<long> &FeatHitSinkFaults() { static std::atomic<long> n { 0 }; return n; }
+   inline void FeatHitSinkFault(const int cause)
+   {
+      static std::atomic<long> byCause[kSinkCauses] {};
+      static const char *const what[kSinkCauses] = { "set while set", "a read of another object", "a second write while set" };
+      FeatHitSinkFaults().fetch_add(1);
+      if (byCause[cause].fetch_add(1) == 0)
+         ContactSystem::NoticeRetired(std::string("hit sink FAULT: ") + what[cause]
+                                      + " (counted: the group stats' sink faults; the read's nodes and patches went to the thread's lists: a fixed surface's tail took them, a part's read lost them)");
+   }
+   // sets the sink for a read into h, its peaks through the slot at (HitPeakAt, HitPassAt), the fault check first
+   inline void FeatHitSinkSet(Hit *const h, const void *const o, RubberContact::PeakTerm *(*const at)(void *, int))
+   {
+      HitSink &s = FeatHitSink();
+      if (s.h != nullptr)
+         FeatHitSinkFault(kSinkSetWhileSet);
+      s.h = h;
+      s.o = o;
+      s.wrote = false;
+      s.pk = RubberContact::PeakSink { at, h, 0, false };
+      RubberContact::PeakSinkNow() = &s.pk;
+   }
+   // the read made: the sink cleared (its wrote flags kept for the caller's tail)
+   inline void FeatHitSinkEnd()
+   {
+      FeatHitSink().h = nullptr;
+      RubberContact::PeakSinkNow() = nullptr;
+   }
    // a read not made yet (Hit's defaults), one for the program: a reset assigns it (operator= writes the same fields as from a new Hit, with no temporary of the inline lists built)
    inline const Hit kNone;
    // compact_contact's record of one item (Group::CompactBegin; its fields there): a fixed surface contact's or slide mesh's kept state (SurfaceState::held, owned there; the

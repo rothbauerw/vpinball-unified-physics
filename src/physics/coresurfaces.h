@@ -4079,22 +4079,18 @@ namespace CoreSurf
    }
    struct FeatPatch
    {
-      double delta = 0.0, grad = 1.0, reff = 0.0, reffFar = 0.0;
+      double delta = 0.0, grad = 1.0, reff = 0.0;
       V3 normal;
       int deep = -1;            // its deepest feature's id
-      int first = 0, count = 0; // its features: FeatAnswer::ids[first .. first + count)
       int deepNode = -1;        // piece 4: its deepest node (FeatAnswer::nodes)
    };
    struct FeatAnswer
    {
       bool overlap = false;
-      int peaks = 0;
-      double delta = 0.0, grad = 1.0, reff = 0.0, reffFar = 0.0;
+      double delta = 0.0, grad = 1.0, reff = 0.0;
       V3 normal;
       int deep = -1;
-      int within = 0;   // piece 3: the features within R of c this read took (from the ball's list or the tree)
       std::vector<FeatPatch> patches;
-      std::vector<int> ids;
       // piece 4: the read's nodes (pressed features, then the humps of pressed creases), each one's feature and patch (MergeBars' NodePatch; 0 every node for one patch; -1 none), the deepest
       std::vector<RubberContact::BarNode> nodes;
       std::vector<int> nodeFeat, nodePatch;
@@ -4328,14 +4324,12 @@ namespace CoreSurf
    inline void FeatAnswerClear(FeatAnswer &out)
    {
       out.overlap = false;
-      out.peaks = 0;
       out.delta = 0.0;   // piece 2b: no stale merged answer on a read that presses nothing
       out.grad = 1.0;
-      out.reff = out.reffFar = 0.0;
+      out.reff = 0.0;
       out.normal = V3();
       out.deep = -1;
       out.patches.clear();
-      out.ids.clear();
       out.nodes.clear();
       out.nodeFeat.clear();
       out.nodePatch.clear();
@@ -4699,8 +4693,7 @@ namespace CoreSurf
          nodes[(size_t)e.first].link = true;
       g_softCutReads.fetch_add(1, std::memory_order_relaxed);
    }
-   inline void FeatureReadTail(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, std::vector<RubberContact::BarNode> &nodes,
-                               const std::vector<int> &nodeFeat, const std::vector<std::pair<int, int>> &adj);
+   inline void FeatureReadTail(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out);
    // groove or curved feature i's nodes at c (FeatureRead's per-kind code for these kinds, the one copy, beside FeatTakeAt; P2a): a groove where it holds c (piece 5a); a curve's
    // ring spans where CurveRingAt (each touching span one node with its own term, its out.rings entry and its per-node ringDk / ringKtW / ringKtWg / ringDkg), else its node where
    // c's foot is on it and c inside its normal cone. Appended to the read's nodes and nodeFeat (the full read calls it for its grooves, then for its curves: the read's order)
@@ -5130,13 +5123,11 @@ namespace CoreSurf
       const Features &ft = o.feat;
       const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size(), GB = ft.GrooveBase(), CB = ft.CurveBase();
       FeatAnswerClear(out);
-      thread_local std::vector<int> found, regNode, nodeFeat;
-      thread_local std::vector<BarNode> nodes;
-      thread_local std::vector<std::pair<int, int>> adj;
+      thread_local std::vector<int> found, regNode;
+      std::vector<BarNode> &nodes = out.nodes;   // (the nodes, their features and links built in out's own lists, emptied by FeatAnswerClear: no copy)
+      std::vector<int> &nodeFeat = out.nodeFeat;
+      std::vector<std::pair<int, int>> &adj = out.adj;
       found.clear();
-      nodes.clear();
-      adj.clear();
-      nodeFeat.clear();
       if (list != nullptr)
       {
          for (const int i : *list)
@@ -5149,7 +5140,6 @@ namespace CoreSurf
       }
       else
          RubberContact::QueryTree(ft.nodes, ft.order, [&o](const int i, V3 &lo, V3 &hi) { FeatureBox(o, i, lo, hi); }, c, R * R, found);
-      out.within = (int)found.size();
       if (regNode.size() < (size_t)NR)
          regNode.resize(NR, -1);
       const auto addNode = [&](const int id, const BarNode &nd) {
@@ -5239,7 +5229,7 @@ namespace CoreSurf
          if (i < NR)
             regNode[i] = -1;
       SoftCutBeyondEnd(beyond, regNode);   // (soft_cut: a beyond region, if not among the found)
-      FeatureReadTail(o, c, R, rho, out, nodes, nodeFeat, adj);
+      FeatureReadTail(o, c, R, rho, out);
    }
    // the held read (heldplan 3c; brief_heldA2: the set taken once per cycle): FeatureRead over the held features only (held: id * 4 + role in the read's node order,
    // CoreSurf::HeldSetReach), each node with its own test (FeatTakeAt, the full read's per-kind code), a hump where both its regions press this round, then the full read's own
@@ -5275,13 +5265,10 @@ namespace CoreSurf
       const Features &ft = o.feat;
       const int NR = (int)ft.regions.size(), GB = ft.GrooveBase();
       FeatAnswerClear(out);
-      thread_local std::vector<int> regNode, nodeFeat;
-      thread_local std::vector<BarNode> nodes;
-      thread_local std::vector<std::pair<int, int>> adj;
-      nodes.clear();
-      adj.clear();
-      nodeFeat.clear();
-      out.within = (int)held.size();
+      thread_local std::vector<int> regNode;
+      std::vector<BarNode> &nodes = out.nodes;   // (as FeatureRead's: out's own lists)
+      std::vector<int> &nodeFeat = out.nodeFeat;
+      std::vector<std::pair<int, int>> &adj = out.adj;
       if (regNode.size() < (size_t)NR)
          regNode.resize(NR, -1);
       BarNode nd;
@@ -5368,12 +5355,15 @@ namespace CoreSurf
             edgeNode[(size_t)((h >> 2) - NR)] = -1;
       SoftCutBeyondEnd(beyond, regNode);   // (soft_cut: a beyond region not in the held list's regions)
       HeldPressing() = (int)nodes.size();
-      FeatureReadTail(o, c, R, rho, out, nodes, nodeFeat, adj);
+      FeatureReadTail(o, c, R, rho, out);
    }
    // FeatureRead's tail from its nodes (the full read's and the held read's): the deepest, the merge into peaks and patches (MergeBars, Finish), each patch's deepest
-   inline void FeatureReadTail(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out, std::vector<RubberContact::BarNode> &nodes,
-                               const std::vector<int> &nodeFeat, const std::vector<std::pair<int, int>> &adj)
+   // (the read's nodes, their features and the pressed links in out's own lists: out.nodes, nodeFeat, adj)
+   inline void FeatureReadTail(const Object &o, const V3 &c, const double R, const double rho, FeatAnswer &out)
    {
+      std::vector<RubberContact::BarNode> &nodes = out.nodes;
+      const std::vector<int> &nodeFeat = out.nodeFeat;
+      const std::vector<std::pair<int, int>> &adj = out.adj;
       if (o.softCut)   // (soft_cut: the pressed regions cut at their pressed creases, or sunk together: SoftCutNodes, once here for both reads; lead 29's placement)
          SoftCutNodes(o, c, R, nodes, nodeFeat, adj);
       thread_local std::vector<RubberContact::PatchSum> patches;
@@ -5381,24 +5371,21 @@ namespace CoreSurf
          return;
       out.overlap = true;
       const int top = RubberContact::DeepestNode(nodes);
-      out.nodes.assign(nodes.begin(), nodes.end());   // piece 4 (capacity reused)
-      out.nodeFeat.assign(nodeFeat.begin(), nodeFeat.end());
-      out.adj.assign(adj.begin(), adj.end());   // (contact identity 2b-1: the pressed links, before MergeBars)
       out.nodePatch.assign(nodes.size(), 0);
       out.top = top;
-      const auto probeOf = [&](const int x, double &delta, V3 &n, double &reff, double &reffFar) {
+      const auto probeOf = [&](const int x, double &delta, V3 &n, double &reff) {
          delta = nodes[x].d;
          n = nodes[x].n;
-         if (nodes[x].own >= 0)   // ring contact: the span's fade radius (brief_ringgrad 1: its kH, held per touch by the surface's held radius; reffFar R as before)
+         if (nodes[x].own >= 0)   // ring contact: the span's fade radius (brief_ringgrad 1: its kH, held per touch by the surface's held radius)
          {
             const double rs = RubberContact::OwnTerms()[(size_t)nodes[x].own].reff;
             reff = rs > 0.0 ? rs : R;
-            reffFar = R;
             return;
          }
+         double reffFar;   // (FeatReff's far radius: no reader here)
          reff = FeatReff(o, nodeFeat[x], c, c - n * (R - delta), n, R, rho, reffFar);
       };
-      probeOf(top, out.delta, out.normal, out.reff, out.reffFar);
+      probeOf(top, out.delta, out.normal, out.reff);
       out.grad = nodes[top].own >= 0 ? RubberContact::OwnTerms()[nodes[top].own].g : 1.0;   // (ring contact: its depth's gradient length)
       out.deep = nodeFeat[top];
       const auto onePatch = [&]() {
@@ -5407,23 +5394,17 @@ namespace CoreSurf
          p.normal = out.normal;
          p.grad = out.grad;
          p.reff = out.reff;
-         p.reffFar = out.reffFar;
          p.deep = out.deep;
-         p.first = 0;
-         p.count = (int)nodeFeat.size();
          p.deepNode = top;
-         out.ids.assign(nodeFeat.begin(), nodeFeat.end());
          out.patches.push_back(p);
       };
       if (nodes.size() < 2)
       {
-         out.peaks = 1;
          onePatch();
          return;
       }
       RubberContact::FoldSum sum;
-      out.peaks = RubberContact::MergeBars(nodes, adj, sum, &patches);
-      if (out.peaks <= 1)
+      if (RubberContact::MergeBars(nodes, adj, sum, &patches, RubberContact::PeakSinkNow()) <= 1)   // (brief_wo2: the caller's peak sink, if set)
       {
          onePatch();
          return;
@@ -5447,17 +5428,12 @@ namespace CoreSurf
          FeatPatch fp;
          fp.deepNode = patches[p].deep;
          RubberContact::TubeProbe q;
-         probeOf(patches[p].deep, q.delta, q.normal, fp.reff, fp.reffFar);
+         probeOf(patches[p].deep, q.delta, q.normal, fp.reff);
          patches[p].sum.Finish(q);
          fp.delta = q.delta;
          fp.normal = q.normal;
          fp.grad = q.grad;
          fp.deep = nodeFeat[patches[p].deep];
-         fp.first = (int)out.ids.size();
-         for (int x = 0; x < (int)nodes.size(); x++)
-            if (np[x] == p)
-               out.ids.push_back(nodeFeat[x]);
-         fp.count = (int)out.ids.size() - fp.first;
          out.patches.push_back(fp);
       }
    }

@@ -346,6 +346,15 @@ namespace BatPart
          const double cs = std::cos(phiM), sn = std::sin(phiM);
          return V3(cs * v.x - sn * v.y, sn * v.x + cs * v.y, v.z);
       }
+      // the read's frame as data (Hit::fOn): the body axes at the bat's angle phiM (TableHit's; brief_wo2: set before a read that writes the hit in place, TurnNode)
+      static void SetFrame(GroupStep::Hit &h, const double phiM)
+      {
+         const double cs = std::cos(phiM), sn = std::sin(phiM);
+         h.fOn = true;
+         h.fx = V3(cs, sn, 0.0);
+         h.fy = V3(-sn, cs, 0.0);
+         h.fz = V3(0.0, 0.0, 1.0);
+      }
       // the full read at c, the bat's coordinates moved by trial: FeatureProbeShared over this attempt's cycle list (gp.nearNow: its features, body-frame centre and room; none:
       // the table's tree), then the columns (TableHit). The thread's read state cleared first, as the hinge's ProbeTable. sf: the surface (0 the rubber, 1 the plastic top: Tab)
       void TableProbe(const int sf, const V3 &c, const double R, const double *const trial, GroupStep::Hit &h, const bool startPressed) const
@@ -355,28 +364,28 @@ namespace BatPart
          const V3 cb = IntoBody(c - TrialPivot(trial), phiM);
          RubberContact::BallSI b;
          b.R = R;
-         RubberContact::PeakTerms().clear();
-         RubberContact::OnePeak().s = 0.0;
-         RubberContact::OwnTerms().clear();
-         RubberContact::PatchPieces().Clear();
-         ContactList::PressedNodes().nodes.clear();
-         ContactList::PressedNodes().links.clear();
+         RubberContact::OnePeak().s = 0.0;   // (the one-peak slot TableHit reads, HitPassAt)
+         RubberContact::OwnTerms().clear();   // (the ring peaks' own Hessians TableHit turns)
          thread_local std::vector<RubberContact::TubeProbe> plist;   // (scratch kept per thread: capacity reused)
          const GroupStep::NearList *const nl = gp.nearNow;
          const std::vector<int> *const list = nl != nullptr ? &nl->ids : nullptr;
+         SetFrame(h, phiM);   // (brief_wo2: the read's nodes, pieces and patches written into h, its nodes turned by the frame set first; its peaks as the hit's passes)
+         GroupStep::FeatHitSinkSet(&h, &o, GroupStep::HitPassAt);
          const RubberContact::TubeProbe pr = CoreSurf::FeatureProbeShared(o, b, cb, 0.0, &plist, startPressed, list, list != nullptr ? nl->c0 : V3(), list != nullptr ? nl->r : 0.0);
-         TableHit(o, cb, phiM, pr, plist, R, h);
+         GroupStep::FeatHitSinkEnd();
+         TableHit(o, cb, phiM, pr, R, h, GroupStep::FeatHitSink().wrote);
          h.gapFloor = pr.gapFloor;   // (the read's 'not there': its gap's floor, as the static tail's)
       }
-      // the bat's columns after the one read (the hinge's TableHit, the bat's frame): from the read pr (body frame; pressed: the merged answer, its peaks in PeakTerms / OnePeak, own
+      // the bat's columns after the one read (the hinge's TableHit, the bat's frame): from the read pr (body frame; pressed: the merged answer, its peaks in h.pp / OnePeak, own
       // Hessians in OwnTerms; open: the nearest feature, seg -1 none) the world normal; the contact point pb = cb - n (R - D+ / 2) (body), r = its world image (p - P); the turn column
       // n . (w x r), w = (0, 0, dirSign), point speed w x r, spin w (ProbeRubber's slope: n . (w x r) does not change along n); the pivot column n . ex, point speed ex, no spin (a given
       // coordinate: no Hessian rows, brief_bat2a item 4); the read's frame as data (Hit::fOn: body axes, fp = pb) and its pressed nodes (HitNodes); the depth's Hessian on the centre Hw
       // (pressed: PeakHessian over the peaks turned to world, a ring peak's own M turned F M F^T; open: an edge's -(I - n n^T - t t^T) / r, its axis where the foot is inside it; a
       // region or a curve 0, as the hinge's region), the turning Hessian about z through P (TurnHess), NormalSlope, the turn column's tv (tw 0); its patches as the hinge's (brief_batcid:
       // each contact its own friction group); no step-start entries (its passes and seg kept in the Hit, the step start builds them). o: the surface's table (the rubber's or the plastic top's)
-      void TableHit(const CoreSurf::Object &o, const V3 &cb, const double phiM, const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &plist, const double R,
-                    GroupStep::Hit &h) const
+      // wrote: the read wrote the hit's nodes, pieces and patches in place (GroupStep::FeatHitSink, brief_wo2; its frame set first, SetFrame), so only the part's own rules
+      // run on them here; false (not pressed, or a sink fault): none. Its peaks: the read's passes in h.pp and its one peak in OnePeak (GroupStep::HitPassAt)
+      void TableHit(const CoreSurf::Object &o, const V3 &cb, const double phiM, const RubberContact::TubeProbe &pr, const double R, GroupStep::Hit &h, const bool wrote) const
       {
          const CoreSurf::Features &ft = o.feat;
          const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
@@ -402,27 +411,25 @@ namespace BatPart
          h.nc = 2;
          h.c[0].Set(BatGroup::Part::kPhi, h.n.Dot(vq), vq, wq);
          h.c[1].Set(BatGroup::Part::kPivot, h.n.x, V3(1.0, 0.0, 0.0), V3());
-         h.fOn = true;
-         h.fx = V3(cs, sn, 0.0);
-         h.fy = V3(-sn, cs, 0.0);
-         h.fz = V3(0.0, 0.0, 1.0);
+         SetFrame(h, phiM);
          h.fp = pb;
-         h.nn = h.nl = 0;
-         if (pressed)
-            HitNodes(h);
+         if (!wrote)   // (not pressed, or a sink fault: no nodes, no patches; the fault counted and shown, GroupStep::FeatHitSinkFault)
+            h.nn = h.nl = h.npat = h.npc = 0;
+         const GroupStep::HitSink &sk = GroupStep::FeatHitSink();   // (the read's passes, body frame, written by it into h.pp, the count in the sink: HitPassAt)
+         h.npp = pressed && sk.pk.wrote ? sk.pk.n : 0;   // no entries here; the read's passes and seg kept in the Hit (pp, pseg), the step start builds them (TableStartEntries)
+         h.pseg = pr.seg;
          double Hw[3][3] = {};
          bool hOn = false;
          if (pressed)
          {
-            const std::vector<RubberContact::PeakTerm> &pt = RubberContact::PeakTerms();
-            const RubberContact::PeakTerm &one = RubberContact::OnePeak();
+            const RubberContact::PeakTerm &one = RubberContact::OnePeak();   // (the read's one peak: HitPassAt's slot)
             const std::vector<RubberContact::OwnTerm> &ot = RubberContact::OwnTerms();
-            thread_local GroupStep::HitPeaks pkW;   // (scratch kept per thread: capacity reused)
-            int npk = (int)pt.size();
+            thread_local GroupStep::HitPeaks pkW;   // the passes turned to world for PeakHessian (a ring peak's own M too): a turn, not a copy (scratch kept per thread)
+            int npk = h.npp;
             pkW.Fit(std::max(npk, 1));
             pkW.nOwn = 0;
             for (int j = 0; j < npk; j++)
-               pkW[j] = pt[(size_t)j];
+               pkW[j] = h.pp[j];
             if (npk == 0 && one.s != 0.0)
                pkW[npk++] = one;
             const double F[3][3] = { { cs, -sn, 0.0 }, { sn, cs, 0.0 }, { 0.0, 0.0, 1.0 } };   // (body -> world)
@@ -510,57 +517,15 @@ namespace BatPart
             h.nh = 5;
          }
          // brief_batcid: its patches as the hinge's TableHit writes them (body frame: each pressed piece's depth, world normal, gradient and own feature geometry, FeatPieceGeo),
-         // so its contacts form at events and each is its own friction group (groupstep cidF); no wire map on a bat: the kind from the read's geometry (corner 2 when none)
-         const RubberContact::PatchPieceList &pl = RubberContact::PatchPieces();
-         h.npat = 0;
-         h.npc = 0;
-         if (pressed && !plist.empty() && pl.off.size() == plist.size() + 1)
+         // so its contacts form at events and each is its own friction group (groupstep cidF); no wire map on a bat: the kind from the read's geometry (the feature read gives every
+         // patch its own). Written by the read in place; the bat's own rules on them here
+         for (int p = 0; p < h.npat; p++)   // the world normal, no grip slopes, no normal slope
          {
-            const int npat = (int)plist.size(), m = (int)pl.id.size();
-            h.npat = npat;
-            h.pat.Fit(npat);
-            h.npc = m;
-            h.pc.Fit(m);
-            h.pd.Fit(m);
-            for (int j = 0; j < m; j++)
-            {
-               h.pc[j] = pl.id[(size_t)j];
-               h.pd[j] = pl.pd.size() == pl.id.size() ? pl.pd[(size_t)j] : RubberContact::PieceData();
-            }
-            for (int p = 0; p < npat; p++)
-            {
-               GroupStep::HitPatch &P = h.pat[p];
-               const RubberContact::TubeProbe &t = plist[(size_t)p];
-               P.p0 = pl.off[(size_t)p];
-               P.pn = pl.off[(size_t)p + 1] - pl.off[(size_t)p];
-               P.d = t.overlap ? t.delta : -1.0;
-               P.n = toW(t.normal);
-               P.grad = t.grad;
-               P.gk = 2;
-               P.ga = V3();
-               P.gb = V3();
-               P.gc = nullptr;
-               if (pl.geo.size() == plist.size())
-               {
-                  P.gk = pl.geo[(size_t)p].kind;
-                  P.ga = pl.geo[(size_t)p].a;
-                  P.gb = pl.geo[(size_t)p].b;
-                  P.gc = pl.geo[(size_t)p].cur;
-                  P.dnG = -1;
-               }
-               P.ktW = P.ktS = 0.0;
-               P.ktG = -1;
-            }
-         }
-         h.npp = 0;   // no entries here; the read's passes and seg kept in the Hit (pp, pseg), the step start builds them (TableStartEntries)
-         h.pseg = pr.seg;
-         if (pressed && pl.off.size() == plist.size() + 1)
-         {
-            const std::vector<RubberContact::PeakTerm> &pt = RubberContact::PeakTerms();
-            h.npp = (int)pt.size();
-            h.pp.Fit(h.npp);
-            for (int j = 0; j < h.npp; j++)
-               h.pp[j] = pt[(size_t)j];
+            GroupStep::HitPatch &P = h.pat[p];
+            P.n = toW(P.n);
+            P.dnG = -1;
+            P.ktW = P.ktS = 0.0;
+            P.ktG = -1;
          }
       }
       // the finder's gap (Probe(c)): the table's nearest piece where the bat is now (FeatureNearest over every piece, the push-out's NearestOne), its law's radius (FeatReff)
@@ -931,8 +896,9 @@ namespace BatPart
       void GroupHeldColumns(const int sf, const V3 &cr, const double *const trial, const RubberContact::TubeProbe &pr, const std::vector<RubberContact::TubeProbe> &plist, const double R,
                             GroupStep::Hit &h, const std::vector<int> &held) const override
       {
-         TableHit(Tab(sf), cr, TrialAngle(trial), pr, plist, R, h);
+         TableHit(Tab(sf), cr, TrialAngle(trial), pr, R, h, GroupStep::FeatHitSink().wrote);   // (brief_wo2: the held read just made wrote the hit in place)
       }
+      void GroupHeldFrame(int, const double *const trial, GroupStep::Hit &h) const override { SetFrame(h, TrialAngle(trial)); }   // (brief_wo2: its frame first; TableHit takes the written hit)
       bool GroupHeldWire(int) const override { return TableOn(); }
       // entries_one_place (piece S2): the surface's step-start entries from the Hit: TableHit's entry code (PartStepEntries in the bat's frame at the trial's angle and pivot,
       // column 0 the turn about body z) from the Hit's pieces and the read's passes and seg (rs, seg) over ids (held: a held set); a marked surface builds none. bat_table 0: none here
