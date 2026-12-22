@@ -64,7 +64,7 @@ Two ways of finding minima, shared by all kinds:
 | Auto plunger fork tines (autoplunger.h:160-171) | spheres, closed form | unchanged | one minimum each (each tine its own surface, autoplungerhost.h:174) |
 | Flipper bat rubber (batgroup.h:178-193, RC:239-252, Outline::NearestPoint RC:148) | convex 2D outline extruded, z clamped, closed form | unchanged | one minimum (convex) |
 | Turntable disc (discgroup.h:175-234) | solid cylinder, closed form | unchanged | one minimum (convex); its edge gap crossed like a seam between two objects |
-| Gate, spinner, wire switch (hingegroup.h:98-214 nearest wire; hinge_piece_sum ProbeTerms hingegroup.h:343-456; wire shapes wireshape.h:135-214; plates gategroup.h:67-112) | capsule chains + plate triangles; union of terms with joint weights (default on, contactsettings.h:51) | the same pieces in the part's frame | piece graph over capsules, joints and plate triangles; the union's joint term "-(deg - 1) U(joint)" is the level form's pass (p6check 2) and is replaced by it |
+| Gate, spinner, wire switch (hingegroup.h:98-214 nearest wire; hinge_piece_sum ProbeTerms hingegroup.h:343-456, deleted 2026-12-13 in 79785e5dc; wire shapes wireshape.h:135-214; plates gategroup.h:67-112) | capsule chains + plate triangles; union of terms with joint weights (default on, contactsettings.h:51) | the same pieces in the part's frame | piece graph over capsules, joints and plate triangles; the union's joint term "-(deg - 1) U(joint)" is the level form's pass (p6check 2) and is replaced by it |
 | Stand-up face (standupface.h:330-339), drop target (droptargetsimple.h:332-341) | SlideMesh CMP:110-208: triangle mesh in the rest frame, patches, peaks, per-patch zero, link windows | the same mesh in the rest frame | piece graph, as a static mesh (the shared mesh read) |
 | Kicker arm (kickerarm.h:9-24) | no surface: the carried ball is a held ball of infinite mass, others meet it by the ball-pair law | unchanged | ball pair |
 | None / opto zones (nonezones.h) | no force | unchanged | none |
@@ -269,7 +269,7 @@ and stays the reference (R3) until the core is accepted.
 The 6.1-6.4 text below is the pre-core plan (2026-12-03), kept for its file:line lists.
 
 6.1 Setting: [Contact] pressing_contacts (default 1 while tested; 0 = today's path), beside compact_contact (contactsettings.cpp:153, contactsettings.h:56,
-   GS Settings beside compactContact GS:567-569), written to the log, reloaded like its neighbours (MS 2g). On 1 the keys hinge_piece_sum and compact_contact are
+   GS Settings beside compactContact GS:567-569), written to the log, reloaded like its neighbours (MS 2g). On 1 the keys hinge_piece_sum (retired 2026-12-13, 79785e5dc) and compact_contact are
    not read (their work is P6's). When accepted: the 0 path is deleted (DevelopmentRules 6) and the two keys join the retired list (contactsettings.cpp:39).
 6.2 New or rewritten (one shared code for every kind):
    - RC: one "pressing minima" read for piece graphs (meshes, tubes, profiles, hinge pieces), built from today's ClosestOnTriangle (RC:763), ProbeTube's segment part
@@ -295,6 +295,7 @@ The 6.1-6.4 text below is the pre-core plan (2026-12-03), kept for its file:line
    - Union terms: ProbeTerms and TermPatches (hingegroup.h:343-456, 496-560), HitTerm / HitTerms (GS:208-224), term energy (GS:1232-1240), frozen-frame terms
      (GS:2370-2393), term arrival (GS:3423-3434), the term rows (GS:7750-7764 and the term branches in 8480-8784), CS:2926-2928, 3708, 3777; the setting
      hinge_piece_sum (contactsettings.h:51) and the nearest-wire default path (hingegroup.h:98-214, its deepest-wire loop 134-152).
+     DONE 2026-12-13 for the wire terms (79785e5dc: union terms, term rows, term arrival, nearest-wire path and hinge_piece_sum deleted).
    - Peaks as a separate Hit list and push-average's one-peak record: folded into the contact list (GS:225, 321; RC:1375-1395 stay as the contact's slope terms).
    - Cut B (RC:2291-2340 region) and StepPieces' own lookup (CSH:1886-2237: replaced by the minima pass at the step start).
 6.4 Kept: Elastic and the law (GS:1263; RC ContactCore RC:299), PatchMeans (GS:1511), the level-form arithmetic (FoldSum RC:484, MergeBars' ordering and union),

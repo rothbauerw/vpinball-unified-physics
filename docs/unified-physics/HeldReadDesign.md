@@ -221,6 +221,16 @@ play identical, trap 112 digits only; snapshot 0; cost not above today's.
   column plus given columns (the pivot's rate in the slip). Shared fix found there: d1's slope on a turning column used the mid read's point speed; now the end centre's
   (li and the q-q entry read it too; hinges take the same branch). Gates on 4934f88e3: bat per-contact check 0 overs; book within 2 uJ; no gain warning; compact / snapshot 0.
   Open: cost (COST CUTS above); rounded plastic edges (curve rounding now on the branch, 9ab3fd85a).
+  ENTRIES (lead 36, 2026-12-15, with the user; [code] at 28e2b1c8c, not measured; runs/2026-12-15-lead36/log.md): the step-start list (Hit::en) is read in one place, the
+  step rule at each step's start (groupstep.h 7103; a cycle holds one step at rest, several in a hit or while a part moves). Built: fixed meshes once per step (EntriesOf,
+  contactsystem.cpp 2602), stand-ups / drop targets once per step (SlideMesh::StartEntries); hinge sides (gates, spinners, wire switches; hingegroup.h 440) and the bat
+  (contactbatpart.h 559) inside every read (TableHit: end, mid, each Newton round), only the step start's used: not one shared path. Jets, plunger, disc, bands, ball pairs:
+  none. Why a list exists (runs/2026-11-22-ringcap design_v1.md:9, design.md:59): a second nearest point appears only at an inside corner (without the list a 1 ms step went
+  through the far face 4 of 4 starts; a convex cylinder needed it 0 of 200 states). User 12-15: the pieces are shape-only, so define them at load, not rebuilt. Next (user to
+  approve the write-up): one shared rule for every part: inside corners marked at load (Q3); the list built only for those, once per step, in the shared step-start code;
+  hinge and bat reads write none. A bat surface has no inside corner (the rubber-to-top step spans two surfaces, each its own contact and gap). Open: fine meshes, where a
+  ball spans many faces (neighbours alone are not enough). Reply to the user: 2-4 short direct points, no padding (user 12-15).
+  The rule's write-up: StepListDesign.md (lead 37, 2026-12-15; in review with the user).
   P4 jet skirt and ring, button cap, plunger and autoplunger tips (the star-tip check first).  P5 disc and turntable, cord
   posts, plate tube.  P6 the remaining refusals (event mode, the record rules of section 1).
 

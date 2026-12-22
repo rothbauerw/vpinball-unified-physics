@@ -134,3 +134,14 @@ Offline measurements (runs/2026-11-12-kicker-cup, results_handmade.txt; one cont
  e. Events: Hit and Unhit from the held test (F 6), queued with their time and fired after the step, as trigger None zones do (trigger.cpp CycleEnd); no script runs inside
     the step. A destroyed ball is dropped from the queue (BallGone).
  f. Stock counter: the kicker is out of AllowedStock; any stock use by a kicker on the unified engine fails the driver run.
+
+Sys7 cup as drawn (lead 27, AGREED with the user 2026-12-13; runs/2026-12-11-cup-cost cupfit.md, cupP1.md, cupP2plan.md)
+ a. Why: the polar sample in kickerCupSys7.h is centred 1.38 mm off the drawn seat, so its faces fold both ways and fit no shape; one resting
+    ball costs 105 us per contact cycle on ~57 faces. The cup is read from declared shapes measured on the drawing instead.
+ b. Shapes: the seat is a sphere R 13.4725 mm, 21.5 um smaller than the ball, so the ball rests on its rounded lip (a torus, tube 0.55 mm,
+    read as a ring on its centre circle with R + 0.55: the one new term); the open centre hole's rim and the slot edges as circle edges;
+    the two bracket ears (flat faces) and the kicker arm's tip (a cylinder, fixed: there is no moving arm part) included. The seat sphere
+    and the shelf are not read: the lip and ears hold the ball at any depth; the seat would join only past a 31.6 um press (real presses
+    5-22 um, inferred), so leaving it out only softens a very hard press. No notice. c. Rest (declared shapes, with ears): ball bottom 10.774 mm deep; switch close keeps the rule rest less 0.5 mm (10.27 mm); arm radius 17.124.
+ d. Pieces behind [Contact] cup_shapes (default 1 while tested): A builder + lip term (per-contact check); B kicker hand-over (rest within
+    0.01 mm of 10.774, push-back signs as cupP1 3, held read 0 misses); C cost vs 105 us, Gorgar MB, to-do 77 gone; D polar sample deleted.

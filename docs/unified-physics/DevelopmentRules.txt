@@ -22,6 +22,8 @@ Set by the project owner. They apply to every change, by a person or an assistan
    Fix the general rule and grep for every other place with the same special case. A fix is done when it passes, with numeric pass/fail, not when one scene looks right:
    the accuracy bench (750 real hits against a 1 us reference, TestingPlaybook section 3), the stress set of each part it touches (rule 10), and its cost against rule 5 in a focused
    driver run. When the performance tests exist (to-do N10, docs/unified-physics/TestMatrixDesign.txt) they replace the focused run. Say which checks were run.
+   Reuse, never copy (user 2026-12-18): code that does what existing code does calls or shares that code; a second copy of a function or a pattern is a fault, rejected
+   at the coder's plan. Every brief says so.
 
 4. RUNS
    Group several changes before a full regression; the user decides when a matrix is run. Timing and event-timing tests run focused (run.ps1 -Focused) and the user is told first so the machine is idle.
@@ -48,8 +50,9 @@ Set by the project owner. They apply to every change, by a person or an assistan
    Nothing is committed or pushed until the user says so. Convention differences from stock VPX are stated and documented.
    One switch, in one place, chooses the engine (user, 2026-11-21): [Features] unified = 0 runs stock and only stock; 1 bypasses stock entirely. On the unified
    engine no setting falls back to stock; a setting may only choose between unified models. Everything on the unified engine on 2026-11-21 is accepted.
-   New work goes behind an ini setting, on by default while it is tested; 0 gives the old (unified) path unchanged. Once the user accepts the new path, the old path and its
-   setting are deleted after the code is committed (the change log names that commit); ask first only if removal is high risk or later A/B tests need it.
+   While new work is built and tested it may carry a temporary test switch (an environment variable marked TEMP; on = the new path, off = the old path) for on / off
+   comparisons in the same exe. The switch and the old path are removed before the commit, so nothing is left to delete afterwards. An ini setting is added only where
+   the user wants a lasting choice between models (user 2026-12-18: rules are there to help).
    A dropped idea's code and setting are deleted. Private source copies only for offline test programs.
    Work the user states is added to the to-do at once, and the lead says where it went (user, 2026-11-21). An item a lead finds is added only after the user says
    whether to add it and where it goes in the priority (user, 2026-11-07); until then it waits in the lead log. The to-do list is the single source of open work.

@@ -195,6 +195,8 @@ e. Every test run writes its pass/fail report to disk the day it runs.
   on-circle test (1e-12 m) took a face crossing 73 nm past a plate corner's top as on it, with a heading error of d / r (1.7e-5 rad) that the corner's 1e-9 rad
   test rejected: no path, a halved step (runs/2026-12-08-tt4/banddiag.md). Two hand-picked tolerances that never met. Catches it: the offline sweep of the
   engine's own header through the window (sweep_bf.cpp); each margin derived from the other's error (bandpath.h, band_corner_margin).
+- A brief's "one run at a time" did not stop runners: timing runs were started two at once three times in one day (2026-12-19). Catches it: bench.ps1 -Timing
+  (refuses to start beside another VPX, reports timing=clean or OVERLAP); every timing brief uses it.
 Each trap names the test that now catches it ("none yet" until one exists); the older entries above get theirs as they are reviewed.
 
 

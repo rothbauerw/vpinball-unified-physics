@@ -210,6 +210,37 @@ Facts: runs/2026-12-17-lead38/p2read.md (code read of a1f9ffe0b); groupstep.h 68
     Already known for P2b (p2read.md, p2.md): a piece's bound needs the ball centre and part pose at its measure; parts expose only moves (CoordInfo, groupstep.h 1275),
     no pose and no largest-lever form (PathMotion is R-limited): both are per-kind work to design first.
 
+## 15. Build plan to finish section 8 (lead 38, 2026-12-18; for the next lead; each build: the goal of 8.1 is the test)
+Every build: a managed coder (M1: every place that measures or reads, each marked 'already known? needed?', before any code; M2 after the first MV, S, Schk runs; the
+coder stops and asks where the design cannot be built; the lead reads the diff during the run). Gate: carry / kept / piece checks 0 (VPX_CARRY_CHECK), snapshot 0 (MV, SU),
+750-hit bench, a timing pair against the last commit (alternating, idle machine), the code's net line count; a TEMP test switch (DevelopmentRules 6 as changed 2026-12-18)
+for on / off in the same exe, removed before the commit; a 1-float-step drift is known (trap 112, no proof build);
+any other path difference traced to its cause before the commit.
+B1 DONE: committed 8c5761b44 (user OK 2026-12-18; runs/2026-12-18-lead39: b1.md, b1c.md, own.md, timing3.md, benchown.md, commit_b1.txt). Byte-equal; stress contact -4 %.
+   Built as below, plus: the setup read decides touching by the bound first and a setup read made becomes the kept gap; the touch check's end measures kept only for a fixed
+   surface (SurfaceState::endKept); per-piece records used in place (Item::pk); one owner type Owned<T> for the kept records.
+B1 Cycle start (8.5), changed with the user 2026-12-18 (lead 39, code read of 116b851e8):
+   - One rule at every step: a cycle's first step takes the same bound / exact distance / full read path as every other step. Today an untouched item with its kept gap
+     standing gets a full read there only because no step was accepted yet (KeptElig takes kNotRead / kCompact, not kNoAccept): 'none kept (new row, not written)' MV 69296,
+     S 731181, SG 333362, SU 17999 (s8f logs) [inf: ~0.7-0.8 % of contact time]. A ball or part moved between cycles (the script) needs no case: the bound subtracts the
+     actual move in the surface's frame; a reload or a changed face set drops the kept values (as today).
+   - Nothing measured at a cycle's last step's end (EndGaps stays off there): the next cycle's reach is set at its start and the script runs between; each piece is
+     measured once, at the next cycle's first step, only if needed. The touch check's end measures at that last step are carried in the kept read (not measured again).
+   - Section 14 item 4 DROPPED: a local hit's group is the one ball or pair it moves (no parts, gs 4573 / 4799), an energy step moves every ball: the whole carry is
+     what moved. Item 5 kept: the event-mode cycle end clears keptGap's gMin and gC.
+   - One function measures a written item's entries: StartEntries (every kind, at a step's end and at a cycle's first step). HeldEntries / HeldStartEntries (a pressed
+     fixed surface or slide mesh at a cycle's first step only, cycFresh) deleted: same pieces (the cycle's one list, 9b), second code. A path change is a finding, traced.
+B2 DROPPED (user 2026-12-18, lead 39): the accepted Eval's reads already carry; 'other exit' 0 in MV, S, SG, SU (s8f logs); the two exits that put x back read again at x
+   (line search, noise stop: 0 in all four). The end's remaining full reads (S 1880) can only be a skirt, a cord band (B3) or a ball pair (not in the plan, 11e).
+93 DONE: committed a933ec080 (user OK 2026-12-18): every fault was a gate or wire switch solved through its stop before the stop search cut the step; the range check
+   now skips a move past a stop (runs/2026-12-18-lead39: t93.md, f93.md). Was: after B1 (user 2026-12-18): to-do 93, a part ending a step beyond its cycle range (the reach bound B1 and B3 rest on): MV 6, S 8 per run (remade_part_range, s8f);
+   in the user's Gorgar play 12-18 ('reach bound fault' notice). Traced to the part and the bound's missing term, then fixed.
+B3 skirt DONE: committed 162254146 (user OK 2026-12-18): skirt and ring give their frames (GroupKeptFrame); byte-equal; 138 cycle-first full reads per bumper drive -> per piece
+   (runs/2026-12-18-lead39/b3s.md). Cord bands next.
+B3 Jet bumper skirt and cord bands (no frame today; for the one shared path, not for time): design first with the user (the skirt's size moves; a cord's spans change
+   shape), then the build. The stage profile (VPX_CONTACT_PROFILE / EVAL_PROF, no build) runs while B3 is designed; it chooses the work after B3 (12 item 4).
+Open for the user (not in any build until decided): one rule for a pressed item's entries (always its list; today the held set at a cycle's start, s8b.md finding B).
+
 ## 14. Section 8 status (lead 38, 2026-12-18; committed with the user's OK, runs/2026-12-17-lead38: s8d.md, snapfix.md, timing2.md, pathdiff.md, commit_s8.txt)
 Built: per-piece kept gaps (fixed surfaces; bat, hinge sides, drop target, stand-up in their frames; button, plunger, autoplunger, disc as one piece); gaps measured at a
 solve's end and carried, a step's start inside a cycle measures nothing; untouched items skipped by the bound; lean read in the solver's reads; one read per step for parts.

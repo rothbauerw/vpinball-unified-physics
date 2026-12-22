@@ -20,7 +20,7 @@ No dates, no "learned", no superseded text. What a test is for, its cap and hand
 - Folder `runs\2026-10-31-real-bench` (README.md, RESULTS.md). Run from PowerShell or a script file, never Bash with `C:\...` paths (it strips the backslashes):
   `powershell -ExecutionPolicy Bypass -File runs\2026-10-31-real-bench\bench.ps1 -Name x -Table <full> -Ini <full> -Drive <full> -Dir <run folder>` (default `-Exe` is `main_exe\VPXBench_BGFX64.exe`;
   bench.ps1 refuses it when it is older than the branch's BGFX build: run `python bench_snapshot.py`).
-  Options: `-Trace 1`, `-Vbs file`, `-StopMs N` (engine time = drive t + 3003), `-PreRollMs N` (default 3000). Output: `run_x\out\balls.csv, report.txt, cycles.csv, done.txt`, `run_x\vpinball.log`.
+  Options: `-Trace 1`, `-Vbs file`, `-StopMs N` (engine time = drive t + 3003), `-PreRollMs N` (default 3000), `-Timing` (timed). Output: `run_x\out\balls.csv, report.txt, cycles.csv, done.txt`, `run_x\vpinball.log`.
 - The `VPXBench_*` name keeps run.ps1 and wait loops from taking it for a VPX. Many runs at once is fine, except on a table new to `runs\_tables`: run one first (the first runs race on INDEX.csv).
 - Confirm a run started: the log says `Test driver: N actions` with N above 0. Cost on vs off: compare work counts (VPX_GROUP_STATS, finder totals), not wall time.
 - **Patch not in the branch**: a reusable worktree per lead, `C:\Pinball\VPX-Physics\wt-bench` or `wt-bench-2` (own `build-bgfx`, incremental). Claim it first: read
@@ -31,7 +31,7 @@ No dates, no "learned", no superseded text. What a test is for, its cap and hand
   drop targets (they fall per frame), ROM tables. A pile with address-order splits (Gorgar pile) does not repeat on the bench, nor in VPX.
 
 ## 4. VPX driver run
-- `runs\2026-10-09-slow-contact\run.ps1` with `-Drive`, every path full (a run with no driver says why with `-NoDriver "<reason>"`); command and options: BenchTools.md.
+- `runs\2026-10-09-slow-contact\run.ps1` with `-Drive` (a file in `VPX-Physics\drives`), every path full (a run with no driver says why with `-NoDriver "<reason>"`); command and options: BenchTools.md.
 - Behaviour runs are unfocused (run.ps1 sets VPX_PLAY_UNFOCUSED=1, which also turns off the anti-hung time skip). Cost runs: `-Focused -Timing` (prefs\stress-timing: vsync off, 144 fps cap); tell the user first so the machine is idle.
 - run.ps1 writes `[Features] unified = <VPX_UNIFIED, default 1>` into the run's ini and points VPX_PHYSICS_INI at it. Check every run: the ini has one `[Features]`, the log says `loaded from` (not `wrote default settings`) and `unified engine on`.
 - Never copy a table: run.ps1 plays `runs\_tables\<hash>.vpx` itself; a -Vbs or bench run links it as t.vpx (a full link limit adds `<hash>-2.vpx`). Never save these in the editor.

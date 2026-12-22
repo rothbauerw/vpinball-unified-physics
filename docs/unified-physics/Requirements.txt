@@ -322,6 +322,8 @@ J. TOUCH PREDICTION (to-do 1.52; all items AGREED with the user 2026-11-23; draf
 6. Moving surfaces: the prediction uses the surface point's own speed and acceleration.
 7. A settling ball (ever smaller bounces) comes to rest and never turns into an endless chain of touches.
 8. Accuracy: the ball's path after a touch stays within the accuracy bench's limit (750 real hits, under 1 mm at the next contact).
+9. What a touch is (AGREED with the user 2026-12-20, with section O): the ball starting to press a new place, another object or a second place on the same
+   object (O2); the press sliding across a face, edge, corner or seam is never a touch (O1).
 
 K. LONG STEPS THROUGH CONTACTS (to-do 1.55; all items AGREED with the user 2026-11-30; draft and discussion runs/2026-11-23-long-step/requirements.md, notes.md)
 1. Worst cycle: a ball hitting, pushed by or resting on anything costs at most about 2 group steps per 1 ms cycle, whatever the contact's stiffness or the part's mass.
@@ -340,7 +342,7 @@ K. LONG STEPS THROUGH CONTACTS (to-do 1.55; all items AGREED with the user 2026-
 L. STATIC SURFACES (to-do 1.64; all items AGREED with the user 2026-12-07; design StaticSurfaceDesign.md)
 1. Built once: a static mesh's contact geometry (its flat regions, their real edges and corners, any exact curved surface) is made at load.
 2. Read by feature: in play a read measures the ball against features, not triangles; its cost does not grow with how finely a flat region is triangulated.
-3. One feature, one contact: a feature has a stable identity from step to step and cycle to cycle; its friction stretch and roll angles belong to it.
+3. REPLACED by O1 (user 2026-12-20): One feature, one contact: a feature has a stable identity from step to step and cycle to cycle; its friction stretch and roll angles belong to it.
 4. Same law and solver: ContactCore and the group step are unchanged; only the geometry they are given changes.
 5. Exact shapes the engine makes: playfield cuts (groove, kicker holes, slots) keep their exact curved surfaces.
 6. Same physics: flat faces, convex edges and corners give today's law (paper check); the groove gets its true one-point contact.
@@ -353,3 +355,34 @@ Author curves (AGREED with the user 2026-12-09; StaticSurfaceDesign 12.2):
 12. Rounded bends: what no shape fits keeps its faces, each remaining bend rounded so one face blends into the next.
 13. One path: fixed meshes, translating meshes and the jet bumper's base and cap take the same build and read.
 14. Ball-scale meshes: at load each mesh is reduced to the surface a ball can feel; work per ball never grows with mesh detail; the cut-off comes from the ball.
+
+M. GRIP AND SLIP IN THE STEP'S SOLVE (to-do 1.68; all items AGREED with the user 2026-12-09; design KinkDesign.md)
+1. No halving at a kink: a step whose answer exists is solved at its length, never halved because a move crossed a grip / slip or other limit kink.
+2. Same forces: the law's forces are unchanged, except the slip force, which opposes the slip itself (Coulomb; never adds energy); grip never exceeds mu N, except a contact held on grip after a back-crossing in the same step, trimmed at the step's end and counted.
+3. One rule (the edge stop, at most one switch per contact per step, the first guess included) for every limit kink (grip / slip, rolling and twist limits), every contact kind and part; opening and closing stay with touch prediction and the law's own separation.
+4. Mode from the law: each contact starts a step in the mode it ended the last one in (a new contact: from the law at the step's start); inside the step it changes only where its force reaches its bend, as the law says, at most once.
+5. Energy by construction: grip makes none, slip only removes; the stretch above mu N at grip -> slip is a loss; the energy book and its 1 uJ check unchanged.
+6. Cost: rounds per step no higher than today on Gorgar, stress and turn table test 4, fewer halvings; the edge test once per contact per round; measured by work counts.
+
+N. A STIFF CONTACT MODE ON A LONG STEP (core item F4, with to-do 1.68; all items AGREED with the user 2026-12-09; design StiffModeDesign.md)
+1. Settles like the real contact: a contact mode the step does not resolve dies out within a few steps, as on the 1 us reference; its slip and squash rate are never carried or flipped from step to step.
+2. No lag: motion the step resolves (flight, rolling, sliding, a part's swing, a slow push) keeps today's accuracy; its error falls with the step as today's does (about 4x per halved step), never a lag that grows with the step.
+3. Same law: the contact's forces are unchanged; only how the step treats a mode it does not resolve changes; no damping added to the law.
+4. Energy by construction: only the unresolved mode's energy is removed, booked as the contact's own damping loss; the energy book and its 1 uJ check unchanged.
+5. One rule for every contact and part, on every step length; no threshold on the step against the mode, no case per source; hits on the hit clock give today's result (750-hit bench unchanged).
+6. Cost: the fix exists to cut cost (user 2026-12-09): rounds per step lower than today on Gorgar, stress and turn table test 4; machinery that adds cost with no measured benefit is not the right solution.
+
+O. FOLLOWING WHAT THE BALL TOUCHES (all items AGREED with the user 2026-12-20; draft runs/2026-12-20-lead41/req_follow.md; requirements only, no design)
+1. How a surface is divided into faces, edges, corners and seams has no effect on the ball: rolling, sliding or resting across a seam or a join, its push, grip
+   and spin carry on as on one unbroken surface of the same shape: no jump, no lost grip, no extra force.
+2. Where the ball presses an object at several places at once (a crease, a valley, a cup, a hole's lip all round), each place pushes and grips as the real
+   material there does; nothing pushes or grips where there is no material.
+3. Exact: at every moment the ball's push and grip are what the object's real surface gives at that ball position (to float rounding): no touch missed, none
+   invented, nothing felt through or past a surface.
+4. Every object a ball touches: meshes as drawn, author curves, rubbers, bumpers, the flipper, gates, targets; fixed and moving.
+5. Cost, judged by the project's goal only (DevelopmentRules 5): the frame rate holding on an i5-10400 / Ryzen 5 3600 class processor in the worst frames (piles,
+   the moments after hits, many balls), never by an average or by one stage's own figure. Following what the ball touches costs in proportion to what it
+   touches, not to how many pieces are near it.
+6. Where two pressed places run together into one (a valley flattening out) or one parts into two, push and grip change smoothly: no jump, no lost grip.
+7. Same behaviour as today's model: the dent law and the material values are not changed by this work; outcomes stay within the accuracy bench's limit.
+Waiting (user 2026-12-20: speed first): one part drawn as one mesh or several gives the same ball behaviour.

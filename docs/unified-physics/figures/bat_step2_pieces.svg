@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 620" font-family="Segoe UI, Arial, sans-serif" font-size="13">
+  <!-- Flipper bat step 2 pieces (lead 32, 2026-12-14): section across a flat side, and the plan view. Heights PartData R1 / R1b; inset = [Flippers] rubber_thickness_mm 3.2;
+       Gorgar outline rb 11.2, re 6.2, Lc 61.5 mm. Drawn at the user's request ('draw it') when the piece count (rubber 8, plastic 9) was unclear. -->
+  <rect width="1100" height="620" fill="#ffffff"/>
+  <text x="20" y="28" font-size="17" font-weight="bold">Flipper bat, step 2: the pieces the read uses</text>
+
+  <!-- SECTION A: px = 330 + 10 x (x mm, + = outward from the rubber face), py = 530 - 10 z (z mm above the playfield) -->
+  <text x="20" y="54" font-size="15" font-weight="bold">Section A: a cut across one flat side (10 px = 1 mm)</text>
+  <line x1="20" y1="530" x2="700" y2="530" stroke="#444" stroke-width="2"/>
+  <text x="590" y="548" fill="#444">playfield (z = 0)</text>
+  <polygon points="20,526 298,526 298,285 20,285" fill="#f6d9b8"/>
+  <rect x="298" y="326.8" width="32" height="111.8" fill="#bcd3f0"/>
+
+  <!-- read surfaces (lines) and edges (dots) -->
+  <line x1="330" y1="438.6" x2="330" y2="326.8" stroke="#1f5fbf" stroke-width="5"/>
+  <line x1="298" y1="326.8" x2="298" y2="285" stroke="#999" stroke-width="2" stroke-dasharray="4,3"/>
+  <line x1="20" y1="285" x2="298" y2="285" stroke="#d2691e" stroke-width="5"/>
+  <line x1="298" y1="326.8" x2="330" y2="326.8" stroke="#777" stroke-width="2" stroke-dasharray="4,3"/>
+  <circle cx="330" cy="326.8" r="6" fill="#1f5fbf"/>
+  <circle cx="298" cy="285" r="6" fill="#d2691e"/>
+  <circle cx="330" cy="438.6" r="5" fill="#fff" stroke="#999" stroke-width="2"/>
+
+  <!-- labels with leaders, left column -->
+  <text x="30" y="215" fill="#d2691e" font-weight="bold">plastic top edge (dot)</text><line x1="185" y1="212" x2="294" y2="281" stroke="#d2691e"/>
+  <text x="30" y="278" fill="#d2691e" font-weight="bold">top face, 24.5 mm (line)</text>
+  <text x="30" y="308" fill="#999">plastic side: not read (the rubber top edge is hit first)</text><line x1="262" y1="304" x2="294" y2="304" stroke="#999"/>
+  <text x="30" y="335" fill="#777">ledge 3.2 mm: not reachable, not read</text><line x1="262" y1="331" x2="312" y2="328" stroke="#777"/>
+  <text x="30" y="362" fill="#1f5fbf" font-weight="bold">rubber top edge (dot)</text><line x1="172" y1="358" x2="326" y2="330" stroke="#1f5fbf"/>
+  <text x="30" y="392" fill="#1f5fbf" font-weight="bold">rubber side (line)</text><line x1="150" y1="388" x2="326" y2="388" stroke="#1f5fbf"/>
+  <text x="30" y="445" fill="#999">rubber bottom edge: dropped</text><line x1="210" y1="441" x2="324" y2="439" stroke="#999"/>
+  <text x="30" y="478" fill="#999">plastic below the rubber: never reached, not read</text>
+  <text x="30" y="512" fill="#8a5a20">orange fill: plastic bat      blue fill: rubber</text>
+
+  <!-- ball 1 rolling: centre (13.49, 13.49), r 13.49 -->
+  <circle cx="464.9" cy="395.1" r="134.9" fill="none" stroke="#2e8b57" stroke-width="2"/>
+  <circle cx="464.9" cy="395.1" r="3" fill="#2e8b57"/>
+  <text x="606" y="380" fill="#2e8b57">rolling ball:</text>
+  <text x="606" y="396" fill="#2e8b57">touches the</text>
+  <text x="606" y="412" fill="#2e8b57">rubber side</text>
+  <!-- ball 2 lifted: centre (6.34, 34.04), touching the plastic top edge -->
+  <circle cx="393.4" cy="189.6" r="134.9" fill="none" stroke="#8b2e8b" stroke-width="2" stroke-dasharray="6,4"/>
+  <circle cx="393.4" cy="189.6" r="3" fill="#8b2e8b"/>
+  <line x1="393.4" y1="189.6" x2="298" y2="285" stroke="#8b2e8b" stroke-width="1.5"/>
+  <text x="535" y="120" fill="#8b2e8b">lifted ball (above, outside):</text>
+  <text x="535" y="136" fill="#8b2e8b">its nearest point is the</text>
+  <text x="535" y="152" fill="#8b2e8b">plastic top edge</text>
+
+  <text x="660" y="442" fill="#444" font-size="12">9.14</text><line x1="330" y1="438.6" x2="655" y2="438.6" stroke="#ccc" stroke-dasharray="2,4"/>
+  <text x="660" y="330" fill="#444" font-size="12">20.32</text><line x1="330" y1="326.8" x2="655" y2="326.8" stroke="#ccc" stroke-dasharray="2,4"/>
+  <text x="660" y="288" fill="#444" font-size="12">24.5 mm</text><line x1="298" y1="285" x2="655" y2="285" stroke="#ccc" stroke-dasharray="2,4"/>
+
+  <text x="20" y="585" font-size="13">In this cut a surface is a line and an edge is a dot. Each line and each dot runs the whole way round the bat (plan view):</text>
+  <text x="20" y="603" font-size="13">straight along both flat sides, curved round both ends, so each one is 4 pieces.</text>
+
+  <!-- PLAN VIEW: px = 760 + 4 x, py = 450 - 4 y -->
+  <text x="720" y="330" font-size="15" font-weight="bold">Plan view (from above)</text>
+  <path d="M 763.6 405.3 L 1008.0 425.3 A 24.8 24.8 0 1 1 1008.0 474.7 L 763.6 494.7 A 44.8 44.8 0 0 1 763.6 405.3 Z" fill="#bcd3f0" stroke="#1f5fbf" stroke-width="3"/>
+  <path d="M 762.6 418.1 L 1007.0 438.0 A 12 12 0 1 1 1007.0 462.0 L 762.6 481.9 A 32 32 0 0 1 762.6 418.1 Z" fill="#f6d9b8" stroke="#d2691e" stroke-width="3"/>
+  <line x1="884" y1="395" x2="884" y2="430" stroke="#444" stroke-width="1.5" stroke-dasharray="3,2"/>
+  <text x="879" y="390" fill="#444">A</text>
+  <text x="720" y="356" fill="#1f5fbf" font-size="12">blue: rubber outline</text>
+  <text x="870" y="356" fill="#d2691e" font-size="12">orange: plastic, 3.2 mm in</text>
+  <text x="720" y="522" fill="#444" font-size="12">2 flat sides (upper and lower straight lines),</text>
+  <text x="720" y="538" fill="#444" font-size="12">2 curved ends (base left, tip right)</text>
+  <text x="720" y="560" font-size="13" font-weight="bold">rubber: side 4 + top edge 4 = 8</text>
+  <text x="720" y="578" font-size="13" font-weight="bold">plastic: top face 1 (whole top) + top edge 4 = 5</text>
+</svg>

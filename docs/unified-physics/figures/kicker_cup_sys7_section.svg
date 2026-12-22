@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 520" font-family="Segoe UI, Arial, sans-serif" font-size="12">
+  <title>Sys7 kicker cup, declared pieces (cupB data), section through the seat axis, ball at rest</title>
+  <rect width="640" height="520" fill="#ffffff"/>
+  <!-- scale: 12 px per mm; X = 300 + 12 (y - 1.3786), Y = 60 + 12 (17 - z); y toward +y (slot) to the right, z up; mm from kickerCupSys7.h in cupB.patch -->
+  <text x="20" y="24" font-size="14" font-weight="bold">Sys7 kicker cup: the shared pieces it is declared as (cupB data, mm), ball at rest</text>
+  <text x="20" y="42" fill="#555">Section through the seat axis. Left: the ears' side (-y, behind the plane, dashed). Right: the arm's slot (+y). 12 px = 1 mm.</text>
+
+  <!-- playfield top, z = 0 -->
+  <line x1="20" y1="264" x2="72.8" y2="264" stroke="#333" stroke-width="2"/>
+  <line x1="527.2" y1="264" x2="620" y2="264" stroke="#333" stroke-width="2"/>
+  <text x="24" y="258" fill="#333">playfield top (z 0)</text>
+
+  <!-- hole wall: cylinder r 18.932 from z 0 down to the shelf -->
+  <line x1="72.8" y1="264" x2="72.8" y2="350" stroke="#1f6fb4" stroke-width="2"/>
+  <line x1="527.2" y1="264" x2="527.2" y2="350" stroke="#1f6fb4" stroke-width="2"/>
+  <circle cx="72.8" cy="264" r="3" fill="#1f6fb4"/><circle cx="527.2" cy="264" r="3" fill="#1f6fb4"/>
+  <text x="532" y="282" fill="#1f6fb4">hole rim: circle edge,</text>
+  <text x="532" y="296" fill="#1f6fb4">r 18.93 (sharp)</text>
+  <text x="532" y="316" fill="#1f6fb4">hole wall: cylinder</text>
+
+  <!-- shelf, z -7.163, from the wall in to the lip -->
+  <line x1="72.8" y1="350" x2="187" y2="350" stroke="#555" stroke-width="2"/>
+  <line x1="413" y1="350" x2="527.2" y2="350" stroke="#555" stroke-width="2"/>
+  <text x="80" y="368" fill="#555">shelf (flat, z -7.16)</text>
+
+  <!-- lip: rounded rim, centre circle rho 9.4173 z -7.713, rounding 0.55 -->
+  <circle cx="187" cy="356.6" r="6.6" fill="none" stroke="#c0392b" stroke-width="2"/>
+  <circle cx="413" cy="356.6" r="6.6" fill="none" stroke="#c0392b" stroke-width="2"/>
+  <text x="420" y="378" fill="#c0392b">lip: rounded rim, rho 9.42,</text>
+  <text x="420" y="392" fill="#c0392b">rounding 0.55 (the ball rests here)</text>
+
+  <!-- seat sphere r 13.4725, centre z 2.6741 (not read), from the lip down to the centre hole rim -->
+  <path d="M 408.6 351.7 A 161.7 161.7 0 0 1 348.4 386.1" fill="none" stroke="#888" stroke-width="2" stroke-dasharray="2 3"/>
+  <path d="M 191.4 351.7 A 161.7 161.7 0 0 0 251.6 386.1" fill="none" stroke="#888" stroke-width="2" stroke-dasharray="2 3"/>
+  <text x="160" y="420" fill="#666">seat: sphere r 13.47, not read (agreed 12-13, KickerDesign 'Sys7 cup as drawn' b:</text>
+  <text x="160" y="434" fill="#666">it would join only past a 31.6 um press; real presses 5-22 um)</text>
+
+  <!-- centre hole rim rho 4.034, z -10.178 -->
+  <circle cx="251.6" cy="386.1" r="3" fill="#1f6fb4"/><circle cx="348.4" cy="386.1" r="3" fill="#1f6fb4"/>
+  <text x="356" y="404" fill="#1f6fb4">centre hole rim: circle edge, r 4.03</text>
+
+  <!-- arm tip in the slot: cylinder along x, r 0.766 -->
+  <circle cx="439" cy="340.3" r="9.2" fill="#f3d9a4" stroke="#b9770e" stroke-width="2"/>
+  <text x="452" y="334" fill="#b9770e">arm tip (slot side):</text>
+  <text x="452" y="348" fill="#b9770e">today a 32-sided polygon,</text>
+  <text x="452" y="362" fill="#b9770e">to declare: cylinder r 0.77</text>
+
+  <!-- ears (behind the plane, |x| 6.35-7.70): flat top z -3.353, end toward the seat a cylinder r 12.13 -->
+  <path d="M 101.5 350 L 101.5 304.3 L 160 304.3 A 145.5 145.5 0 0 0 201.9 350" fill="none" stroke="#7d3c98" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="24" y="296" fill="#7d3c98">ears (bracket plates, behind)</text>
+
+  <!-- ball at rest: centre z 2.70, R 13.49 -->
+  <circle cx="300" cy="231.6" r="161.9" fill="#d6eaf8" fill-opacity="0.35" stroke="#2e86c1" stroke-width="1.5"/>
+  <circle cx="300" cy="231.6" r="2.5" fill="#2e86c1"/>
+  <text x="306" y="228" fill="#2e86c1">ball R 13.49, centre 2.70 above the playfield</text>
+  <text x="306" y="244" fill="#2e86c1">bottom 10.79 deep (cupB rest; KickerDesign says 10.774)</text>
+
+  <!-- contact points on the lip -->
+  <circle cx="191.4" cy="351.7" r="4" fill="#c0392b"/><circle cx="408.6" cy="351.7" r="4" fill="#c0392b"/>
+  <line x1="300" y1="231.6" x2="408.6" y2="351.7" stroke="#c0392b" stroke-width="1" stroke-dasharray="3 3"/>
+  <text x="20" y="470" fill="#c0392b">Red dots: where the ball touches, a full circle round the lip (ring spans). The lip's fillet meets the seat sphere</text>
+  <text x="20" y="486" fill="#c0392b">right there: lip contact and seat are the same place within microns.</text>
+  <text x="20" y="506" fill="#555">Today's cup is none of these pieces: 245 triangles (meshes/kickerCupSys7.h) read as flat facets, edges and corners.</text>
+</svg>

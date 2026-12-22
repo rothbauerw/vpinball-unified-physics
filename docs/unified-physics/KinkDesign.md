@@ -180,6 +180,25 @@ j. Behind [Contact] grip_slip_step (default 1 while tested; 0 = today unchanged)
    slip test in Eval, stick_zone_trial and its setting; noProgressRounds re-judged.
 k. K2, K3, K4 re-reviewed against this section and reworded (agreed 2026-12-09). (4-old ends here.)
 
+## 4-cut. The cut rounds on the turn table (lead 28, 2026-12-10; DRAFT for review)
+What happens (MEASURED, runs/2026-12-09-lead28/map3.md, head 04e78910c, driver 4.5 s): the centre ball B0 grips all five ring balls, creeping at
+~0.002 mm/s. The first guess puts 0.15-0.5 mm/s of slip on those contacts (the ring balls' acceleration carried one step while their orbit turns it,
+pairguess.md), over mu N, so round 1 switches them to slip. Round 1's move drives each slip back through zero at s* = 0.0001-0.0045 of the move.
+EdgeStops cuts at the first and switches that one group only (to held grip); the next round does the next. 124 of 300 rounds in 31 steps were these
+cut rounds, each moving almost nothing; every one of the 124 switches ended the step in grip (a round trip). This is the turn table's extra cost
+over the old path (+21 % evaluations per cycle without the curve re-solves, eng/result_cost.md).
+Options:
+A. Switch every crossing group at the cut, not only the first. Each other group switches before its own bend (at s1 < s_i), with its slip not yet
+   zero: not the law's switch point, and the spread of s_i is unbounded in general. One round per cut instead of one per group.
+B. A switch made at the first guess is tentative: if round 1's own move drives that group's slip through zero, the group goes back to grip
+   (sw cleared, not held) and the move is not cut for it. The guess is not a solved state, so a switch judged there and reversed by the first
+   Newton move is the guess's error, not a bend in the answer. Cost: none per round; removes every cut round in the traced window (all 124 were
+   this case). A real slip (its slip keeps its direction over round 1's move) keeps its switch, and later crossings are cut as today.
+C. Keep grip until the solve converges, then test mu N (rejected by the user 2026-12-10: treats the symptom).
+D. A better guess for an orbiting ball (turn the carried acceleration with the path): dropped by the user 2026-12-10 (paper/turnguess.md: halves
+   the error but a slow angled wall hit's guess gets 22x worse).
+Lead's recommendation: B, measured against the head on the turn table, Gorgar, stress and the 1 us reference replay.
+
 ## 5. Alternatives considered (AGREED by the user 2026-12-09)
 - Smooth friction (a tanh or a regularised slip curve): the ball creeps where it should stick; a curve patch, against DevelopmentRules 2. Rejected.
 - Backward Euler for resting contacts (P6 F5): damps faster but lags a rolling ball by half a step; does not target this fault (section 1). Rejected.

@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 680" font-family="Segoe UI, Arial, sans-serif" font-size="13">
+  <!-- Sys7 kicker cup seen from above (lead 31, 2026-12-14). Seat axis at the centre; 15 px per mm. Inset: the lip's end at the slot, 150 px per mm.
+       Values: p2c0.md / cupP1.md (drawing, MEASURED). -->
+  <rect width="1000" height="680" fill="#ffffff"/>
+  <text x="20" y="28" font-size="17" font-weight="bold">Sys7 kicker cup from above: what the ball can touch</text>
+
+  <!-- playfield hole (kicker centre 1.38 mm below the seat axis) -->
+  <circle cx="319.7" cy="340.7" r="284" fill="#f4f1ea" stroke="#999" stroke-width="1.5"/>
+  <text x="70" y="610" fill="#777">playfield hole, r 18.93 mm</text>
+
+  <!-- slot (open toward +y) -->
+  <rect x="282.65" y="40" width="74.7" height="232" fill="#ffffff" stroke="none"/>
+  <line x1="282.65" y1="40" x2="282.65" y2="183.8" stroke="#bbb" stroke-dasharray="4 3"/>
+  <line x1="357.35" y1="40" x2="357.35" y2="183.8" stroke="#bbb" stroke-dasharray="4 3"/>
+  <text x="365" y="70" fill="#777">slot (open)</text>
+
+  <!-- seat bowl, not read -->
+  <circle cx="320" cy="320" r="135.7" fill="#e6e6e6" stroke="none"/>
+  <rect x="282.65" y="184" width="74.7" height="88" fill="#f4f1ea"/>
+  <text x="262" y="395" fill="#777">seat bowl, not read</text>
+
+  <!-- lip: rounded rim, partial 328 deg -->
+  <path d="M 281.0 184.2 A 141.3 141.3 0 1 0 359.0 184.2 L 357.4 189.6 A 135.7 135.7 0 1 1 282.6 189.6 Z" fill="#7aa6d6" stroke="#2b5d97" stroke-width="1"/>
+  <path d="M 282.6 189.6 A 135.7 135.7 0 1 0 357.4 189.6" fill="none" stroke="#0b3d91" stroke-width="2.5" stroke-dasharray="7 4"/>
+  <text x="468" y="250" fill="#2b5d97" font-weight="bold">lip: rounded rim, 328 deg</text>
+  <text x="468" y="267" fill="#0b3d91">dashed: ball's contact line</text>
+
+  <!-- hole rim, partial 285 deg -->
+  <path d="M 283.2 272.0 A 60.5 60.5 0 1 0 356.8 272.0" fill="none" stroke="#2e7d32" stroke-width="2.5"/>
+  <text x="335" y="332" fill="#2e7d32">hole rim (285 deg)</text>
+
+  <!-- slot edges on the seat (kept) -->
+  <line x1="282.65" y1="272.4" x2="282.65" y2="189.5" stroke="#2e7d32" stroke-width="2.5"/>
+  <line x1="357.35" y1="272.4" x2="357.35" y2="189.5" stroke="#2e7d32" stroke-width="2.5"/>
+  <text x="60" y="222" fill="#2e7d32">slot edges</text><text x="60" y="238" fill="#2e7d32">on the seat</text><line x1="140" y1="232" x2="281" y2="232" stroke="#2e7d32" stroke-width="0.7"/>
+
+  <!-- slot edges over the lip (to delete): 0.38 mm long -->
+  <line x1="282.65" y1="189.5" x2="282.65" y2="183.8" stroke="#d32f2f" stroke-width="4"/>
+  <line x1="357.35" y1="189.5" x2="357.35" y2="183.8" stroke="#d32f2f" stroke-width="4"/>
+
+  <!-- ears -->
+  <rect x="203.6" y="474.4" width="22" height="74.8" fill="#c9b37e" stroke="#8a7440"/>
+  <rect x="414.4" y="474.4" width="22" height="74.8" fill="#c9b37e" stroke="#8a7440"/>
+  <line x1="203.6" y1="474.4" x2="225.6" y2="474.4" stroke="#5d4a1c" stroke-width="3"/>
+  <line x1="414.4" y1="474.4" x2="436.4" y2="474.4" stroke="#5d4a1c" stroke-width="3"/>
+  <text x="225" y="575" fill="#5d4a1c">ears: their top inner edge can hold the ball</text>
+
+  <!-- arm tip -->
+  <rect x="308.6" y="134.8" width="22.8" height="23" fill="#9e9e9e" stroke="#555"/><line x1="308.6" y1="146.3" x2="331.4" y2="146.3" stroke="#555" stroke-dasharray="3 2"/>
+  <text x="365" y="143" fill="#555">arm tip: horizontal cylinder along x</text><text x="365" y="159" fill="#555">(r 0.77 mm, 1.52 mm long; seen from above)</text>
+
+  <!-- zoom box -->
+  <rect x="342" y="174" width="32" height="24" fill="none" stroke="#000" stroke-width="1"/>
+  <line x1="374" y1="186" x2="670" y2="220" stroke="#000" stroke-width="0.7"/>
+
+  <!-- INSET: lip end at the slot -->
+  <rect x="670" y="100" width="320" height="250" fill="#ffffff" stroke="#000"/>
+  <text x="680" y="92" font-weight="bold">Zoom: where the lip meets the slot (x10)</text>
+  <rect x="828.5" y="101" width="161" height="248" fill="#f7f7f7"/>
+  <text x="900" y="125" fill="#777">slot</text>
+  <polygon points="680,221.4 755,236.3 829.4,255.3 844.6,202.2 755,179.7 680,165.5" fill="#7aa6d6" stroke="#2b5d97"/>
+  <polygon points="828.5,255 829.4,255.3 844.6,202.2 828.5,198" fill="#ffd54f" stroke="#c49000"/>
+  <polyline points="680,221.4 755,236.3 829.4,255.3" fill="none" stroke="#0b3d91" stroke-width="2.5" stroke-dasharray="7 4"/>
+  <line x1="828.5" y1="330" x2="828.5" y2="255" stroke="#2e7d32" stroke-width="3"/>
+  <line x1="828.5" y1="255" x2="828.5" y2="198" stroke="#d32f2f" stroke-width="4"/>
+  <text x="690" y="200" fill="#2b5d97">lip</text>
+  <text x="690" y="250" fill="#0b3d91">ball rests on this line</text>
+  <text x="740" y="320" fill="#2e7d32">slot edge on the seat</text>
+  <text x="850" y="230" fill="#d32f2f" font-weight="bold">slot edge over the lip</text>
+  <text x="850" y="246" fill="#d32f2f">0.38 mm long: DELETE</text>
+  <text x="850" y="175" fill="#9a6d00">yellow: lip left out</text>
+  <text x="850" y="191" fill="#9a6d00">0 at the seam, 0.1 mm at top</text>
+
+  <!-- legend -->
+  <text x="680" y="400" font-weight="bold">Why delete the red edges</text>
+  <text x="680" y="422">- The ball touches them only at their bottom end,</text>
+  <text x="680" y="440">  where the lip and the green edge already hold it.</text>
+  <text x="680" y="462">- My brief gave them a wrong side direction there,</text>
+  <text x="680" y="480">  so they switched on and off under the resting ball</text>
+  <text x="680" y="498">  and doubled the lip: the buzzing, 2,631 halvings.</text>
+  <text x="680" y="520">- The lip alone read clean in the slope check.</text>
+</svg>

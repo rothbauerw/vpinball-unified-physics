@@ -20,6 +20,10 @@ paper/cid.py, cid_out.txt item n). Code lines: groupstep.h (GS) at c5fd922a9.
   per surface, per-pair fade and sinking, one stiffness per dent; no peaks less passes, nothing subtracted) (reworded to the agreed law 12-11).
 - A round rim is ONE exact ring contact, law summed round the touching arc (2, AGREED 12-05); ring grip capacity mu x the SUM of node loads (one limit on the
   net load grips 2.3x too weakly: P6Design 2 E, StaticSurfaceDesign 10.2); today's engine: one friction group per span (10.8, 12-09).
+  CHANGED by the user 2026-12-14 (option A, runs/2026-12-14-lead31/ringfric.md): one point is physically wrong where the arc is wide (a ball centred in a
+  hole: the point sits over the hole, grip 229x a face, 2676 halvings; spin 440x weak). The ring stays ONE contact; its friction acts at each of its nodes
+  (each node's own normal, point, grip and limit mu F_k: Coulomb along the line), by the faces' code. Paper first: node memory as the arc moves, stepping
+  a stiff grip, the line grip's value (runs/2026-12-14-lead/brief_ringA.md).
 - State per contact (3.1): touching, lasting, stretch, rolling and twist angles, held radius and bends, stored stiffnesses, point, normal, the dent's surfaces (was pressed passes; reworded to the agreed law 12-11); a new
   contact's grip stiffness at its predicted depth (C4, 12-05). Matching by continuity, no piece ids (3.2); a wrong match only loses energy.
 - Energy per item = sum over its contacts of each contact's own law energy (4.2; per-contact law, Q5 12-05); each contact its OWN chord and Gonzalez
@@ -45,7 +49,7 @@ O6 Users of the group path today (pfPath GS:10845: not a ball pair, and a fixed 
    PhysicsEngine.cpp:369 included, walls, primitives, ramps, kicker cups, targets' bodies, bumper base and cap, table edge and glass, coil bodies) with their
    ring spans (one patch per span, contactsurfacehost.cpp:731-767); (b) static tubes (rubbers that are not cord bands: BarsTube, contactsurfacehost.cpp:2202);
    (c) slide meshes (drop targets, stand-up faces: SlideMesh, feature read in the rest frame contactmovingpart.h:141); (d) wire shapes of gates, spinners and
-   wire switches (hinge_piece_sum 1, contactsettings.h:54; TermPatches). Not users: ball pairs (!pr), cord bands and every other part (no patch writer).
+   wire switches (bars and joints on the held record since 79785e5dc; the union terms and hinge_piece_sum deleted 2026-12-13). Not users: ball pairs (!pr), cord bands and every other part (no patch writer).
 O7 Zeros: CLOSED. Every stored zero was deleted and P6's push-out (3.5) built in 4b7480ce1 (2026-12-07); nothing for 3b to carry.
 O8 (figure figures/cup_tiles.svg, lead's picture for the user 2026-12-11: a closed loop of touched cup tiles removes one overlap too many; the fix reads the smooth bowl. ring_count.svg was wrong (a 6-triangle fan) and is superseded) P6 paper checks still open (P6Design 8 STATUS) that touch 3b: C2 concave corner, C3 fold root, C12 edge radius, C14 snapshot, C15 loads (C9 matching is
    covered there: runs/2026-12-05-ring merge_*). DONE on paper 2026-12-11 (runs/2026-12-09-lead28/o8.md; paper/o8_c2.py, o8_c12_c15.py): C3, C12, C15 pass;
@@ -58,6 +62,9 @@ O9 (DECIDED by the user 2026-12-11: lead 27 builds the held read for moving part
 O10 (DECIDED by the user 2026-12-11: accept, then test: the bench and a side-by-side run of gates, spinners and wire switches measure the change) Wire shapes: P6 makes the union terms (ProbeTerms, TermPatches, term energy and rows, hinge_piece_sum; P6Design 6.3) contacts, the joint
    a cap of the 5.2 law (was a pass, 2.5; reworded to the agreed law 12-11). Today each term is stepped by its own exact difference (hinge_piece_sum, 11-05); P6 gives one chord per contact (4.2). The feel on
    gates, spinners and wire switches may change (INFERRED; size unknown, to be measured on the bench against contact_identity 0).
+   BUILT (lead 27, 2026-12-13: b6d493eee, 71cf4417f, 79785e5dc): bars and joints in the body frame with the turning term and pin slopes, on the
+   held record; side by side accepted by the user 12-13 (runs/2026-12-11-cup-cost/wireA2.md); the union terms and keys hinge_piece_sum,
+   wire_bars, term_arrival, damp_dir_slope, end_grad_slope, term_force_rows, term_energy deleted (retired notice).
 
 ## 4. Measured cases it must meet (lead 28 findings, 2026-12-11) (AGREED by the user 2026-12-11; 4.1's P1, 4.2's P2 and 4.5's P3-P4 re-checked on paper
    under the 5.2 LAW EXTENDED, runs/2026-12-09-lead28/cidfin.md, paper/cidfin.py (reworded to the agreed law 12-11))
@@ -170,3 +177,87 @@ O10 (DECIDED by the user 2026-12-11: accept, then test: the bench and a side-by-
 - Merges on fine concave meshes: 45-100 per ball-second on 1 deg facets (P6Design 3.3, M paper); each is an event (cost; counted).
 - Per-contact law vs today's merged one: rubber V hits 7-33 % lower peak force (C10, M paper), judged on energy and stability (P6 4.2). Wrong matches: accuracy only.
 - Ring spin: point twist law stays (10.8, under-resisted in a small hole); Hole6 (10.9) unchanged. Snapshot: a per-contact field missed is a replay fault (trap 114).
+
+## 8. Build plan (DRAFT, lead 28 sub-job cidplan 2026-12-11; for review before any code)
+Code read at 711a1fda9 (I). Every piece behind [Contact] contact_identity (0 = today exactly) unless said, measured against 0 at the same head; "the check" = the
+per-contact check (VPX_GROUP_JAC_MODE 1 + JAC_FILE: each contact's rows against central differences, every term). What the code already has, which shaped the cut:
+K1 the carry is already on the ball: BallContact (one per ball) -> items (a slot per object) -> SurfaceState per surface (contactsurface.h:57-80, 102-105); 5.5's
+   list is a vector inside SurfaceState and Item, not a new structure. Ball pairs sit apart (BallPairState, contactsurfacehost.h).
+K2 per-contact chords exist: Elastic's terms (GS:15000-15056) give each term its own path, Gonzalez gradient, chord and force share tFv (nq == 1 only).
+K3 per-contact friction exists: Eval's per-group loop (fgS, GS:10940-11120), each group its own normal, load, rows and memory; FrictionGroups only feeds it.
+K4 MergeBars already returns each connected pressed area with its own FoldSum (PatchSum, rubbercontact.h:2181; the held read, coresurfaces.h:4266).
+P0 RESULTS (runs/2026-12-09-lead28/cidpaper.md): (a) AGREED by the user 2026-12-11: one contact = pressed surfaces chained by pair fade f < 1
+   (P6's connected pressed area); joins / parts at f = 1 (no push jump), memories by the parallel rule. (f) AGREED: a step ends when any held surface, or an
+   edge shared by two contacts' surfaces, STARTS pressing (releases end no step: user 2026-12-11, the push and friction limit fall to 0 continuously;
+   built f54b7cee5) (today's touching objects get no prediction: GS:6905, 7012, 7246; piece 2 builds it first).
+   (b) DECIDED by the user 2026-12-11: ONE Gonzalez correction per OBJECT on the object's law energy, shared over its contacts by load (contacts coupled by the
+   sinking have no energy of their own; exact energy; equals C15 for one contact).
+P0 paper, no code (gate: a pass in paper/, numbers here): (a) the rule that puts surfaces into one contact at events: MergeBars' patches for P2; under the
+   5.2 law checked against the fade (flat vertex, cup fan one contact; h77 crease two); (b) each contact's own energy U_i when the sinking couples contacts,
+   so the chords sum to the item's change exactly (5.3, C15); (c) the check's form for U_i grad q_i, the fade's and sinking's slopes (5.7 (1)); (d) tube and
+   wire joints as convex caps (5.6 b, d; untested, cidfin 7); (e) a ring contact beside faces under the soft law (V_ring kept? fade, sinking); (f) what
+   ends a step when a second contact forms or a merge / part happens on a touching item (section 7 counts them as events; touch prediction is per item).
+P1 the list (no switch: a storage move, nothing behaves differently): SurfaceState and Item hold a contact vector, one entry per item with today's one-contact
+   fields (touching, xi, ra, sm, lasting, reff, kb, ktb, kStored, kt1-kw1), every reader through it; FnvSurfMemory, MemTake / MemPut take it; ball pairs onto
+   the lower ball (5.5). pm..pmLev stay until P6. Gate: bench and one Gorgar load byte-equal to the head (fp:fast 1 ulp, trap 112), VPX_SNAPSHOT_TEST 1 and 3:
+   0 differences. Lead 27: nothing.
+P2 identity, static meshes and ring spans, today's law per contact (Eval, Elastic's terms widened to nq 0 with s = +1, CompactBegin's one-group test becomes
+   one contact, the held read's tail writes MergeBars' patches as contacts): formed and matched at events (3.2 a, b; parallel rule), own depth, chord, friction
+   (5.4); a ring span one contact pushed on V_ring (4.3). Energy as today (sum d_i^2.5 = D^2.5): only the chords and the friction change, so P2 tests the
+   identity alone. Gate: the check on drive_cup, 4628, 15479, 11419, 49374; h77 without halving; cupgroup one contact ~0.72 N; cordgain book < 1 uJ; cup at
+   rest 0 FrictionGroups calls, group time vs 8.8 us per touching Eval; bench, Gorgar, stress, snapshot 0. Lead 27: the held read's tail is theirs (who edits).
+P3 the 5.2 law on static meshes, three steps, each gated by the check and by the engine giving paper/xspair.py and xsdent.py's numbers for that partial law:
+   P3a soft law per surface (a lone face = Hertz: near byte-equal to P2 on flats); P3b per-pair fade and far sinking, the inner Newton counted; P3c per-dent q,
+   c at load (rounds, caps, author curves: the cone's 0.600). Tables after P3c only (a partial law is known wrong on paper: no fade, flat vertex 1.20-1.41 x
+   Hertz; no q, convex ridge 13 %; xsdent 4): 4.1, 4.2, 4.5 in the engine within the paper's numbers, then bench, Gorgar, stress vs P2. Lead 27: each face's
+   region polygon within the dent radius, each convex edge's round radius, each convex corner (xspair 5), the author-curve type at load.
+P3b ENGINE DESIGN (DRAFT, lead 2026-12-13-lead2, for the user's review; the law is 5.2's, AGREED 12-11; the cut form is P3a's, user 12-13). Code read: softcut.h
+   (wt-bench-3), paper/xssoft.py inner() and force(). Setting [Contact] soft_sink (1 while tested; 0 = P3a exactly). Scope = P3a's: hard static meshes.
+   B1 (AGREED by the user 2026-12-13) Coupling, fade and sinking per pair of dents on one object: 5.2 LAW EXTENDED (2), (3), unchanged.
+   B2 (AGREED by the user 2026-12-13) Volume shares under the cut (P). phi_i|j = V_ii / (V_ii + V_i->j): V_ii = dent i's overlap volume on its kept region (P3a's polygon), V_i->j = the part of
+      its uncut dent beyond crease ij (the cut-off polygon on j's side). The same closed form as P3a's energy with w = g (mu 2: F_5, its series for q >= 2) and its depth
+      slope the area (mu 1: F_3): one more member of softcut.h's family, no grid. On the paper's cases (2 faces, pits, flat vertex, cup fan) the kept regions are the
+      paper's regions, so the numbers carry over (P3a identity (f): fold rest = xssoft's soft law to 6e-12).
+   B3 (AGREED by the user 2026-12-13) The inner solve (P, from xssoft inner()). Per set with 2+ dents (B6 (a)), per read: effective depths e_i = d_i - sum_j f_ij C_ij P_j(e_j), each P_i = U_d of the cut
+      dent at depth e_i with its cut lines held where P3a puts them (position only). Newton on e (N x N, the matrix I + [f C] diag(dP/de)), started from e = d every read
+      (no guess kept between steps: snapshot trap), stopped when the update is at the rounding of e. Energy V = sum U_i(e_i) + sum_pairs f C P_i P_j: a function of
+      position only, so the chord is exact and nothing is made (G2). Unique when I + [fC] diag(k) is positive definite (paper margin >= 0.60); if a solve fails, the
+      step fails and halves (counted, rule 8 notice), never a cutoff. Cost: only objects with 2+ dents; 2-4 Newton steps of N closed-form dents; 276 pairs on a
+      24-face cup fan (counted, 7).
+   B4 Push and friction: P0 (a), (b) and cidpaper 1-3, unchanged (force by the envelope rule at e_i).
+   B5 (AGREED by the user 2026-12-13) Exact slopes (3e) and the check. Newton's rows = Hess V: the dents' own Hessians at e, the implicit slope de/dc = -(the inner matrix)^-1 dr/dc (the same matrix,
+      already factored), and Hess(f C) (volume shares: area and edge-length slopes; the cut part grows as eps^2.5, so no stiffness step, xssoft 1). Gates, in order:
+      (1) offline in softcut.h: one dent = P3a byte-equal; flat vertex of 3 and 24 faces f = 0, one Hertz dent; folds, pits, cup fan within the paper's numbers
+      (xssoft, xspair) and the slopes against differences; (2) engine per-contact check (every row of each contact vs central differences of its own forces,
+      the pair halves included) plus the object's force vs differences of V; (3) the P3a table runs; then the accuracy runs (4.1, 4.2, 4.5, bench, to-do 79-82).
+   B6 (AGREED by the user 2026-12-13) SCOPE: EVERY OBJECT TYPE, NO PARTIAL MODEL (user 2026-12-13). P3 is done only when all of these are on the law:
+      (a) (AGREED by the user 2026-12-13, steps 1-5 and the shared pass) ONE SHARED PATH FOR EVERY OBJECT. Overlap: two dents covering the same area are cut where
+          their depths are equal (P3a's crease line is that line; flush coplanar faces of two objects: where their outlines meet), any objects. Sinking spreads through
+          a shared body: the ball's half (1 - nu_b^2) / (pi E_b s) between any two dents of one ball, the object's half (1 - nu_o^2) / (pi E_o s) between two dents of
+          one object under one ball; body thickness ignored (one law, each body's own stiffness; a rubber pressed twice is handled, its accuracy not checked). The
+          set solved together = one ball's dents on any objects (touching balls are one group already; a ball-ball dent is on both balls, so they share a set).
+          One energy per set, a function of position only, read the same every round; a surface that starts pressing joins at zero force; one Gonzalez correction
+          per set. Code (runs/2026-12-13-lead2/codemap.md): every object reports its dents in the common Hit form with its own law (contactlaw.h); one pass before
+          the item loop (after GS ~10973) solves each set; mesh, tube, slide-mesh and wire reads hand their dents to it instead of merging them (MergeBars); energy
+          books, friction loads, rows and the local-hit solvers read the pass's depths; Gonzalez's slope widened past 6 coordinates. A set of one dent skips the
+          pass: today's path, byte-equal. RANGE (agreed 12-13) WITHDRAWN 2026-12-14: a hand-picked distance (DevelopmentRules 2).
+          REPLACED 2026-12-14 (user; cost of the per-ball pass ~10 % on Gorgar, runs/2026-12-13-lead2/log.md): the sinking acts only between dents of ONE object
+          (through its body), every pair, no distance constant, solved inside that object's own read when it has 2+ dents, its energy into today's per-item
+          merged depth and Gonzalez; dents on different objects are not coupled (limit: the ball's half between two objects, floor + wall ~0.1 %, two objects
+          at a shallow angle up to 3-21 %, INFERRED). Merge-only coupling f (1 - f) tested and rejected (result_mergeonly.md: cup -50 / +84 %, agreed f -5.6 /
+          +6.7 %). [Contact] soft_sink PERMANENT (user 2026-12-14): an added term, a cost setting (DevelopmentRules 5); 0 = soft cut alone;
+      (b) layered rubber meshes: the soft law with the layer term (derivation not on paper: paper allowed, CLAUDE.md 4);
+      (c) static tubes, slide meshes, wire shapes (were P4, P5): surfaces of the same law in P3;
+      (d) convex edges and tips: the cut form against C; P3c's q only if it misses; DECIDED by the user 2026-12-14: convex edges and corners are READ as
+          real rounds of the object's edge radius (a cylinder tangent to both faces, a corner sphere), not sharp lines with the radius in the law only (the
+          mesh is not modified; up to 0.41 mm at a 90 deg edge); closed forms runs/2026-12-14-lead/result_p3c_paper.md;
+      (e) curved author surfaces: c at load (the cone's 0.600, 5.7 (5)); where c changes along the surface (cone, torus) c = (pi^2 / 2) (R / Rmin) G(rho),
+          rho = kmax / kmin at the foot, G from ONE shared table built at load from the exact form, smooth interpolation (DECIDED by the user 2026-12-14:
+          exact per read 239 ns vs a tube read 19.5 ns; fixed c +-10 % over a cup's radii; runs/2026-12-14-lead/result_ctime.md, result_p3c_paper.md);
+      (f) moving parts (bats, bumpers, gates, spinners, targets, plunger, disc) and cord bands: their contacts join (a) through the ball's half.
+      Far pairs use the half-space sink on a curved ball (I: small, s ~ R).
+P4 static tubes and slide meshes (held reads built: 587ca975f, ec570e9f6) as P2-P3 surfaces, slide meshes in their rest frame. Gate: the check on a rubber and
+   a drop-target window, bench, Gorgar. P5 wire shapes: needs lead 27's wire held read; union terms off at 1; the check, O10's side-by-side runs, bench.
+P6 delete section 6's list and the switch. Gate: byte-equal at contact_identity 1 before and after, bench, snapshot 0, cost table vs prof.md.
+Changed from the lead's shape: soft law, fade and q are one tabled piece (P3) with three checked steps (each part alone is wrong on paper); tubes and slide
+meshes before wires (their held reads exist); P1 needs no switch.
