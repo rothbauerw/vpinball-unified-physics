@@ -93,6 +93,14 @@ inline void HitNodes(GroupStep::Hit &h)
       h.nd[j] = pn.nodes[(size_t)j];
       TurnNode(h, j);
    }
+   h.nsp = h.nn > 0 ? (int)pn.spans.size() : 0; /* TEMP ring1 */
+   h.sp.Fit(h.nsp); /* TEMP ring1 */
+   for (int j = 0; j < h.nsp; j++) /* TEMP ring1 */
+   { /* TEMP ring1 */
+      h.sp[j] = pn.spans[(size_t)j]; /* TEMP ring1 */
+      h.sp[j].nr = h.sp[j].n; /* TEMP ring1 */
+      h.sp[j].n = h.ToWorld(h.sp[j].n); /* TEMP ring1 */
+   } /* TEMP ring1 */
    h.nl = (int)pn.links.size();
    h.lk.Fit(h.nl);
    for (int j = 0; j < h.nl; j++)

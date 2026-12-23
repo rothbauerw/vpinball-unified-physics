@@ -1,0 +1,3 @@
+# one full-bench set per switched-off piece (prototype VPXBench_frame.exe), 4 at a time: bash ablate.sh <name> ...
+cd /c/Pinball/VPX-Physics/runs/2026-11-19-standup-p2/bytes
+for n in "$@"; do python -I b.py l43ab_$n "C:\Pinball\VPX-Physics\wt-bench-2\build-bgfx\Release\VPXBench_frame.exe" "C:\Pinball\VPX-Physics\runs\2026-12-23-lead43\keys_ab_$n.txt" gorp0,gorp1,gorp2,gorp3,gorp4,gorp5,strp0,strp1,strp2,strp3,strp4,strp5 -j 4 -env VPX_TEST_IMPULSES=1 -env VPX_TEMP_ANYHIT=1 -env VPX_TEMP_PAD=1 -env VPX_TEMP_SEPC=1 -env VPX_TEMP_RING1TWO=1 | grep -c "done=True"; done

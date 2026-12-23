@@ -623,6 +623,30 @@ namespace TestDriver
             }
             fclose(f);
          }
+         if (FILE *const f = fopen(OutPath("lean_cand.csv").c_str(), "w")) /* TEMP lean: candidate cycles on cycles.csv's clock (t_ms = game time - t0) */
+         { /* TEMP */
+            fputs("t_ms\n", f); /* TEMP */
+            for (const uint32_t t : TempLeanCand()) /* TEMP */
+               fprintf(f, "%u\n", t - s.t0); /* TEMP */
+            fclose(f); /* TEMP */
+         } /* TEMP */
+         if (FILE *const f = fopen(OutPath("alone_kept.csv").c_str(), "w")) /* TEMP alone: kept cycles on cycles.csv's clock */
+         { /* TEMP */
+            fputs("t_ms\n", f); /* TEMP */
+            for (const uint32_t t : TempAloneKept()) /* TEMP */
+               fprintf(f, "%u\n", t - s.t0); /* TEMP */
+            fclose(f); /* TEMP */
+         } /* TEMP */
+         if (FILE *const f = fopen(OutPath("alone_hit.csv").c_str(), "w")) /* TEMP score (hitcost's writer): C rows the cycles with an anyhit step, H rows each anyhit hit (start, end, steps); cycles.csv's clock */
+         { /* TEMP score */
+            fputs("kind,t_ms,end_ms,steps\n", f); /* TEMP score */
+            for (const uint32_t t : TempAloneHitCyc()) /* TEMP score */
+               fprintf(f, "C,%u,,\n", t - s.t0); /* TEMP score */
+            const std::vector<uint32_t> &hv = TempAloneHits(); /* TEMP score */
+            for (size_t i = 0; i + 2 < hv.size(); i += 3) /* TEMP score */
+               fprintf(f, "H,%u,%u,%u\n", hv[i] - s.t0, hv[i + 1] - s.t0, hv[i + 2]); /* TEMP score */
+            fclose(f); /* TEMP score */
+         } /* TEMP score */
          if (FILE *const f = fopen(OutPath("frames.csv").c_str(), "w"))
          {
             fputs("t_ms,cycles,physics_us,script_us,prepare_us,misc_us,sleep_us,frame_us,work_us\n", f);

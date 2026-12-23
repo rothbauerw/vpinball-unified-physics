@@ -309,6 +309,42 @@ static std::vector<std::function<void()>> g_deferred;      // events raised insi
 // substep (TestDriver::ContactCost::Why) and the smallest substep.
 void ContactSystem::DeferEvent(std::function<void()> f) { g_deferred.push_back(std::move(f)); }
 static constexpr float kFlipperHorizonVpt = 1.0f;   // trace only: VPX time units (1 VPT = 10 ms) a bat is looked ahead for in the flip_clear numbers
+struct TempKept /* TEMP alone (runs/2026-12-21-lead42/brief_alone.md): one ball alone on the playfield, its contact kept from cycle to cycle, no rebuild */
+{ /* TEMP */
+   bool on = false; /* TEMP */
+   HitBall *pb = nullptr; /* TEMP: the kept ball */
+   BallContact *e = nullptr; /* TEMP: its entry (checked against pb->m_contact) */
+   const ContactSurface *host = nullptr; /* TEMP: the playfield row's surface */
+   int surf = 0; /* TEMP */
+   RubberContact::V3 c0; /* TEMP: the centre at entry */
+   double C = 0.0; /* TEMP: the clearance (m): travel from c0 before anything but the plane could reach the ball */
+   Vertex3Ds ext; /* TEMP: gravity + nudge at entry (HitBall::ExternalVelocityIncrement(false)) */
+   std::vector<const ContactMovingPart *> parts; /* TEMP: every moving part (the quiet test) */
+   GroupStep::TempAloneOffer k; /* TEMP: the local problem and state */
+   const ContactSurface *pendHost = nullptr; /* TEMP: the offer's row, captured at the island's write-back */
+   int pendSurf = 0; /* TEMP */
+   HitBall *pendPb = nullptr; /* TEMP */
+   BallContact *pendE = nullptr; /* TEMP */
+   long n2 = 0; /* TEMP alone2 build 1: kept cycles since entry */
+   long passWhy[2] = {}; /* TEMP build 2: entry search passes refused: 0 another mesh object listed, 1 OnePlane false */
+   long entries = 0, cycles = 0, noEntry = 0, why[10] = {}, searchQ = 0; /* TEMP: why: 0 ball set, 1 script move, 2 held / sleep, 3 magnet / drag, 4 nudge, 5 part awake, 6 clearance, 7 step fail / rise, 8 opened */
+   double searchUs = 0.0, cSum = 0.0, cMin = 1e30, riseMax = -1e30, bookAbs = 0.0, lN = 0.0, lS = 0.0, lD = 0.0, lR = 0.0, lT = 0.0; /* TEMP */
+   const ContactSurface *hosts[GroupStep::LhSolve::kC] = {}, *pendHosts[GroupStep::LhSolve::kC] = {}; /* TEMP keptHit: each held contact's row (0: the playfield) */
+   int surfs[GroupStep::LhSolve::kC] = {}, pendSurfs[GroupStep::LhSolve::kC] = {}; /* TEMP keptHit */
+   bool hitting = false, hitC[GroupStep::LhSolve::kC] = {}, seen[GroupStep::LhSolve::kC] = {}, prevOn[GroupStep::LhSolve::kC] = {}; /* TEMP keptHit: a hit in progress (carried across cycles) */
+   double hHit = 0.0, tHold = 0.0, tl = 0.0; /* TEMP keptHit: the hit's step, hold time, time in the hit */
+   long heldEntries = 0, heldCont = 0, passHeldOP = 0, hits[3] = {}, hitCycles = 0, hitSteps = 0, hitSep = 0, hitHold = 0, hitCarry = 0, hitEvents = 0; /* TEMP keptHit: hits by kind 0 playfield landing, 1 wall (|nz| < 0.5), 2 ramp floor / other */
+   double hitUs = 0.0, hitCycUsMax = 0.0, keptUs = 0.0; /* TEMP keptHit: time in hit cycles, in all kept cycles */
+   long long sbSteps[3] = {}; /* TEMP sub: short squash steps by the same bins */
+   long shSteps[3] = {}, shCyc[3] = {}, bookOver = 0, hitBalN = 0, hitBalOver = 0; /* TEMP short: steps and cycles by bin (0 at rest |v| < 0.01 m/s, 1 rolling, 2 hit cycle); per-cycle book rises over 1 uJ; hit balances read, over 1 uJ */
+   double bookRiseMax = -1e30, hitBalMax = -1e30, wMaxMax = 0.0, hitE0 = 0.0, hitL = 0.0, shUs[3] = {}; /* TEMP short: largest per-cycle book rise, per-hit balance rise; largest w; the open hit's start energy and losses; us by bin */
+   double hCarry = 0.0; /* TEMP hitsplit: an open hit's made booked out of earlier cycles' books */
+   double tOver = 0.0, chMin = 1e30, chMax = 0.0, chRat = 0.0; long chEnt = 0, chExB = 0, chTch = 0, chCut = 0; /* TEMP consth: a hit's last step past the cycle's end (the next cycle starts there); per open hit: step min / max, largest hHit / the share rule's h, entry steps halved, exit pieces halved, steps cut by a touch, by the exit cut */
+   double trCr[18] = {}, trV = 0.0, trRes = 0.0, trResAll = 0.0; long trSteps = 0; int trC = -1; /* TEMP verlet build 1: the open hit's energy made by term (ShortStep cr bins), its touch speed, largest step residual; its steps and contact */
+   std::map<std::string, long> stopBy; /* TEMP keptHit build 2: per entry search, the host that set the clearance (N: not held, listed; H: a held plane's own OnePlane; B: box of a non-mesh host; P: a part's reach; none: 0.1 m cap) */
+   std::string lastStop; /* TEMP keptHit build 2 */
+}; /* TEMP */
+static TempKept g_kept; /* TEMP */
 
 struct ContactSystemImpl
 {
@@ -617,6 +653,610 @@ struct ContactSystemImpl
       s.am = pb->m_angularmomentum;
       s.set = true;
    }
+   static void WriteMoved(HitBall *const pb, const V3 &c, const V3 &v, const V3 &w, const V3 &a, const V3 &al, const Vertex3Ds &posStart) /* TEMP alone2: the step's write of a ball moved for the whole cycle (WriteBack's tail) */
+   { /* TEMP */
+      WriteBall(pb, c, v, w); /* TEMP */
+      HitBall::OwnState &own = pb->m_own;   // (with them, its last acceleration and spin's: the next cycle's first guess, ball_guess_kept) /* TEMP (moved) */
+      own.a[0] = a.x; own.a[1] = a.y; own.a[2] = a.z; /* TEMP (moved) */
+      own.al[0] = al.x; own.al[1] = al.y; own.al[2] = al.z; /* TEMP (moved) */
+      const Vertex3Ds ds = pb->m_d.m_pos - posStart; /* TEMP (moved) */
+      pb->m_lastEventSqrDist += ds.LengthSquared(); /* TEMP (moved) */
+#ifdef C_DYNAMIC /* TEMP (moved) */
+      pb->m_drsq = ds.LengthSquared(); /* TEMP (moved) */
+#endif /* TEMP (moved) */
+      pb->m_rubberAdvanced = true;   // the ball has been moved for the whole cycle (else HitBall::UpdateDisplacements moves its floats again) /* TEMP (moved) */
+   } /* TEMP */
+   // TEMP alone: back to today's path; the contact's state handed back to its records (as the island's write-back keeps them) so the next full cycle continues the same contact
+   static void TempAloneLeave(const int why) /* TEMP */
+   { /* TEMP */
+      TempKept &k = g_kept; /* TEMP */
+      k.on = false; /* TEMP */
+      k.why[why]++; /* TEMP */
+      HitBall *const pb = k.pb; /* TEMP */
+      bool alive = false; /* TEMP */
+      for (auto *const b : g_pplayer->m_vball) /* TEMP */
+         alive = alive || &b->m_hitBall == pb; /* TEMP */
+      if (!alive || pb->m_contact != k.e) /* TEMP: the ball is gone: nothing to hand back */
+         return; /* TEMP */
+      k.hitting = false; /* TEMP keptHit: a hit in progress is today's path's from here (its contacts handed back as they are) */
+      k.tOver = 0.0; /* TEMP consth: today's path takes the ball as it is (up to one hit step past the cycle's end) */
+      for (int c = 0; c < k.k.S.nc; c++) /* TEMP keptHit: every held contact's state to its own row */
+      { /* TEMP */
+      if (k.hosts[c] == nullptr) /* TEMP keptHit */
+         continue; /* TEMP keptHit */
+      ContactMem &km = k.e->Mem(k.hosts[c], k.surfs[c]); /* TEMP keptHit (was the playfield's only) */
+      const double *const x = k.k.s + 9 + 7 * c; /* TEMP keptHit */
+      const bool t = k.k.S.Depth(c, k.k.s) > 0.0; /* TEMP keptHit */
+      km.touching = t; /* TEMP */
+      km.lasting = t && km.lasting; /* TEMP */
+      km.xi = t ? V3(x[0], x[1], x[2]) : V3(); /* TEMP */
+      km.ra = RubberContact::RollAngle(); /* TEMP */
+      if (t) /* TEMP */
+      { /* TEMP */
+         km.ra.th = V3(x[3], x[4], x[5]); /* TEMP */
+         km.ra.tw = x[6]; /* TEMP */
+      } /* TEMP */
+      km.sm = RubberContact::SlipMem(); /* TEMP: (as LhWrite: no record from the local state) */
+      if (!t) /* TEMP */
+         km.reff = 0.0; /* TEMP */
+      else if (!(km.reff > 0.0)) /* TEMP keptHit: a held plane touched in the kept frame: its radius the ball's (LhFlat's reff = R) */
+         km.reff = k.k.S.R; /* TEMP keptHit */
+      for (SurfaceContact &it : k.e->items) /* TEMP */
+         if (it.r == k.hosts[c]) /* TEMP keptHit */
+         { /* TEMP */
+            it.touching = t; /* TEMP */
+            SurfaceState &ss = it.Surf(k.surfs[c]); /* TEMP keptHit */
+            ss.endKept.Clear(); /* TEMP */
+            ss.keptGap.on = false; /* TEMP */
+            ss.keptGap.ClearPieces(); /* TEMP */
+            break; /* TEMP */
+         } /* TEMP */
+      } /* TEMP keptHit */
+   } /* TEMP */
+   // TEMP alone: a cycle LeanTry took whole (its offer, the row captured at the island's write-back) becomes the kept ball when it is the only ball. Clearance C: the largest r
+   // (doubling from LeanTry's one-cycle reach to 0.1 m, the entry search's cost cap; then 4 halvings) for which the ball's finder query out to r lists no static mesh host but the
+   // playfield and OnePlane holds (one region of normal n, no outline edge, corner, curve or groove within R + r); then each fixed non-mesh host's box distance less R and each
+   // moving part's CullDist less R (the part cull's reach)
+   static void TempAloneEnter(const double dt) /* TEMP */
+   { /* TEMP */
+      TempKept &k = g_kept; /* TEMP */
+      GroupStep::TempAloneOffer &o = GroupStep::TempAlone(); /* TEMP */
+      const bool offered = o.on && k.pendPb != nullptr; /* TEMP */
+      HitBall *const pb = k.pendPb; /* TEMP */
+      o.on = false; /* TEMP */
+      k.pendPb = nullptr; /* TEMP */
+      if (!offered) /* TEMP */
+         return; /* TEMP */
+      if (g_pplayer->m_vball.size() != 1 || &g_pplayer->m_vball[0]->m_hitBall != pb || pb->m_contact != k.pendE) /* TEMP */
+      { /* TEMP */
+         k.noEntry++; /* TEMP */
+         return; /* TEMP */
+      } /* TEMP */
+      const SurfaceContact *row = nullptr; /* TEMP */
+      for (const SurfaceContact &it : k.pendE->items) /* TEMP */
+         if (it.r == k.pendHost) /* TEMP */
+         { /* TEMP */
+            row = &it; /* TEMP */
+            break; /* TEMP */
+         } /* TEMP */
+      if (row == nullptr) /* TEMP */
+      { /* TEMP */
+         k.noEntry++; /* TEMP */
+         return; /* TEMP */
+      } /* TEMP */
+      const auto t0 = std::chrono::steady_clock::now(); /* TEMP */
+      const V3 c(o.s[0], o.s[1], o.s[2]), v(o.s[3], o.s[4], o.s[5]), n(o.S.n[0][0], o.S.n[0][1], o.S.n[0][2]); /* TEMP */
+      BallSI bs; /* TEMP */
+      bs.R = o.S.R; /* TEMP */
+      bs.m = o.S.m; /* TEMP */
+      const double gl = std::sqrt(o.S.g[0] * o.S.g[0] + o.S.g[1] * o.S.g[1] + o.S.g[2] * o.S.g[2]); /* TEMP */
+      const double reach1 = (v.Length() + gl * dt) * dt; /* TEMP: LeanTry's one-cycle reach */
+      thread_local std::vector<ContactHost *> hosts; /* TEMP */
+      const int nH = o.S.nc; /* TEMP keptHit: the held contacts (0 the playfield) */
+      const SurfaceContact *rows[GroupStep::LhSolve::kC] = {}; /* TEMP keptHit: each held plane's row on the ball's list (none: not held) */
+      rows[0] = row; /* TEMP keptHit */
+      for (int j = 1; j < nH; j++) /* TEMP keptHit */
+         for (const SurfaceContact &it : k.pendE->items) /* TEMP keptHit */
+            if (k.pendHosts[j] != nullptr && it.r == k.pendHosts[j]) /* TEMP keptHit */
+            { /* TEMP keptHit */
+               rows[j] = &it; /* TEMP keptHit */
+               break; /* TEMP keptHit */
+            } /* TEMP keptHit */
+      const auto pass = [&](const double r) { /* TEMP */
+         k.searchQ++; /* TEMP */
+         ContactSurfaceHost::FinderQueryAt(pb, c, bs.R, r + 1e-9); /* TEMP build 2: every object, no candidate restriction; 1 nm over r: QueryRoom's rounding room (OnePlane needs room > r) */
+         hosts.clear(); /* TEMP */
+         ContactSurfaceHost::FinderHosts(pb, hosts); /* TEMP */
+         for (ContactHost *const h : hosts) /* TEMP */
+            if (static_cast<const ContactSurface *>(h) != k.pendHost) /* TEMP */
+            { /* TEMP keptHit: a held plane's host passes when its own faces within R + r are one plane, its held one (OnePlane); any other host stops the clearance */
+               int j = 1; /* TEMP keptHit */
+               while (j < nH && !(rows[j] != nullptr && static_cast<const ContactSurface *>(h) == k.pendHosts[j])) /* TEMP keptHit */
+                  j++; /* TEMP keptHit */
+               if (j >= nH) /* TEMP keptHit */
+                  return k.lastStop = "N:" + h->Name(), k.passWhy[0]++, false; /* TEMP build 2 */
+               if (!k.pendHosts[j]->OnePlane(bs, *rows[j], c, r, V3(o.S.n[j][0], o.S.n[j][1], o.S.n[j][2]))) /* TEMP keptHit */
+                  return k.lastStop = "H:" + h->Name(), k.passHeldOP++, false; /* TEMP keptHit: the held plane's own edge, corner or other face within reach (the wall-edge cap) */
+            } /* TEMP keptHit */
+         return k.pendHost->OnePlane(bs, *row, c, r, n) || (k.lastStop = "F:playfield OnePlane", k.passWhy[1]++, false); /* TEMP build 2 */
+      }; /* TEMP */
+      double lo = 0.0, hi = 0.0; /* TEMP */
+      if (pass(reach1)) /* TEMP */
+      { /* TEMP */
+         lo = reach1; /* TEMP */
+         while (lo < 0.1) /* TEMP */
+         { /* TEMP */
+            if (pass(2.0 * lo)) /* TEMP */
+               lo *= 2.0; /* TEMP */
+            else /* TEMP */
+            { /* TEMP */
+               hi = 2.0 * lo; /* TEMP */
+               break; /* TEMP */
+            } /* TEMP */
+         } /* TEMP */
+         for (int i = 0; hi > 0.0 && i < 4; i++) /* TEMP */
+         { /* TEMP */
+            const double m = 0.5 * (lo + hi); /* TEMP */
+            if (pass(m)) /* TEMP */
+               lo = m; /* TEMP */
+            else /* TEMP */
+               hi = m; /* TEMP */
+         } /* TEMP */
+      } /* TEMP */
+      double C = lo; /* TEMP */
+      std::string stop = hi > 0.0 || lo == 0.0 ? k.lastStop : std::string("none (0.1 m cap)"); /* TEMP keptHit build 2: the refusal at the search's last failed pass */
+      k.parts.clear(); /* TEMP */
+      for (ContactHost *const h : ContactHost::Registry()) /* TEMP */
+      { /* TEMP */
+         if (ContactMovingPart *const mp = h->MovingPart()) /* TEMP */
+         { /* TEMP */
+            k.parts.push_back(mp); /* TEMP */
+            if (h->m_enabled && h->m_set.contact && mp->CullDist(c) - bs.R < C) /* TEMP keptHit build 2 (the stop's name) */
+            { /* TEMP keptHit build 2 */
+               C = mp->CullDist(c) - bs.R; /* TEMP */
+               stop = "P:" + h->Name(); /* TEMP keptHit build 2 */
+            } /* TEMP keptHit build 2 */
+            continue; /* TEMP */
+         } /* TEMP */
+         if (h->FinderObjIndex() >= 0 || static_cast<const ContactSurface *>(h) == k.pendHost || !h->m_enabled || !h->m_set.contact) /* TEMP */
+            continue; /* TEMP */
+         const FRect3D &bb = h->m_hitBBox; /* TEMP */
+         const double px = c.x / U, py = c.y / U, pz = c.z / U; /* TEMP */
+         const double dx = std::max({ (double)bb.left - px, 0.0, px - (double)bb.right }), dy = std::max({ (double)bb.top - py, 0.0, py - (double)bb.bottom }), /* TEMP */
+                      dz = std::max({ (double)bb.zlow - pz, 0.0, pz - (double)bb.zhigh }); /* TEMP */
+         if (std::sqrt(dx * dx + dy * dy + dz * dz) * U - bs.R < C) /* TEMP keptHit build 2 (the stop's name) */
+         { /* TEMP keptHit build 2 */
+            C = std::sqrt(dx * dx + dy * dy + dz * dz) * U - bs.R; /* TEMP */
+            stop = "B:" + h->Name(); /* TEMP keptHit build 2 */
+         } /* TEMP keptHit build 2 */
+      } /* TEMP */
+      k.stopBy[(C > reach1 ? "entered " : "refused ") + stop]++; /* TEMP keptHit build 2 */
+      k.searchUs += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count(); /* TEMP */
+      if (!(C > reach1)) /* TEMP */
+      { /* TEMP */
+         k.noEntry++; /* TEMP */
+         return; /* TEMP */
+      } /* TEMP */
+      k.on = true; /* TEMP */
+      k.pb = pb; /* TEMP */
+      k.e = k.pendE; /* TEMP */
+      k.host = k.pendHost; /* TEMP */
+      k.surf = k.pendSurf; /* TEMP */
+      for (int j = 0; j < GroupStep::LhSolve::kC; j++) /* TEMP keptHit: the held rows (a held plane with no row on the ball's list: none, never handed back; its contact stays in the problem) */
+      { /* TEMP keptHit */
+         k.hosts[j] = j == 0 ? k.pendHost : j < nH && rows[j] != nullptr ? k.pendHosts[j] : nullptr; /* TEMP keptHit */
+         k.surfs[j] = j == 0 ? k.pendSurf : k.pendSurfs[j]; /* TEMP keptHit */
+         k.hitC[j] = k.seen[j] = false; /* TEMP keptHit */
+         k.prevOn[j] = j < nH && o.S.Depth(j, o.s) > 0.0; /* TEMP keptHit */
+      } /* TEMP keptHit */
+      k.hitting = false; /* TEMP keptHit */
+      k.tOver = 0.0; /* TEMP consth */
+      k.heldEntries += nH > 1 ? 1 : 0; /* TEMP keptHit */
+      k.heldCont += nH - 1; /* TEMP keptHit */
+      k.c0 = c; /* TEMP */
+      k.C = C; /* TEMP */
+      k.ext = pb->ExternalVelocityIncrement(false); /* TEMP */
+      k.k = o; /* TEMP */
+      k.entries++; /* TEMP */
+      k.n2 = 0; /* TEMP alone2 */
+      { /* TEMP alone2 build 1: at entry, the offered state (s0) against the ball's owned state (s1: c, v) and its floats (fl, m); dxv: offered x - owned x */
+         const double own[6] = { pb->m_own.c[0], pb->m_own.c[1], pb->m_own.c[2], pb->m_own.v[0], pb->m_own.v[1], pb->m_own.v[2] }; /* TEMP */
+         const double fl[3] = { pb->m_d.m_pos.x * U, pb->m_d.m_pos.y * U, pb->m_d.m_pos.z * U }; /* TEMP */
+         GroupStep::TempA2Row("enter", g_contactCycle, g_pplayer->m_time_msec, 1, k.entries, dt, o.s, own, own, fl, o.s[0] - own[0], o.S.Depth(0, o.s), o.S.Depth(0, own), o.dprev[0], o.hPrev); /* TEMP */
+      } /* TEMP */
+      k.cSum += C; /* TEMP */
+      k.cMin = std::min(k.cMin, C); /* TEMP */
+   } /* TEMP */
+   // TEMP alone: a kept ball's cycle: the leave tests, then the held plane in closed form (LhSolve::Depth), one LhSolve step, the ball written once (WriteBall), the losses booked.
+   // False: today's path takes this cycle (the state handed back first)
+   static bool TempAloneCycle(const double dt) /* TEMP */
+   { /* TEMP */
+      TempKept &k = g_kept; /* TEMP */
+      if (!k.on) /* TEMP */
+         return false; /* TEMP */
+      HitBall *const pb = k.pb; /* TEMP */
+      const auto &vb = g_pplayer->m_vball; /* TEMP */
+      GroupStep::TempAloneOffer &o = k.k; /* TEMP */
+      GroupStep::LhSolve &S = o.S; /* TEMP */
+      int why = -1; /* TEMP */
+      if (vb.size() != 1 || &vb[0]->m_hitBall != pb || pb->m_contact != k.e || !pb->m_own.set) /* TEMP: another ball, or this one gone */
+         why = 0; /* TEMP */
+      else if (std::memcmp(pb->m_own.c, o.s, sizeof(double) * 3) != 0 || std::memcmp(pb->m_own.v, o.s + 3, sizeof(double) * 3) != 0 || std::memcmp(pb->m_own.w, o.s + 6, sizeof(double) * 3) != 0) /* TEMP alone2: a script or driver move: the owned state (LoadBalls has taken any outside change into it) is no longer the kept state the last kept cycle wrote */
+         why = 1; /* TEMP */
+      else if (KickerHold::Held(pb) || pb->m_d.m_lockedInKicker || pb->m_sleepGroup != 0) /* TEMP */
+         why = 2; /* TEMP */
+      else if (Magnets::Active() || (g_pplayer->m_physics->GetBallControl() != nullptr && pb->m_pBall == g_pplayer->m_physics->GetBallControl()->GetDraggedBall())) /* TEMP: any magnet on; a dragged ball */
+         why = 3; /* TEMP */
+      else if (!(pb->ExternalVelocityIncrement(false) == k.ext)) /* TEMP: a nudge (gravity + nudge changed) */
+         why = 4; /* TEMP */
+      else /* TEMP */
+         for (const ContactMovingPart *const mp : k.parts) /* TEMP: every moving part, the turntable disc included */
+            if (!PartQuiet(mp)) /* TEMP */
+            { /* TEMP */
+               why = 5; /* TEMP */
+               break; /* TEMP */
+            } /* TEMP */
+      if (why < 0) /* TEMP */
+      { /* TEMP */
+         const V3 c(o.s[0], o.s[1], o.s[2]), v(o.s[3], o.s[4], o.s[5]); /* TEMP */
+         const double gl = std::sqrt(S.g[0] * S.g[0] + S.g[1] * S.g[1] + S.g[2] * S.g[2]); /* TEMP */
+         if ((c - k.c0).Length() + (v.Length() + gl * dt) * dt >= k.C) /* TEMP: travel since entry + this cycle's reach */
+            why = 6; /* TEMP */
+      } /* TEMP */
+      if (why >= 0) /* TEMP */
+      { /* TEMP */
+         TempAloneLeave(why); /* TEMP */
+         return false; /* TEMP */
+      } /* TEMP */
+      static const bool chk = getenv("VPX_GROUP_STATS") != nullptr; /* TEMP: the book check, untimed runs only */
+      const auto tK0 = std::chrono::steady_clock::now(); /* TEMP keptHit */
+      const double e0 = chk ? S.Energy(o.s) : 0.0; /* TEMP */
+      // TEMP keptHit: the cycle in steps on the same LhSolve: no hit -> one step to the cycle's end, or one step to the earliest predicted touch of a held plane not touching
+      // (TouchRoot at gap 0: hit_event F1's gap-0 time under the constant closing a, here gravity's); a hit (a held plane that closes) -> steps of tc / local_hit_steps (LocalHit's
+      // HitTc at the closing speed the contact's energy gives) until every hit contact opens by its law (LhSolve::Opening) or local_hit_hold tc (it stays as a lasting contact);
+      // a hit that reaches the cycle's end goes on next cycle. All or nothing: a failed step or a rise over 1 uJ writes nothing and today's path takes the whole cycle
+      constexpr int kC = GroupStep::LhSolve::kC; /* TEMP keptHit */
+      const int nc = S.nc, ns = 9 + 7 * nc; /* TEMP keptHit */
+      double s[GroupStep::LhSolve::kS], y[GroupStep::LhSolve::kS] = {}, dp[kC], d0s[kC] = {}, vTouch[kC] = {}; /* TEMP keptHit */
+      std::memcpy(s, o.s, sizeof(s)); /* TEMP keptHit */
+      std::memcpy(dp, o.dprev, sizeof(dp)); /* TEMP keptHit */
+      static const bool constH = []() { const char *const e = getenv("VPX_TEMP_CONSTH"); return e != nullptr && atoi(e) == 1; }(); /* TEMP consth (brief_consth.md): a hit stepped at one h (hHit, from the stiffness at the peak depth its closing energy reaches) to its end, across cycle ends; the entry and the exit's last piece sized by TrapStep */
+      double hP = o.hasPrev ? o.hPrev : dt, hHit = k.hHit, tHold = k.tHold, tl = k.tl, t = constH ? k.tOver : 0.0; /* TEMP keptHit (consth: from the last hit step's end past the cycle's end) */
+      bool hasP = o.hasPrev, hitting = k.hitting, hitC[kC], seen[kC], prevOn[kC], wr0[kC], started[kC] = {}; /* TEMP keptHit */
+      std::memcpy(hitC, k.hitC, sizeof(hitC)); /* TEMP keptHit */
+      std::memcpy(seen, k.seen, sizeof(seen)); /* TEMP keptHit */
+      std::memcpy(prevOn, k.prevOn, sizeof(prevOn)); /* TEMP keptHit */
+      for (int c = 0; c < nc; c++) /* TEMP keptHit */
+         wr0[c] = S.Depth(c, s) > 0.0; /* TEMP keptHit */
+      double lN = 0.0, lS = 0.0, lD = 0.0, lR = 0.0, lT = 0.0, riseMax = -1e30; /* TEMP */
+      long steps = 0, hitStepsC = 0, sepC = 0, holdC = 0, kinds[3] = {}; /* TEMP keptHit */
+      const bool hitIn = hitting; /* TEMP keptHit: a hit carried in from the last cycle */
+      static const bool shortOn = []() { const char *const e = getenv("VPX_TEMP_SHORT"); return e != nullptr && atoi(e) == 1; }(); /* TEMP short: plain explicit steps (LhSolve::ShortStep) in place of S.Step */
+      static const double share = []() { const char *const e = getenv("VPX_TEMP_SHORT_SHARE"); return e != nullptr && *e ? atof(e) : 0.2; }(); /* TEMP short: h = share / w_max (semi-implicit Euler stable for w h < 2; energy error ~ (w h)^2) */
+      static const double shareRest = []() { const char *const e = getenv("VPX_TEMP_SHARE_REST"); return e != nullptr && *e ? atof(e) : share; }(); /* TEMP rest: the share for a step with no hit in progress and no predicted touch in it (Verlet stable to w h < 2); unset = the hit share */
+      double eHit0 = k.hitE0, lHit = k.hitL, wMx = 0.0; /* TEMP short */
+      static const bool verletOn = []() { const char *const e = getenv("VPX_TEMP_VERLET"); return e != nullptr && atoi(e) == 1; }(); /* TEMP verlet build 2: velocity Verlet (LhSolve::VerletStep) in place of ShortStep's semi-implicit Euler */
+      static const bool stepWOn = []() { const char *const e = getenv("VPX_TEMP_STEPW"); return e != nullptr && atoi(e) == 1; }(); /* TEMP verlet build 2: the step's w from the stiffness at the deepest depth the step can reach (ShortForce) */
+      static const bool exitCutOn = []() { const char *const e = getenv("VPX_TEMP_EXITCUT"); return e != nullptr && atoi(e) == 1; }(); /* TEMP exit (brief_exit.md): VerletStep ends a step where an opening pressed contact's depth reaches 0 */
+      static const bool subOn = []() { const char *const e = getenv("VPX_TEMP_SUB"); return e != nullptr && atoi(e) == 1; }(); /* TEMP sub (brief_sub.md): a rest-share Verlet step steps the squash alone at the short step inside it */
+      static const bool subAvgOn = []() { const char *const e = getenv("VPX_TEMP_SUBAVG"); return e == nullptr || atoi(e) != 0; }(); /* TEMP sub2: the end's Coulomb cap and patch from the push averaged over the short steps (on unless =0) */
+      const long long sub0 = GroupStep::LhSolve::subSteps; /* TEMP sub: the count at this cycle's start */
+      GroupStep::LhSolve::SF vF; /* TEMP verlet build 2: the last step's end force, kept within this cycle */
+      bool vFOk = false; /* TEMP */
+      double crS[18] = {}, crCyc[18] = {}, resCyc = 0.0; /* TEMP verlet build 1:this step's energy made by term, the cycle's, the cycle's largest step residual (E end + losses - E start - the terms' sum) */
+      static FILE *const trf = []() { const char *const p = getenv("VPX_TEMP_TERMS"); FILE *const q = p != nullptr && *p ? fopen(p, "w") : nullptr; if (q != nullptr) { fprintf(q, "kind,t_ms,c,v_ms,bal_uJ,sum_uJ,res_uJ,steps"); for (int b = 0; b < 18; b++) fprintf(q, ",b%d", b); fprintf(q, "\n"); } return q; }(); /* TEMP verlet build 1: H a hit's terms (touch to its end), C a kept cycle's (book rise over 1 uJ), uJ */
+      const auto trRow = [](const char *kind, const int c, const double v, const double bal, const double *cr, const double res, const long st) { /* TEMP verlet build 1 */
+         if (trf == nullptr) /* TEMP */
+            return; /* TEMP */
+         double sm = 0.0; /* TEMP */
+         for (int b = 0; b < 18; b++) /* TEMP */
+            sm += cr[b]; /* TEMP */
+         fprintf(trf, "%s,%u,%d,%.5f,%.5g,%.5g,%.3g,%ld", kind, g_pplayer->m_time_msec, c, v, bal * 1e6, sm * 1e6, res * 1e6, st); /* TEMP */
+         for (int b = 0; b < 18; b++) /* TEMP */
+            fprintf(trf, ",%.5g", cr[b] * 1e6); /* TEMP */
+         fprintf(trf, "\n"); /* TEMP */
+      }; /* TEMP verlet build 1 */
+      const auto closing = [&S](const int c, const double *x) { return -(S.n[c][0] * x[3] + S.n[c][1] * x[4] + S.n[c][2] * x[5]); }; /* TEMP keptHit */
+      const auto startHit = [&](const int c, const double vc) { /* TEMP keptHit: LocalHit's step: tc / local_hit_steps at the closing speed the contact's energy gives */
+         hitC[c] = true; /* TEMP */
+         if (hitting) /* TEMP: a contact that closes inside the hit joins it */
+            return; /* TEMP */
+         if (shortOn && chk) /* TEMP short: the hit's balance starts here */
+         { /* TEMP */
+            eHit0 = S.Energy(s); /* TEMP */
+            lHit = 0.0; /* TEMP */
+            for (int b = 0; b < 18; b++) /* TEMP verlet build 1: the terms from the step the contact closed in (zero before a step: the balance's window plus that step) */
+               k.trCr[b] = crS[b]; /* TEMP */
+            k.trV = vc; /* TEMP */
+            k.trC = c; /* TEMP */
+            k.trRes = 0.0; /* TEMP */
+            k.trSteps = 0; /* TEMP */
+         } /* TEMP */
+         const auto &L = S.L[c]; /* TEMP */
+         const double d = S.Depth(c, s); /* TEMP */
+         const double vE = std::sqrt(std::max(vc, 0.0) * std::max(vc, 0.0) + (d > 0.0 ? 2.0 * L.V(d) / L.mRed : 0.0)); /* TEMP */
+         const double tc = GroupStep::Group::HitTc(L.kH, 0.0, L.mRed, vE); /* TEMP */
+         hitting = true; /* TEMP */
+         tl = 0.0; /* TEMP */
+         hHit = tc / std::max(o.hitSteps, 1.0); /* TEMP */
+         tHold = o.hold * tc; /* TEMP */
+         if (constH) /* TEMP consth: the hit's one step: the share rule (VerletStep's share / w, share / (c/m)) at the state moved to the peak depth its energy reaches (DPk, DOfE): ShortForce there, no copy of its stiffness rules */
+            hHit = S.HitH(c, s, d, vc, share, dt); /* TEMP anyhit: consth's piece moved into LhSolve::HitH (shared with LocalHit) */
+         k.chMin = 1e30; /* TEMP consth: the hit's step counters (both paths) */
+         k.chMax = k.chRat = 0.0; /* TEMP consth */
+         k.chEnt = k.chExB = k.chTch = k.chCut = 0; /* TEMP consth */
+         kinds[c == 0 ? 0 : std::fabs(S.n[c][2]) < 0.5 ? 1 : 2]++; /* TEMP: 0 playfield landing, 1 wall, 2 ramp floor / other */
+      }; /* TEMP keptHit */
+      while (t < dt - 1e-12) /* TEMP keptHit */
+      { /* TEMP */
+         for (int b = 0; b < 18; b++) /* TEMP verlet build 1 */
+            crS[b] = 0.0; /* TEMP */
+         double h = constH && hitting ? hHit : dt - t; /* TEMP (consth: a hit's step, past the cycle's end too) */
+         int cT = -1, cN = -1; /* TEMP (consth: cN the contact closing now) */
+         bool touchNow = false; /* TEMP rest: a held plane not touching closes now (stepped by ShortStep / VerletStep, no approach step) */
+         bool zl[kC] = {}; /* TEMP sub3: contact at depth exactly 0 and leaving at this step's start */
+         for (int c = 0; c < nc; c++) /* TEMP sub3 */
+            if (const double d = S.Depth(c, s); std::fabs(d) <= 1e-12 && closing(c, s) < 0.0) /* TEMP sub3 */
+            { /* TEMP sub3 */
+               zl[c] = d == 0.0; /* TEMP sub3 */
+               (zl[c] ? GroupStep::LhSolve::zLeave : GroupStep::LhSolve::zNear)++; /* TEMP sub3 */
+            } /* TEMP sub3 */
+         if (hitting && !shortOn) /* TEMP (short: the touch roots in a hit too; ShortStep sets its own step) */
+            h = std::min(hHit, dt - t); /* TEMP: the last hit step cut at the cycle's end */
+         else /* TEMP: the predicted touch (Requirements J1: one rule, TouchRoot) of each held plane not touching */
+            for (int c = 0; c < nc; c++) /* TEMP */
+               if (const double d = S.Depth(c, s); d <= 0.0) /* TEMP */
+               { /* TEMP */
+                  const double tr = GroupStep::TouchRoot(-d, closing(c, s), -(S.n[c][0] * S.g[0] + S.n[c][1] * S.g[1] + S.n[c][2] * S.g[2]), 0.0); /* TEMP */
+                  if (shortOn && tr < 1e-9) /* TEMP short: closing now: stepped by ShortStep from its closing energy, no zero-length approach */
+                  { /* TEMP rest */
+                     touchNow = true; /* TEMP rest: a touch inside this step: the hit share */
+                     cN = cN < 0 ? c : cN; /* TEMP consth: the first contact closing now */
+                     continue; /* TEMP */
+                  } /* TEMP rest */
+                  if (tr < h) /* TEMP */
+                  { /* TEMP */
+                     h = tr; /* TEMP */
+                     cT = c; /* TEMP */
+                  } /* TEMP */
+               } /* TEMP */
+         if (cT >= 0 && zl[cT]) /* TEMP sub3 */
+            GroupStep::LhSolve::zCut++; /* TEMP sub3 */
+         if (cT >= 0 && h < 1e-9) /* TEMP: at the touch now: the hit starts without an approach step */
+         { /* TEMP */
+            startHit(cT, closing(cT, s)); /* TEMP */
+            continue; /* TEMP */
+         } /* TEMP */
+         if (constH && verletOn && shortOn && cN >= 0 && !hitting) /* TEMP consth: a contact closing now starts the hit before its entry step (the entry is a hit step: hHit and TrapStep) */
+         { /* TEMP consth */
+            startHit(cN, closing(cN, s)); /* TEMP consth */
+            h = cT >= 0 ? std::min(h, hHit) : hHit; /* TEMP consth: the hit's step, or a nearer touch */
+         } /* TEMP consth */
+         S.h = h; /* TEMP */
+         const double lSum0 = lN + lS + lD + lR + lT; /* TEMP short */
+         if (shortOn) /* TEMP short: one plain step (its h at most the cycle's rest or the next touch); no energy rule (lead 2026-12-21: recorded, not fallen back) */
+         { /* TEMP */
+            for (int c = 0; c < nc; c++) /* TEMP: the depth history, as S.Step leaves it */
+               d0s[c] = S.Depth(c, s); /* TEMP */
+            const double shareStep = hitting || cT >= 0 || touchNow ? share : shareRest; /* TEMP rest: a step with no hit in progress and no predicted touch in it takes the rest share */
+            const bool cH = constH && verletOn && hitting; /* TEMP consth: a hit step: h fixed (hHit or the touch), only the entry and the exit's last piece shortened (TrapStep) */
+            if (cH) /* TEMP consth */
+            { /* TEMP consth */
+               if (cT >= 0) /* TEMP consth: a new touch shortened it */
+                  k.chTch++; /* TEMP consth */
+               if (!vFOk) /* TEMP consth: the start force (VerletStep takes it as its f0: the same call it makes) */
+               { /* TEMP consth */
+                  S.ShortForce(s, h, shareStep, stepWOn, vF); /* TEMP consth */
+                  vFOk = true; /* TEMP consth */
+               } /* TEMP consth */
+               if (chk) /* TEMP consth: the share rule's h against hHit, for the report */
+                  k.chRat = std::max(k.chRat, hHit * std::max(std::sqrt(vF.w2), vF.cm) / share); /* TEMP consth */
+               h = S.HitTrim(s, h, vF, k.chEnt, k.chExB); /* TEMP anyhit: consth's piece moved into LhSolve::HitTrim (shared with LocalHit) */
+            } /* TEMP consth */
+            if (verletOn) /* TEMP verlet build 2 */
+               S.h = S.VerletStep(s, y, h, cH ? 1e30 : shareStep, lN, lS, lD, lR, lT, wMx, chk, chk ? crS : nullptr, stepWOn, vF, vFOk, exitCutOn, subOn && shareStep != share, subAvgOn); /* TEMP (exit: exitCutOn; sub: rest-share steps only; sub2: subAvgOn) (consth: share 1e30: h as given) */
+            else /* TEMP */
+               S.h = S.ShortStep(s, y, h, shareStep, lN, lS, lD, lR, lT, wMx, chk, chk ? crS : nullptr, stepWOn); /* TEMP (verlet build 1: the terms, stats runs only) */
+            if (cH && S.h < h) /* TEMP consth: the exit cut ended it at d = 0 */
+               k.chCut++; /* TEMP consth */
+            if (chk && hitting) /* TEMP consth: the hit's step lengths */
+            { /* TEMP consth */
+               k.chMin = std::min(k.chMin, S.h); /* TEMP consth */
+               k.chMax = std::max(k.chMax, S.h); /* TEMP consth */
+            } /* TEMP consth */
+         } /* TEMP */
+         const int r = shortOn ? 1 : S.Step(s, y, dp, hasP ? hP : S.h, hasP, d0s); /* TEMP */
+         if (r < 0 || (!shortOn && S.rise > 1e-6) || steps >= (shortOn ? 100000 : 3000)) /* TEMP: a failed step, a rise over 1 uJ or the step guard: nothing written */
+         { /* TEMP */
+            TempAloneLeave(7); /* TEMP */
+            return false; /* TEMP */
+         } /* TEMP */
+         if (!shortOn) /* TEMP short: ShortStep booked its own */
+            S.Losses(s, y, lN, lS, lD, lR, lT); /* TEMP */
+         if (shortOn && hitting) /* TEMP short */
+            lHit += lN + lS + lD + lR + lT - lSum0; /* TEMP */
+         if (shortOn && chk) /* TEMP verlet build 1: the step's made energy against the terms' sum; the terms into the cycle's and the open hit's */
+         { /* TEMP */
+            double sm = 0.0; /* TEMP */
+            for (int b = 0; b < 18; b++) /* TEMP */
+            { /* TEMP */
+               sm += crS[b]; /* TEMP */
+               crCyc[b] += crS[b]; /* TEMP */
+               if (hitting) /* TEMP */
+                  k.trCr[b] += crS[b]; /* TEMP */
+            } /* TEMP */
+            const double res = std::fabs(S.Energy(y) + lN + lS + lD + lR + lT - lSum0 - S.Energy(s) - sm); /* TEMP */
+            resCyc = std::max(resCyc, res); /* TEMP */
+            k.trResAll = std::max(k.trResAll, res); /* TEMP */
+            if (hitting) /* TEMP */
+            { /* TEMP */
+               k.trRes = std::max(k.trRes, res); /* TEMP */
+               k.trSteps++; /* TEMP */
+            } /* TEMP */
+         } /* TEMP */
+         k.wMaxMax = std::max(k.wMaxMax, wMx); /* TEMP short */
+         riseMax = std::max(riseMax, S.rise); /* TEMP */
+         hP = S.h; /* TEMP */
+         hasP = true; /* TEMP */
+         for (int c = 0; c < nc; c++) /* TEMP */
+            dp[c] = d0s[c]; /* TEMP */
+         std::memcpy(s, y, sizeof(double) * (size_t)ns); /* TEMP */
+         t += S.h; /* TEMP */
+         steps++; /* TEMP */
+         for (int c = 0; c < nc; c++) /* TEMP sub3 */
+            if (zl[c] && cT != c && S.Depth(c, s) > 0.0) /* TEMP sub3: started at 0 leaving, pressed now, the step not cut at its touch */
+               GroupStep::LhSolve::zBack++; /* TEMP sub3 */
+         if (hitting) /* TEMP */
+         { /* TEMP */
+            tl += S.h; /* TEMP */
+            hitStepsC++; /* TEMP */
+         } /* TEMP */
+         for (int c = 0; c < nc; c++) /* TEMP: a contact that closes is a hit (LocalHit's rule) */
+         { /* TEMP */
+            const bool on = S.Depth(c, s) > 0.0; /* TEMP */
+            if (on && !prevOn[c]) /* TEMP */
+            { /* TEMP */
+               started[c] = true; /* TEMP */
+               vTouch[c] = closing(c, s); /* TEMP */
+               startHit(c, vTouch[c]); /* TEMP */
+            } /* TEMP */
+            prevOn[c] = on; /* TEMP */
+            seen[c] = seen[c] || (on && hitC[c]); /* TEMP */
+         } /* TEMP */
+         if (cT >= 0 && !hitting) /* TEMP: the approach step ended at the predicted touch, the plane not yet pressed: the hit starts here */
+         { /* TEMP */
+            vTouch[cT] = closing(cT, s); /* TEMP */
+            startHit(cT, vTouch[cT]); /* TEMP */
+         } /* TEMP */
+         if (hitting) /* TEMP: the end of the hit: every hit contact pressed and let go by its law, or the hold */
+         { /* TEMP */
+            bool sep = true; /* TEMP */
+            for (int c = 0; c < nc; c++) /* TEMP */
+               if (hitC[c] && (!seen[c] || !S.Opening(c, s))) /* TEMP */
+                  sep = false; /* TEMP */
+            if (sep || tl >= tHold * (1.0 - 1e-12)) /* TEMP */
+            { /* TEMP */
+               sepC += sep ? 1 : 0; /* TEMP */
+               holdC += sep ? 0 : 1; /* TEMP */
+               if (shortOn && chk) /* TEMP short: the hit's balance, touch to its end: E end + losses - E start */
+               { /* TEMP */
+                  const double bal = S.Energy(s) + lHit - eHit0; /* TEMP */
+                  k.hitBalMax = std::max(k.hitBalMax, bal); /* TEMP */
+                  k.hitBalN++; /* TEMP */
+                  k.hitBalOver += bal > 1e-6 ? 1 : 0; /* TEMP */
+                  trRow("H", k.trC, k.trV, bal, k.trCr, k.trRes, k.trSteps); /* TEMP verlet build 1 */
+                  if (trf != nullptr) /* TEMP consth: K row: t_ms, c, whole (terms' sum), body (whole - b2 - b3), entry (b2), exit (b3), bal, uJ; steps; h min / max / hHit, us; hHit x the share rule's w / share; entry halved, exit halved, touch cut, exit cut */
+                  { /* TEMP consth */
+                     double sm = 0.0; /* TEMP consth */
+                     for (int b = 0; b < 18; b++) /* TEMP consth */
+                        sm += k.trCr[b]; /* TEMP consth */
+                     fprintf(trf, "K,%u,%d,%.5g,%.5g,%.5g,%.5g,%.5g,%ld,%.4g,%.4g,%.4g,%.4g,%ld,%ld,%ld,%ld\n", g_pplayer->m_time_msec, k.trC, sm * 1e6, (sm - k.trCr[2] - k.trCr[3]) * 1e6, k.trCr[2] * 1e6, k.trCr[3] * 1e6, bal * 1e6, k.trSteps, k.chMin * 1e6, k.chMax * 1e6, constH ? hHit * 1e6 : 0.0, k.chRat, k.chEnt, k.chExB, k.chTch, k.chCut); /* TEMP consth */
+                  } /* TEMP consth */
+               } /* TEMP */
+               hitting = false; /* TEMP */
+               for (int c = 0; c < kC; c++) /* TEMP */
+                  hitC[c] = seen[c] = false; /* TEMP */
+            } /* TEMP */
+         } /* TEMP */
+      } /* TEMP keptHit */
+      k.tOver = constH ? std::max(0.0, t - dt) : 0.0; /* TEMP consth: the last hit step's end past the cycle's end (the ball written there; the next cycle starts there) */
+      k.lN += lN; /* TEMP */
+      k.lS += lS; /* TEMP */
+      k.lD += lD; /* TEMP */
+      k.lR += lR; /* TEMP */
+      k.lT += lT; /* TEMP */
+      k.riseMax = std::max(k.riseMax, riseMax); /* TEMP */
+      if (chk) /* TEMP */
+         k.bookAbs = std::max(k.bookAbs, std::fabs(S.Energy(s) + lN + lS + lD + lR + lT - e0)); /* TEMP */
+      if (chk && shortOn) /* TEMP short: the cycle's signed rise */
+      { /* TEMP */
+         static const bool hitSplit = []() { const char *const e = getenv("VPX_TEMP_HITSPLIT"); return e != nullptr && atoi(e) == 1; }(); /* TEMP hitsplit (brief_hitsplit.md): a hit open at the cycle's end is checked whole: its made so far (sum of its terms, k.trCr) leaves this cycle's book and joins the cycle it ends in */
+         double hm = 0.0; /* TEMP hitsplit: the open hit's made so far (all its cycles) */
+         for (int b = 0; b < 18 && hitSplit && hitting; b++) /* TEMP hitsplit */
+            hm += k.trCr[b]; /* TEMP hitsplit */
+         if (hitSplit && hitting && vFOk) /* TEMP hitsplit: the check of (1): Verlet's open term (h^2/8m)|F|^2 + (h^2/8I)|T|^2 at the end force, h the last step's, vs the open hit's terms (sum - b2) */
+         { /* TEMP hitsplit */
+            double q = 0.0; /* TEMP hitsplit */
+            for (int c = 0; c < 6; c++) /* TEMP hitsplit */
+               q += S.h * S.h * vF.F[c] * vF.F[c] / (8.0 * (c < 3 ? S.m : S.I)); /* TEMP hitsplit */
+            trRow("Q", k.trC, S.h * 1e6, q, k.trCr, 0.0, k.trSteps); /* TEMP hitsplit: v_ms column = the last step's h, us */
+         } /* TEMP hitsplit */
+         const double rs = S.Energy(s) + lN + lS + lD + lR + lT - e0 + (hitSplit ? k.hCarry - hm : 0.0); /* TEMP (hitsplit: + the hit carried in, - the hit still open) */
+         k.hCarry = hm; /* TEMP hitsplit */
+         k.bookRiseMax = std::max(k.bookRiseMax, rs); /* TEMP */
+         k.bookOver += rs > 1e-6 ? 1 : 0; /* TEMP */
+         if (rs > 1e-6) /* TEMP verlet build 1: a cycle over 1 uJ, its terms */
+            trRow("C", -1, std::sqrt(s[3] * s[3] + s[4] * s[4] + s[5] * s[5]), rs, crCyc, resCyc, steps); /* TEMP */
+      } /* TEMP */
+      k.hitE0 = eHit0; /* TEMP short: an open hit's balance carried */
+      k.hitL = lHit; /* TEMP */
+      std::memcpy(o.dprev, dp, sizeof(dp)); /* TEMP keptHit */
+      o.hPrev = hP; /* TEMP */
+      o.hasPrev = true; /* TEMP */
+      std::memcpy(o.s, s, sizeof(double) * (size_t)ns); /* TEMP keptHit */
+      k.hitting = hitting; /* TEMP keptHit: carried to the next cycle */
+      k.hHit = hHit; /* TEMP keptHit */
+      k.tHold = tHold; /* TEMP keptHit */
+      k.tl = tl; /* TEMP keptHit */
+      std::memcpy(k.hitC, hitC, sizeof(hitC)); /* TEMP keptHit */
+      std::memcpy(k.seen, seen, sizeof(seen)); /* TEMP keptHit */
+      std::memcpy(k.prevOn, prevOn, sizeof(prevOn)); /* TEMP keptHit */
+      WriteMoved(pb, V3(s[0], s[1], s[2]), V3(s[3], s[4], s[5]), V3(s[6], s[7], s[8]), V3(S.acc[0], S.acc[1], S.acc[2]), V3(S.acc[3], S.acc[4], S.acc[5]), Vertex3Ds(pb->m_d.m_pos)); /* TEMP alone2 (a copy: WriteBall overwrites m_pos): the write WriteBack makes (moved for the cycle: no second float move); a, al the next first guess as LhWrite's aLast / alphaLast */
+      { /* TEMP keptHit: the script's Hit event of each held plane that started touching in the cycle, as the write-back's (its closing speed at the touch), dispatched after the step */
+         static Cycle kcy; /* TEMP */
+         kcy.partHits.clear(); /* TEMP */
+         kcy.hitEvents.clear(); /* TEMP */
+         kcy.releases.clear(); /* TEMP */
+         kcy.hitFloor = std::min(0.5f, g_pplayer->m_physics->HitSpeedMin()); /* TEMP */
+         static FILE *const evf = []() { const char *const p = getenv("VPX_TEMP_SHORT_EV"); FILE *const q = p != nullptr && *p ? fopen(p, "w") : nullptr; if (q != nullptr) fprintf(q, "t_ms,c,started,wr0,vtouch_ms,vn,floor,fired\n"); return q; }(); /* TEMP short build 2: each kept touch's event test */
+         for (int c = 0; c < nc; c++) /* TEMP */
+         { /* TEMP */
+            if (evf != nullptr && started[c]) /* TEMP short build 2: a touch that began this cycle */
+               fprintf(evf, "%u,%d,%d,%d,%.5f,%.4f,%.3f,", g_pplayer->m_time_msec, c, (int)started[c], (int)wr0[c], vTouch[c], vTouch[c] / VS, kcy.hitFloor); /* TEMP */
+            bool fired = false; /* TEMP short build 2 */
+            if (started[c] && !wr0[c] && k.hosts[c] != nullptr) /* TEMP */
+            { /* TEMP */
+               const float vn = (float)(vTouch[c] / VS); /* TEMP */
+               const HitObject *const ho = k.hosts[c]->HitEventObject(); /* TEMP */
+               const V3 nn(S.n[c][0], S.n[c][1], S.n[c][2]); /* TEMP */
+               if ((vn >= kcy.hitFloor || (ho != nullptr && ho->m_fe && vn >= ho->m_threshold)) && k.hosts[c]->HitEventWanted(nn)) /* TEMP */
+               { /* TEMP */
+                  kcy.partHits.push_back({ k.hosts[c], pb, vn, Vertex3Ds((float)nn.x, (float)nn.y, (float)nn.z) }); /* TEMP */
+                  k.hitEvents++; /* TEMP */
+                  fired = true; /* TEMP */
+               } /* TEMP */
+            } /* TEMP */
+            if (evf != nullptr && started[c]) /* TEMP short build 2: a touch that began this cycle */
+               fprintf(evf, "%d\n", (int)fired), fflush(evf); /* TEMP */
+         } /* TEMP */
+         if (!kcy.partHits.empty()) /* TEMP */
+            s_pendingCy = &kcy; /* TEMP */
+      } /* TEMP keptHit */
+      k.cycles++; /* TEMP */
+      TempAloneKept().push_back(g_pplayer->m_time_msec); /* TEMP */
+      const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - tK0).count(); /* TEMP keptHit */
+      k.keptUs += us; /* TEMP keptHit */
+      for (int j = 0; j < 3; j++) /* TEMP keptHit */
+         k.hits[j] += kinds[j]; /* TEMP keptHit */
+      { /* TEMP short: steps and time per kept cycle by bin: 0 at rest (|v| < 0.01 m/s at the end), 1 rolling, 2 a hit cycle */
+         const int bin = hitIn || hitStepsC > 0 ? 2 : s[3] * s[3] + s[4] * s[4] + s[5] * s[5] < 1e-4 ? 0 : 1; /* TEMP */
+         k.shSteps[bin] += steps; /* TEMP */
+         k.sbSteps[bin] += GroupStep::LhSolve::subSteps - sub0; /* TEMP sub: this cycle's short squash steps */
+         k.shCyc[bin]++; /* TEMP */
+         k.shUs[bin] += us; /* TEMP */
+      } /* TEMP short */
+      if (hitIn || hitStepsC > 0) /* TEMP keptHit: a hit cycle */
+      { /* TEMP */
+         k.hitCycles++; /* TEMP */
+         k.hitUs += us; /* TEMP */
+         k.hitCycUsMax = std::max(k.hitCycUsMax, us); /* TEMP */
+         k.hitSteps += hitStepsC; /* TEMP */
+         k.hitSep += sepC; /* TEMP */
+         k.hitHold += holdC; /* TEMP */
+         k.hitCarry += hitting ? 1 : 0; /* TEMP */
+      } /* TEMP */
+      return true; /* TEMP (keptHit: contact 0 opening no longer leaves: a landing is a held plane's hit) */
+   } /* TEMP */
 
    // SI state of a ball: its owned state, after the change test (the floats only where something outside the engine changed them)
    static void LoadState(Body &w)
@@ -2335,16 +2975,7 @@ struct ContactSystemImpl
             PLOGI << "ContactTrace t=" << g_pplayer->m_time_msec << " pos " << w.c.x / U << ' ' << w.c.y / U << ' ' << w.c.z / U << " v " << w.v.x << ' ' << w.v.y << ' ' << w.v.z << " w " << w.w.x << ' ' << w.w.y << ' ' << w.w.z
                   << " depth" << o.str() << " cluster " << isl.members.size();
          }
-         WriteBall(pb, w.c, w.v, w.w);
-         HitBall::OwnState &own = pb->m_own;   // (with them, its last acceleration and spin's: the next cycle's first guess, ball_guess_kept)
-         own.a[0] = w.a.x; own.a[1] = w.a.y; own.a[2] = w.a.z;
-         own.al[0] = w.al.x; own.al[1] = w.al.y; own.al[2] = w.al.z;
-         const Vertex3Ds ds = pb->m_d.m_pos - w.posStart;
-         pb->m_lastEventSqrDist += ds.LengthSquared();
-#ifdef C_DYNAMIC
-         pb->m_drsq = ds.LengthSquared();
-#endif
-         pb->m_rubberAdvanced = true;   // the ball has been moved for the whole cycle
+         WriteMoved(pb, w.c, w.v, w.w, w.a, w.al, w.posStart); /* TEMP alone2: WriteBack's tail moved into WriteMoved, shared with the kept cycle */
          // release: a band lets go of a ball when the ball's query no longer reaches it (BandQuery, next cycle)
       }
    }
@@ -4566,6 +5197,15 @@ struct ContactSystemImpl
       g.midJoin = nullptr;
       if (g.timeJoins && (joinSetupNs > 0.0 || g.joinReruns > 0))   // VPX_CHECK_PROFILE: a cycle with a join, its setup and re-run attempts against the cycle's whole step time
          ContactSurfaceHost::FinderJoinTiming(joinSetupNs, g.joinRerunNs, g.joinReruns, std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - tSteps0).count());
+      if (g.leanCand) /* TEMP lean: the cycle met the lean condition at its start (taken or only marked) */
+      { /* TEMP */
+         TempLeanCand().push_back(g_pplayer->m_time_msec); /* TEMP */
+         if (!g.leanTook) /* TEMP */
+         { /* TEMP */
+            GroupStep::touchStats.candSteps += g.books.steps; /* TEMP */
+            GroupStep::touchStats.candRounds += g.books.rounds; /* TEMP */
+         } /* TEMP */
+      } /* TEMP */
       if (!joinedK.empty())
          ContactSurfaceHost::FinderJoinTouched((int)joinedK.size(), (int)std::count(joinedTouch.begin(), joinedTouch.end(), (char)1));
       if (g.joinCapHit > 0)
@@ -4743,6 +5383,60 @@ struct ContactSystemImpl
                           ts.lhTaken, ts.lhLeft, ts.lhLeftGroup, ts.lhLeftShape, ts.lhLeftLaw, ts.lhLeftNear, ts.lhLeftMany, ts.lhLeftHanded, ts.lhLeftFail, ts.lhSteps, ts.lhRounds,
                           ts.lhSteps > 0 ? (double)ts.lhRounds / ts.lhSteps : 0.0, ts.lhTaken > 0 ? (double)ts.lhSteps / ts.lhTaken : 0.0, ts.lhSep, ts.lhHand, ts.lhCut, ts.lhReports, ts.lhFailLate, ts.lhRiseRedo,
                           ts.lhTaken > 0 ? ts.lhUs / ts.lhTaken : 0.0, ts.lhUsMax, ts.lhRiseMax * 1e6, ts.lhBookAbs * 1e6, ts.lhBookGain * 1e6, ts.lhBookOver, ts.lhLeftPlane, ts.evTimed, ts.evTimed > 0 ? ts.evUs / ts.evTimed : 0.0, ts.evUsMax);   // (local_hit, HitDesign)
+                  fprintf(f, "TEMP anyhit hits_ended %lld (sep %lld hold_or_late_fail %lld) over_1uJ_left %lld over_1uJ_late %lld | carried %lld | letgo_overlapped_steps %lld touch_cuts %lld entry_halved %lld exit_halved %lld short_steps %lld join_h_cuts %lld | reads %lld cache_hits %lld no_normal %lld | layer DOfE %lld its %lld\n", /* TEMP anyhit */
+                          GroupStep::TempAnyC()[0], GroupStep::TempAnyC()[9], GroupStep::TempAnyC()[10], GroupStep::TempAnyC()[1], GroupStep::TempAnyC()[2], GroupStep::TempAnyC()[4], GroupStep::TempAnyC()[3], GroupStep::TempAnyC()[5], /* TEMP anyhit */
+                          GroupStep::TempAnyC()[6], GroupStep::TempAnyC()[7], GroupStep::TempAnyC()[8], GroupStep::TempAnyC()[11], GroupStep::LhSolve::rdReads, GroupStep::LhSolve::rdHits, GroupStep::LhSolve::rdNoN, GroupStep::LhSolve::dofeCalls, GroupStep::LhSolve::dofeIts); /* TEMP anyhit */
+                  for (int kd = 0; kd < 3; kd++) /* TEMP pad: the sliding steps' losses */
+                     fprintf(f, "TEMP pad ratio %.3g kind %d sliding_steps %lld loss_below_-1e-6uJ %lld worst_uJ %.4g slides_no_damper %lld\n", GroupStep::LhSolve::PadRatio(), kd, GroupStep::LhSolve::padN[kd][0], GroupStep::LhSolve::padN[kd][1], GroupStep::LhSolve::padWorst[kd] * 1e6, GroupStep::LhSolve::padN[kd][2]); /* TEMP pad */
+                  if (GroupStep::LhSolve::SepOn()) /* TEMP sepc: the contacts' counters and the per-contact check */
+                  { /* TEMP sepc */
+                     const long long *const c = GroupStep::LhSolve::sepN; /* TEMP sepc */
+                     const double *const x = GroupStep::LhSolve::sepX; /* TEMP sepc */
+                     fprintf(f, "TEMP sepc steps %lld several %lld events %lld join %lld split %lld born %lld ended %lld continued %lld | born_over_1e-3uJ %lld deepest_um %.4g sum_uJ %.4g max_uJ %.4g | over_kC start %lld inside %lld | npat_no_nodes %lld patch_no_entry %lld entry_no_patch %lld one_answer_2_entries %lld no_slot %lld\n", /* TEMP sepc */
+                             c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[22], c[7], x[0] * 1e6, x[1] * 1e6, x[2] * 1e6, c[8], c[9], c[10], c[11], c[12], c[21], c[18]); /* TEMP sepc */
+                     fprintf(f, "TEMP sepc event_spring_rises %lld max_uJ %.4g | event_loss_below_0 %lld worst_uJ %.4g sum_uJ %.4g | other_piece_touch_cuts %lld entry_halved %lld | sliding %lld grad_off_2pct %lld | hand_backs %lld\n", /* TEMP sepc */
+                             c[13], x[3] * 1e6, c[19], x[4] * 1e6, x[5] * 1e6, c[14], c[15], c[16], c[17], c[20]); /* TEMP sepc */
+                     for (int sv = 0; sv < 3; sv++) /* TEMP sepc */
+                        for (int kd = 0; kd < 3; kd++) /* TEMP sepc */
+                        { /* TEMP sepc */
+                           const GroupStep::Group::SepChk &k = GroupStep::Group::SepChkOf(sv, kd); /* TEMP sepc */
+                           fprintf(f, "TEMP sepc check %s kinds %s: steps %lld contacts %lld left_out %lld rounding %lld level_sum_worst %.3g | slope worst %.3g over_1e-5 %lld [%s] | push worst %.3g over_1e-5 %lld [%s] | rate worst %.3g over_1e-5 %lld [%s]\n", sv == 2 ? "one_item_several_or_grad_off" : sv ? "several" : "one", /* TEMP sepc */
+                                   kd == 0 ? "plane_edge_corner_crease" : kd == 1 ? "groove_curve_ring" : "no_nodes", GroupStep::Group::SepChkOf(sv, 0).steps, k.n, k.skip, k.rnd, k.lev, k.w[0], k.over[0], k.at[0].c_str(), k.w[1], k.over[1], k.at[1].c_str(), k.w[2], k.over[2], k.at[2].c_str()); /* TEMP sepc */
+                        } /* TEMP sepc */
+                     const GroupStep::Group::RingChk &rk = GroupStep::Group::RingChkOf(); /* TEMP ring1 */
+                     fprintf(f, "TEMP ring1 check ring items: compared %lld with_layer %lld | sum_V_vs_merged worst %.3g over_1e-5 %lld [%s] | sum_d^2.5 worst %.3g\n", rk.n, rk.layer, rk.w, rk.over, rk.at.c_str(), rk.wd); /* TEMP ring1 */
+                  } /* TEMP sepc */
+                  fprintf(f, "TEMP lean cand %ld taken %ld steps %ld rounds %ld redo %ld fail %ld left_reach %ld step_rise_max_uJ %.4g book_abs_max_uJ %.4g book_gain_max_uJ %.4g book_over_1uJ %ld | cand_not_taken today steps %ld rounds %ld\n", /* TEMP */
+                          ts.leanCand, ts.leanCyc, ts.leanSteps, ts.leanRounds, ts.leanRedo, ts.leanFail, ts.leanLeftReach, ts.leanRiseMax * 1e6, ts.leanBookAbs * 1e6, ts.leanBookGain * 1e6, ts.leanBookOver, ts.candSteps, ts.candRounds); /* TEMP */
+                  fprintf(f, "TEMP lean why nb %ld np %ld nform %ld settings %ld ball_force %ld touch2 %ld touch0 %ld pair_or_part %ld not_floor %ld depth %ld cols %ld grad %ld curv %ld bend %ld reff %ld patches2 %ld not_one_face %ld plane %ld law %ld\n", /* TEMP */
+                          ts.leanWhy[0], ts.leanWhy[1], ts.leanWhy[2], ts.leanWhy[3], ts.leanWhy[4], ts.leanWhy[5], ts.leanWhy[6], ts.leanWhy[7], ts.leanWhy[8], ts.leanWhy[9], ts.leanWhy[10], /* TEMP */
+                          ts.leanWhy[11], ts.leanWhy[12], ts.leanWhy[13], ts.leanWhy[14], ts.leanWhy[15], ts.leanWhy[16], ts.leanWhy[17], ts.leanWhy[18]); /* TEMP */
+                  fprintf(f, "TEMP lean2 flat npat %ld npc %ld pc %ld kind %ld pn %ld normal %ld | oneplane no_feat %ld room %ld no_list %ld two_regions %ld curve %ld groove %ld edge_corner %ld none %ld normal %ld unset %ld\n", /* TEMP lean2 */
+                          ts.leanWhy[19], ts.leanWhy[20], ts.leanWhy[21], ts.leanWhy[22], ts.leanWhy[23], ts.leanWhy[24], ts.leanOP[0], ts.leanOP[1], ts.leanOP[2], ts.leanOP[3], ts.leanOP[4], /* TEMP lean2 */
+                          ts.leanOP[5], ts.leanOP[6], ts.leanOP[7], ts.leanOP[8], ts.leanOP[9]); /* TEMP lean2 */
+                  fprintf(f, "TEMP alone entries %ld no_entry %ld kept %ld | leaves ballset %ld script %ld held %ld magnet %ld nudge %ld part %ld clear %ld fail %ld opened %ld | search_q %ld (refused: other_obj %ld oneplane %ld) search_us %.1f | C_mean_mm %.2f C_min_mm %.2f | rise_max_uJ %.4g book_abs_max_uJ %.4g | loss_uJ N %.4g S %.4g D %.4g R %.4g T %.4g\n", /* TEMP alone */
+                          g_kept.entries, g_kept.noEntry, g_kept.cycles, g_kept.why[0], g_kept.why[1], g_kept.why[2], g_kept.why[3], g_kept.why[4], g_kept.why[5], g_kept.why[6], g_kept.why[7], g_kept.why[8], /* TEMP */
+                          g_kept.searchQ, g_kept.passWhy[0], g_kept.passWhy[1], g_kept.searchUs, g_kept.entries > 0 ? g_kept.cSum / g_kept.entries * 1e3 : 0.0, g_kept.cMin * 1e3, g_kept.riseMax * 1e6, g_kept.bookAbs * 1e6, /* TEMP */
+                          g_kept.lN * 1e6, g_kept.lS * 1e6, g_kept.lD * 1e6, g_kept.lR * 1e6, g_kept.lT * 1e6); /* TEMP */
+                  fprintf(f, "TEMP keptHit offers: other items held %ld not_flat %ld law %ld many %ld | entries with held planes %ld, held planes %ld | search refused by a held plane's OnePlane %ld | hits landing %ld wall %ld ramp_other %ld | hit cycles %ld steps %ld sep %ld hold %ld carried %ld events %ld | us: hit cycles mean %.2f max %.1f, all kept mean %.2f\n", /* TEMP keptHit */
+                          GroupStep::TempHeldWhy()[0], GroupStep::TempHeldWhy()[1], GroupStep::TempHeldWhy()[2], GroupStep::TempHeldWhy()[3], g_kept.heldEntries, g_kept.heldCont, g_kept.passHeldOP, /* TEMP keptHit */
+                          g_kept.hits[0], g_kept.hits[1], g_kept.hits[2], g_kept.hitCycles, g_kept.hitSteps, g_kept.hitSep, g_kept.hitHold, g_kept.hitCarry, g_kept.hitEvents, /* TEMP keptHit */
+                          g_kept.hitCycles > 0 ? g_kept.hitUs / g_kept.hitCycles : 0.0, g_kept.hitCycUsMax, g_kept.cycles > 0 ? g_kept.keptUs / g_kept.cycles : 0.0); /* TEMP keptHit */
+                  fprintf(f, "TEMP short steps/cycle rest %.2f (%ld cyc, %.2f us) rolling %.2f (%ld, %.2f us) hit %.2f (%ld, %.2f us) | w_max %.4g /s | cycle book rise max %.4g uJ over_1uJ %ld | hit balance n %ld max %.4g uJ over_1uJ %ld\n", /* TEMP short */
+                          g_kept.shCyc[0] > 0 ? (double)g_kept.shSteps[0] / g_kept.shCyc[0] : 0.0, g_kept.shCyc[0], g_kept.shCyc[0] > 0 ? g_kept.shUs[0] / g_kept.shCyc[0] : 0.0, /* TEMP */
+                          g_kept.shCyc[1] > 0 ? (double)g_kept.shSteps[1] / g_kept.shCyc[1] : 0.0, g_kept.shCyc[1], g_kept.shCyc[1] > 0 ? g_kept.shUs[1] / g_kept.shCyc[1] : 0.0, /* TEMP */
+                          g_kept.shCyc[2] > 0 ? (double)g_kept.shSteps[2] / g_kept.shCyc[2] : 0.0, g_kept.shCyc[2], g_kept.shCyc[2] > 0 ? g_kept.shUs[2] / g_kept.shCyc[2] : 0.0, /* TEMP */
+                          g_kept.wMaxMax, g_kept.bookRiseMax * 1e6, g_kept.bookOver, g_kept.hitBalN, g_kept.hitBalMax * 1e6, g_kept.hitBalOver); /* TEMP short */
+                  fprintf(f, "TEMP sub short squash steps/cycle rest %.2f rolling %.2f hit %.2f | long steps that held them %lld, short steps %lld\n", /* TEMP sub */
+                          g_kept.shCyc[0] > 0 ? (double)g_kept.sbSteps[0] / g_kept.shCyc[0] : 0.0, g_kept.shCyc[1] > 0 ? (double)g_kept.sbSteps[1] / g_kept.shCyc[1] : 0.0, /* TEMP sub */
+                          g_kept.shCyc[2] > 0 ? (double)g_kept.sbSteps[2] / g_kept.shCyc[2] : 0.0, GroupStep::LhSolve::longSteps, GroupStep::LhSolve::subSteps); /* TEMP sub */
+                  fprintf(f, "TEMP sub2 long steps split at a touch inside %lld, open-start pressed-end steps not split %lld\n", GroupStep::LhSolve::entrySteps, GroupStep::LhSolve::entryMiss); /* TEMP sub2 */
+                  fprintf(f, "TEMP sub3 steps starting at depth 0 leaving %lld (0<|d|<=1e-12 leaving %lld); of the exact-0: pressed at the end, no touch predicted %lld; cut at the predicted return touch %lld\n", /* TEMP sub3 */
+                          GroupStep::LhSolve::zLeave, GroupStep::LhSolve::zNear, GroupStep::LhSolve::zBack, GroupStep::LhSolve::zCut); /* TEMP sub3 */
+                  fprintf(f, "TEMP keptHit build 2 clearance stop by host:"); /* TEMP keptHit build 2 */
+                  for (const auto &sb : g_kept.stopBy) /* TEMP keptHit build 2 */
+                     fprintf(f, " [%s] %ld;", sb.first.c_str(), sb.second); /* TEMP keptHit build 2 */
+                  fprintf(f, "\n"); /* TEMP keptHit build 2 */
                   fprintf(f, "local carry saved %ld resumed %ld back %ld (group %ld near %ld plane %ld missing %ld) back_fail %ld stale %ld cut %ld\n", ts.lhSaved, ts.lhResumed, ts.lhBack, ts.lhBackGroup,
                           ts.lhBackNear, ts.lhBackPlane, ts.lhBackMissing, ts.lhBackFail, ts.lhStale, ts.lhCut);   // (local_hit build 4, HitDesign 5)
                   for (int pth = 0; pth < 2; pth++)   // (local_hit build 2: per path and hit kind: playfield only, wall or switch face, other)
@@ -4930,6 +5624,20 @@ struct ContactSystemImpl
          SurfaceContact &it = *const_cast<SurfaceContact *>(sh->it);
          SurfaceState &kept = it.Surf(sh->surface);
          ContactMem &km = bodyOf[gi.a]->e->Mem(it.r, sh->surface);   // (the touch's friction memory: the ball's contact list, contact identity P1)
+         if (GroupStep::TempAloneOn() && GroupStep::TempAlone().on && g.nb == 1) /* TEMP keptHit: each held plane's row */
+            for (int j = 1; j < GroupStep::TempAlone().S.nc; j++) /* TEMP keptHit */
+               if (k == GroupStep::TempAlone().kItem[j]) /* TEMP keptHit */
+               { /* TEMP keptHit */
+                  g_kept.pendHosts[j] = it.r; /* TEMP keptHit */
+                  g_kept.pendSurfs[j] = sh->surface; /* TEMP keptHit */
+               } /* TEMP keptHit */
+         if (GroupStep::TempAloneOn() && GroupStep::TempAlone().on && k == GroupStep::TempAlone().kf && g.nb == 1) /* TEMP alone: the offer's row */
+         { /* TEMP */
+            g_kept.pendHost = it.r; /* TEMP */
+            g_kept.pendSurf = sh->surface; /* TEMP */
+            g_kept.pendPb = balls[gi.a]; /* TEMP */
+            g_kept.pendE = bodyOf[gi.a]->e; /* TEMP */
+         } /* TEMP */
          KeepRead(kept.kr, g, k, cy.cycleNo, balls[gi.a], sh->mp == nullptr || ContactSystem::CycleS() - sh->mp->steppedS <= 1e-9);   // (reads piece 4: for the next cycle's start;
                                                                                                                                        // a part: not advanced alone after, PartAdvance's test)
          kept.keptGap.on = gi.gapHas;   // kept gap (StepListDesign 8.3, s8b): the surface's kept g0, c0 (its own frame) and pieces for the next cycle's start (none: cleared)
@@ -5695,12 +6403,22 @@ void ContactProfCensus(const ContactSurface *s, bool empty, size_t cand);
 // dt: the time to step, seconds
 void ContactSystemImpl::StepBalls(const double dt)
 {
+   GroupStep::TempAnyMs() = g_pplayer->m_time_msec; /* TEMP anyhit: the A rows' time */
    DispatchPending();   // (the engine dispatches after every step; this keeps a step that was not followed by one from losing its events)
    g_last = ContactSystem::CycleStats();
    if (g_engaged.empty() && g_pplayer->m_vball.empty())   // (every ball is stepped here, held or free)
       return;
    if (dt <= 0.0)
       return;
+   if (GroupStep::TempAloneOn()) /* TEMP alone: a kept ball's cycle, before the gather and the grouping */
+   { /* TEMP */
+      GroupStep::TempAlone().on = false; /* TEMP */
+      g_kept.pendPb = nullptr; /* TEMP */
+      for (auto &ph : g_kept.pendHosts) /* TEMP keptHit */
+         ph = nullptr; /* TEMP keptHit */
+      if (TempAloneCycle(dt)) /* TEMP */
+         return; /* TEMP */
+   } /* TEMP */
    static Cycle cy;   // buffers are reused between cycles
    cy.cycleNo = g_contactCycle;   // (what is computed once this cycle is kept with this number, ReadsDesign 6)
    cy.dt = dt;
@@ -5777,6 +6495,8 @@ void ContactSystemImpl::StepBalls(const double dt)
       lap(g_last.substepUs);
       SleepConsider(cy, isl);
    }
+   if (GroupStep::TempAloneOn()) /* TEMP alone */
+      TempAloneEnter(dt); /* TEMP */
    ReachClear();
    s_pendingCy = &cy;   // its events are dispatched by ContactSystem::Dispatch, after the free balls have moved
    lap(g_last.writeUs);

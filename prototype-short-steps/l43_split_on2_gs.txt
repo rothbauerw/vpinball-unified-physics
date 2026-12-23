@@ -1,0 +1,64 @@
+cycles 15016 us/cycle 71.78 max 1847 steps 15282 rounds 29741 halvings 0 energysteps 0 failed 0 balls 1
+pieces lookups 16087 entries 0 stepsset 0 cid_touch 0
+entries_carried touch_check: measures 0 matched 0 not_own 0 past 0; end_gaps (s8d): forms 477 touch_check_taken 0 entries 0 kept_read 151 kept_skip 210 full_read 454; step_start: carried 353 measured no_carry 18718 stale 0 joined 0; not_taken: local_hit 0 energy 0 next_end 0 event 131 new_cycle 182 other 0; beyond_travel: entries 0 kept_read 0 kept_skip 0; item_sets: built 11425 remade_ball_out 0 remade_part_range 0 pressed_reads 50836 pieces_walked 50836 trial_out_read 0; cycle_first (untouched): bound_skip 1328 per_piece 4163 full_read 11532; setup_read_kept 2870 then bound_skip 1041 per_piece 1837; end_entries_kept 0 taken 0 part 0 not_taken 0; cord_path_reads: step_start 1939 attempt_start 1654 round 3356 step_end 1043 memo_hit 1004; tube_kept_skip 0; entries_per_piece: carry_check 0 mismatches 0; kept_gap (fixed / part): untouched 1625 / 0 full_no_gap_kept 8 / 0 full_bound_in_reach 4370 / 240 thrown_by_step_rule 3133 / 195 late_at_attempt 428 / 0 kept_check 0 bound_above_gap 0; pieces: measured 74289 carried_by_bound 10065 lean_reads (start / other_start / other) 2312 / 1 / 320 full_reads 2435 / 11836 / 59962 piece_check 0 different 0; eval_reads: read 31691 reused 0 reuse_check 0 different 0; held_pieces_skipped 0 skip_check 0 pressing 0; layer_cache_other_move 0; fin_checks: cord_k1 0 same 0 different 0; fresh_read_check 0 different 0; quick_j_check 0 different 0; start_read_no_entry why1 16420; start_read_no_entry why4 814; start_read_no_entry why5 299; start_read_no_entry why6 10; start_read_no_entry why7 793
+cid group_steps 11653 groups_mean 1.001 groups_max 2 two 0 none 91 none_deep_um 9.9712 match_events 0 match_rises 0 match_rise_max_uJ 0 match_loss_uJ 0
+soft_cut reads_cut 0 cut_dents 0 beyond 0
+soft_sink solves 0 dents 0 dents_max 0 newton 0 newton_max 0 failed 0 margin_min 1.000000 grow 1 grow_step 0 cut_grow_step 0
+cid3b born_mean 0.004 born_max 1 born_steps 50 first_touch_steps 50 nogroup 0 nogroup_mid 0 born_miss 0 born_contact_shares 0
+edge stops 409 max_per_step 2 switches_g2s 391 switches_s2g 403 held 378 trims 4 excess_Ns 0.0001502 made 0 gain_uJ 0.000 max_uJ 0.000 jump_max 30.29 over 0 guess_switches 385
+touch predicted 298 taken 298 short 0 hermite 15 net 0 dip 0 goback1 15 goback2 0 goback3 0 goback4plus 0 over4 0
+touch fixed predicted 295 taken 295 short 0 hermite 15 net 0 dip 0
+touch part predicted 3 taken 3 short 0 hermite 0 net 0 dip 0
+touch pair predicted 0 taken 0 short 0 hermite 0 net 0 dip 0
+touch partaccel 51
+touch stop taken 3 ordinary 436 dip 0 goback1 3 goback2 0 goback3 0 goback4plus 0 over4 0 net 0
+touch spring engaged 3 out 0 resolve 0 noroot 0 dip 0 goback1 0 goback2 0 goback3 0 goback4plus 0 cordpred 0
+hit events 16 carried 76 points 259 landed 7 joined 0 members_max 2 points_max 16 balls_max 1 parts_max 1 freeze_checks 0 live_frozen_max_um 0 fd_rel_max 0
+hit cost evals 755 rounds 619 evals_per_point 2.915 rounds_per_point 2.390 law_ends 0 squash_balls 0 squash_normal_evals 0 normal_evals_per_point 0.000 squash_fail 0
+solve evals 31334 evals_per_step 2.0504 retakes 273 retake_kept 265 stickzone_tried 0 stickzone_kept 0 | evals round 31187 quick 235 quick_ok 147 end 0 energy 0 fd 0 | at first 16120 122 16082 31034 | at halved 0 0 0 0 | at freed 2 0 2 4 | at link 0 0 0 0 | at springin 0 0 0 0 | at touch 15 0 15 34 | at spring 0 0 0 0 | at stop 3 0 3 8 | at net 0 0 0 0 | at pinned 10 0 10 10 | at search 6 15 1 3 | at below 0 0 0 0 | at land 30 88 0 0 | at landre 7 0 7 16 | at far 0 0 0 0 | at near 0 0 0 0 | at join 0 0 0 0 | at other 0 0 0 0 | at failed 0 0 thrown 225 accepted 31109 outside 0
+solve ball steps 15282 rounds 29741 evals 29930 evals_per_step 1.9585 rounds_per_step 1.9461 | alone steps 838 rounds 1368 evals 1404 | alone bumper 12 12 12 | alone hinge 263 507 537 | alone disc 0 0 0 | alone flipper 209 357 357 | alone sling 354 492 498 | ball+alone evals 31334 solve evals 31334
+local hit taken 306 left 92 (group 91 shape 0 law 0 near 0 many 0 handed 1 fail 0) steps 14349 rounds 14351 rounds_per_step 1.000 steps_per_hit 46.89 ends sep 287 hold 16 cycle 0 reports 295 fail_late 0 rise_redo 0 us_per_hit 327.027 us_max 1133.6 step_rise_max_uJ 0 book_abs_max_uJ 1224 book_gain_max_uJ 832.1 book_over_1uJ 48 left_plane 0 | event-point events 92 us_per_event 332.735 us_max 1119.2
+TEMP anyhit hits_ended 303 (sep 287 hold_or_late_fail 16) over_1uJ_left 0 over_1uJ_late 0 | carried 288 | letgo_overlapped_steps 465 touch_cuts 9 entry_halved 54 exit_halved 72 short_steps 14347 join_h_cuts 191 | reads 17183 cache_hits 78115 no_normal 0 | layer DOfE 443 its 1645
+TEMP lean cand 0 taken 0 steps 0 rounds 0 redo 0 fail 0 left_reach 0 step_rise_max_uJ -1e+36 book_abs_max_uJ 0 book_gain_max_uJ -1e+36 book_over_1uJ 0 | cand_not_taken today steps 0 rounds 0
+TEMP lean why nb 0 np 0 nform 0 settings 0 ball_force 0 touch2 0 touch0 0 pair_or_part 0 not_floor 0 depth 0 cols 0 grad 0 curv 0 bend 0 reff 0 patches2 0 not_one_face 0 plane 0 law 0
+TEMP lean2 flat npat 0 npc 0 pc 0 kind 0 pn 0 normal 0 | oneplane no_feat 0 room 0 no_list 0 two_regions 0 curve 0 groove 0 edge_corner 0 none 0 normal 0 unset 0
+TEMP alone entries 0 no_entry 0 kept 0 | leaves ballset 0 script 0 held 0 magnet 0 nudge 0 part 0 clear 0 fail 0 opened 0 | search_q 0 (refused: other_obj 0 oneplane 0) search_us 0.0 | C_mean_mm 0.00 C_min_mm 1000000000000000089690419062898688.00 | rise_max_uJ -1e+36 book_abs_max_uJ 0 | loss_uJ N 0 S 0 D 0 R 0 T 0
+TEMP keptHit offers: other items held 0 not_flat 0 law 0 many 0 | entries with held planes 0, held planes 0 | search refused by a held plane's OnePlane 0 | hits landing 0 wall 0 ramp_other 0 | hit cycles 0 steps 0 sep 0 hold 0 carried 0 events 0 | us: hit cycles mean 0.00 max 0.0, all kept mean 0.00
+TEMP short steps/cycle rest 0.00 (0 cyc, 0.00 us) rolling 0.00 (0, 0.00 us) hit 0.00 (0, 0.00 us) | w_max 0 /s | cycle book rise max -1e+36 uJ over_1uJ 0 | hit balance n 0 max -1e+36 uJ over_1uJ 0
+TEMP sub short squash steps/cycle rest 0.00 rolling 0.00 hit 0.00 | long steps that held them 0, short steps 0
+TEMP sub2 long steps split at a touch inside 0, open-start pressed-end steps not split 0
+TEMP sub3 steps starting at depth 0 leaving 0 (0<|d|<=1e-12 leaving 0); of the exact-0: pressed at the end, no touch predicted 0; cut at the predicted return touch 0
+TEMP keptHit build 2 clearance stop by host:
+local carry saved 288 resumed 285 back 2 (group 1 near 0 plane 0 missing 1) back_fail 0 stale 0 cut 0
+hit kind playfield path local hits 291 us_per_hit 315.752 us_max 2127.5 steps 13193 per_hit 45.34
+hit kind wall path local hits 15 us_per_hit 760.687 us_max 5908.4 steps 1154 per_hit 76.93
+hit kind other path local hits 0 us_per_hit 0.000 us_max 0.0 steps 0 per_hit 0.00
+hit kind playfield path event hits 0 us_per_hit 0.000 us_max 0.0 points 0 per_hit 0.00
+hit kind wall path event hits 0 us_per_hit 0.000 us_max 0.0 points 0 per_hit 0.00
+hit kind other path event hits 92 us_per_hit 333.484 us_max 1119.6 points 259 per_hit 2.82
+xkind playfield path local events 551 carried 260 us_mean 166.758 us_p99 339.0 us_max 2127.5 steps 13193 per_event 23.94
+xkind wall path local events 40 carried 25 us_mean 285.258 us_p99 828.1 us_max 5908.4 steps 1154 per_event 28.85
+xkind ring path local events 0 carried 0 us_mean 0.000 us_p99 0.0 us_max 0.0 steps 0 per_event 0.00
+xkind ballball path local events 0 carried 0 us_mean 0.000 us_p99 0.0 us_max 0.0 steps 0 per_event 0.00
+xkind flipper path local events 0 carried 0 us_mean 0.000 us_p99 0.0 us_max 0.0 steps 0 per_event 0.00
+xkind otherpart path local events 0 carried 0 us_mean 0.000 us_p99 0.0 us_max 0.0 steps 0 per_event 0.00
+xkind multipart path local events 0 carried 0 us_mean 0.000 us_p99 0.0 us_max 0.0 steps 0 per_event 0.00
+xkind partstatic path local events 0 carried 0 us_mean 0.000 us_p99 0.0 us_max 0.0 steps 0 per_event 0.00
+xkind skirt path local events 0 carried 0 us_mean 0.000 us_p99 0.0 us_max 0.0 steps 0 per_event 0.00
+xkind playfield path event events 0 carried 0 us_mean 0.000 us_p99 0.0 us_max 0.0 points 0 per_event 0.00
+xkind wall path event events 0 carried 0 us_mean 0.000 us_p99 0.0 us_max 0.0 points 0 per_event 0.00
+xkind ring path event events 0 carried 0 us_mean 0.000 us_p99 0.0 us_max 0.0 points 0 per_event 0.00
+xkind ballball path event events 0 carried 0 us_mean 0.000 us_p99 0.0 us_max 0.0 points 0 per_event 0.00
+xkind flipper path event events 15 carried 14 us_mean 264.173 us_p99 560.7 us_max 560.7 points 29 per_event 1.93
+xkind otherpart path event events 12 carried 10 us_mean 464.975 us_p99 1119.6 us_max 1119.6 points 23 per_event 1.92
+xkind multipart path event events 0 carried 0 us_mean 0.000 us_p99 0.0 us_max 0.0 points 0 per_event 0.00
+xkind partstatic path event events 65 carried 52 us_mean 325.203 us_p99 1039.0 us_max 1039.0 points 207 per_event 3.18
+xkind skirt path event events 0 carried 0 us_mean 0.000 us_p99 0.0 us_max 0.0 points 0 per_event 0.00
+local pair taken 0 left 0 (group 0 shape 0 law 0 near 0 many 0 handed 0 fail 0 plane 0) saved 0 split 0 book_abs_max_uJ 0 step_rise_max_uJ -1e+36 | carries purged 1
+local phase clock rdtsc 1996.3 MHz
+TEMP stepsplit sizeof_Hit 6672 sizeof_Ball 296 pair_us 0.02668 scope_us 0.05338 | playfield steps 13193 lpStep 4.4711 (raw/net us per step, calls per step) a_setup 0.5019/0.4745 1.025 b_probe 1.5667/1.5394 1.025 c_rows 0.1433/0.1154 1.047 d_force 0.8077/0.7800 1.041 e_trim 0.0526/0.0260 1.000 f_book 0.0884/0.0350 2.000 g_rest 1.3105/1.1199 | other steps 1154 lpStep 7.7445 (raw/net us per step, calls per step) a_setup 0.8763/0.8273 1.836 b_probe 3.3108/3.2618 1.836 c_rows 0.2095/0.1600 1.854 d_force 1.4493/1.4218 1.033 e_trim 0.0684/0.0417 1.000 f_book 0.0830/0.0296 2.000 g_rest 1.7472/1.4920 | h_reads_outside_lpStep 1537 setup_us 0.7579 probe_us 3.1570 each
+local phase playfield hits 291 steps_per_hit 45.34 rounds_per_step 1.000 newton_its_per_round 0.000 us_per_hit: kind 1.005 check0 4.466 probe 7.526 near 0.104 plane 0.078 copy 26.565 step 202.707 solveR 0.000 depth 0.000 finish 0.000 energy 0.000 loop 13.832 report 6.285 write 41.810 judge 5.807 after 0.979 check1 3.108 total 177.935 | us_per_round: step 4.4711 solveR 0.0000 depth 0.0000 finish 0.0000 energy 0.0000
+local phase wall hits 15 steps_per_hit 76.93 rounds_per_step 1.000 newton_its_per_round 0.000 us_per_hit: kind 1.445 check0 15.237 probe 14.524 near 0.625 plane 0.161 copy 35.735 step 595.808 solveR 0.000 depth 0.000 finish 0.000 energy 0.000 loop 27.436 report 7.079 write 42.243 judge 9.824 after 1.091 check1 8.318 total 223.561 | us_per_round: step 7.7445 solveR 0.0000 depth 0.0000 finish 0.0000 energy 0.0000
+local phase other hits 0 steps_per_hit 0.00 rounds_per_step 0.000 newton_its_per_round 0.000 us_per_hit: kind 0.000 check0 0.000 probe 0.000 near 0.000 plane 0.000 copy 0.000 step 0.000 solveR 0.000 depth 0.000 finish 0.000 energy 0.000 loop 0.000 report 0.000 write 0.000 judge 0.000 after 0.000 check1 0.000 total 0.000 | us_per_round: step 0.0000 solveR 0.0000 depth 0.0000 finish 0.0000 energy 0.0000
+local phase ballball hits 0 steps_per_hit 0.00 rounds_per_step 0.000 newton_its_per_round 0.000 us_per_hit: kind 0.000 check0 0.000 probe 0.000 near 0.000 plane 0.000 copy 0.000 step 0.000 solveR 0.000 depth 0.000 finish 0.000 energy 0.000 loop 0.000 report 0.000 write 0.000 judge 0.000 after 0.000 check1 0.000 total 0.000 | us_per_round: step 0.0000 solveR 0.0000 depth 0.0000 finish 0.0000 energy 0.0000
+alone calls 6 263 0 200 266 asleep after 3 12 0 3 8

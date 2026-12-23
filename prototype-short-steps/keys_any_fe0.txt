@@ -1,0 +1,4 @@
+hit_event = 1
+lasting_rule = 1
+local_hit = 1
+friction_edge = 0

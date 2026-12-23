@@ -194,8 +194,8 @@ namespace
             CoreSurf::g_on = std::clamp((int)std::lround(d), 0, 2);
          else if (key == "local_hit")   // reads piece 5 (lead 22, 2026-12-07): its end opens the contact (LawOpen), which needs the zero point: treated as off until decided
          {
-            s.localHit = false;
-            if (on)
+            s.localHit = on && GroupStep::TempAnyOn(); /* TEMP anyhit (was false): on under VPX_TEMP_ANYHIT=1 (no LawOpen: its hits end at depth <= 0) */
+            if (on && !s.localHit) /* TEMP anyhit (was on) */
                ContactSystem::NoticeRetired("[Contact] local_hit = " + val + " is not supported without zero points; treated as off until decided");
          }
          else if (key == "local_hit_steps" && num)

@@ -927,6 +927,7 @@ namespace
             q.n = b.n;
             q.g = b.own >= 0 ? RubberContact::OwnTerms()[(size_t)b.own].g : 1.0;
             q.p = c - b.n * (R - b.d);
+            q.ring = 0; /* TEMP ring1: (nodes are reused) */
          }
          for (size_t j = 0; j < fa.adj.size(); j++)   // (a link's first node is the hump: a crease edge pressed between its two pressed regions)
          {
@@ -939,6 +940,27 @@ namespace
                N((size_t)r.node).id = CoreSurf::RingPieceId(ft, r.feat, r.span);
                N((size_t)r.node).kind = ContactList::kRing;
             }
+         int nSp = 0; /* TEMP ring1: the celled spans' own nodes (energy depth, normal, gradient length), kept before their cells replace them */
+         if (hw == nullptr) /* TEMP ring1 */
+            pn.spans.clear(); /* TEMP ring1 */
+         for (const CoreSurf::FeatAnswer::Ring &r : fa.rings) /* TEMP ring1 */
+            if (r.node >= 0 && r.celled && !fa.cells.empty()) /* TEMP ring1 */
+            { /* TEMP ring1 */
+               ContactList::Node q = N((size_t)r.node); /* TEMP ring1 */
+               q.id += ContactList::kSpanPush; /* TEMP ring1 */
+               q.ring = r.feat + 1; /* TEMP ring1 */
+               if (hw == nullptr) /* TEMP ring1 */
+               { /* TEMP ring1 */
+                  pn.spans.push_back(q); /* TEMP ring1 */
+                  continue; /* TEMP ring1 */
+               } /* TEMP ring1 */
+               q.nr = q.n; /* TEMP ring1: (TurnNode's rule) */
+               q.n = hw->ToWorld(q.n); /* TEMP ring1 */
+               hw->sp.Fit(nSp + 1); /* TEMP ring1 */
+               hw->sp[nSp++] = q; /* TEMP ring1 */
+            } /* TEMP ring1 */
+         if (hw != nullptr) /* TEMP ring1 */
+            hw->nsp = nSp; /* TEMP ring1 */
          if (!fa.cells.empty())   // rim_cells: a celled feature's spans press no node of their own; each touched cell is one (its own contact: no pressed link), its id RingPieceId(feature, cell)
          {
             thread_local std::vector<int> keep;
@@ -973,6 +995,7 @@ namespace
                q.n = C.n;
                q.g = 1.0;
                q.p = c - C.n * (R - C.dk);
+               q.ring = C.feat + 1; /* TEMP ring1 */
             }
          }
          if (hw != nullptr)
@@ -4284,16 +4307,17 @@ void ContactSurfaceHost::HeldStepPieces(const RubberContact::BallSI &bs, const S
 // with reach inside the room every face within R + reach is listed. Unlike the step-start entries (a pressed face's neighbours past an uncut edge are none), every listed face
 // is seen. The plane: the listed face nearest c, its normal n's (within 1e-9). One plane: each listed face within R + reach of c has its three vertices on
 // that plane within the float32 storage band (FlatHeight: the load's own fold-0 test, LinkFaces), so a playfield's triangles pass and a faceted post or crease fails
+thread_local int g_leanOPWhy = -1; /* TEMP lean2: OnePlane's last false reason, read by LeanTry (groupstep.h): 0 no feature object, 1 room, 2 no list, 3 two regions, 4 curve, 5 groove, 6 edge/corner, 7 none, 8 normal */
 bool ContactSurfaceHost::OnePlane(const RubberContact::BallSI &bs, const SurfaceContact &it, const RubberContact::V3 &c, const double reach, const RubberContact::V3 &n) const
 {
    using RubberContact::V3;
    if (m_surface != nullptr && FeatOn(m_coreObj))   // piece 4e: every listed feature within R + reach of c is one region, of normal n (within 1e-9), and no edge or corner is within it.
    {                                                // A region's nearest point off its outline lies on an edge feature (FeatureNearest), so a region in reach whose foot it does not
       if (!(QueryRoom(it, c) > reach))              // hold has an edge in reach: the region test needs its foot only
-         return false;
+         return g_leanOPWhy = 1, false; /* TEMP lean2 reason */
       const std::vector<int> *const list = FeatListOf(it, FinderObjIndex());
       if (list == nullptr)
-         return false;
+         return g_leanOPWhy = 2, false; /* TEMP lean2 reason */
       const CoreSurf::Object &o = CoreSurf::TheWorld().objs[m_coreObj];
       const CoreSurf::Features &ft = o.feat;
       const int NR = (int)ft.regions.size(), NE = (int)ft.edges.size();
@@ -4309,7 +4333,7 @@ bool ContactSurfaceHost::OnePlane(const RubberContact::BallSI &bs, const Surface
             if (dist > r || !CoreSurf::RegionHolds(o, i, c))
                continue;
             if (one >= 0)
-               return false;   // (two regions in reach)
+               return g_leanOPWhy = 3, false;   // (two regions in reach) /* TEMP lean2 reason */
             one = i;
             continue;
          }
@@ -4318,7 +4342,7 @@ bool ContactSurfaceHost::OnePlane(const RubberContact::BallSI &bs, const Surface
          if (i >= ft.CurveBase())   // surface bundle B: a curved feature within reach of c (its nearest point): not one plane
          {
             if (RubberContact::CurveFoot cf; !RubberContact::CurveFootOf(ft.curves[i - ft.CurveBase()], c, cf, true) || std::abs(cf.f - ft.Round(i)) <= r)   // (P2c: a rounded one's distance f - rounding)
-               return false;
+               return g_leanOPWhy = 4, false; /* TEMP lean2 reason */
             continue;
          }
          if (i >= ft.GrooveBase())   // piece 5a: a groove whose depth is within reach (rho + R - Rg > -reach), held at c or not: not one plane
@@ -4327,16 +4351,17 @@ bool ContactSurfaceHost::OnePlane(const RubberContact::BallSI &bs, const Surface
             double s, rho;
             V3 m;
             if (!g.Foot(c, s, rho, m) || rho + r - g.Rg > 0.0)
-               return false;
+               return g_leanOPWhy = 5, false; /* TEMP lean2 reason */
             continue;
          }
          dist = i < NR + NE ? (c - RubberContact::SegNearest(o.vtx[ft.edges[i - NR].v0], o.vtx[ft.edges[i - NR].v1], c)).Length() : (c - o.vtx[ft.corners[i - NR - NE]]).Length();
          if (dist <= r)
-            return false;   // (an edge or a corner in reach)
+            return g_leanOPWhy = 6, false;   // (an edge or a corner in reach) /* TEMP lean2 reason */
       }
+      g_leanOPWhy = one < 0 ? 7 : 8; /* TEMP lean2 reason (read only on false) */
       return one >= 0 && std::fabs(ft.regions[one].n.Dot(n)) >= 1.0 - 1e-9;
    }
-   return false;   // (a mesh host with no feature object: a load fault, FinderBuild; not read)
+   return g_leanOPWhy = 0, false;   // (a mesh host with no feature object: a load fault, FinderBuild; not read) /* TEMP lean2 reason */
 }
 
 void *ContactSurfaceHost::FinderQOf(const HitBall *const ball)

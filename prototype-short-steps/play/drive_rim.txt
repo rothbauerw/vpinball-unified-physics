@@ -1,0 +1,30 @@
+# a ball sitting on a round hole smaller than itself (Gorgar with two cuts in a private ini: RimA r 10 mm at 330 1000, RimB r 5 mm at 500 1000; top z 0), lead 43: x y z(bottom, U) vx vy vz R mass wx wy wz
+1000 ball A_sit 330.000 1000.000 -7.7147 0 0 0 25 1 0 0 0
+1800 destroy A_sit
+1810 ball A_top 330.000 1000.000 -8.2047 0 0 0 25 1 0 0 16
+2610 destroy A_top
+2620 ball A_rock 330.000 1000.000 -8.2047 0 0 0 25 1 0 10 0
+3420 destroy A_rock
+3430 ball A_p150 330.000 1000.000 -8.2047 0.15 0 0 25 1 0 0 0
+4230 destroy A_p150
+4240 ball A_p220 330.000 1000.000 -8.2047 0.22 0 0 25 1 0 0 0
+5040 destroy A_p220
+5050 ball A_p260 330.000 1000.000 -8.2047 0.26 0 0 25 1 0 0 0
+5850 destroy A_p260
+5860 ball A_p300 330.000 1000.000 -8.2047 0.3 0 0 25 1 0 0 0
+6660 destroy A_p300
+6670 ball B_sit 500.000 1000.000 -1.2796 0 0 0 25 1 0 0 0
+7470 destroy B_sit
+7480 ball B_top 500.000 1000.000 -1.7696 0 0 0 25 1 0 0 16
+8280 destroy B_top
+8290 ball B_rock 500.000 1000.000 -1.7696 0 0 0 25 1 0 10 0
+9090 destroy B_rock
+9100 ball B_p060 500.000 1000.000 -1.7696 0.06 0 0 25 1 0 0 0
+9900 destroy B_p060
+9910 ball B_p100 500.000 1000.000 -1.7696 0.1 0 0 25 1 0 0 0
+10710 destroy B_p100
+10720 ball B_p120 500.000 1000.000 -1.7696 0.12 0 0 25 1 0 0 0
+11520 destroy B_p120
+11530 ball B_p150 500.000 1000.000 -1.7696 0.15 0 0 25 1 0 0 0
+12330 destroy B_p150
+12340 end

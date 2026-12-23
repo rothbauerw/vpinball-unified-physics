@@ -1,0 +1,3 @@
+n=$1; shift; K=""; for k in "$@"; do K="$K\\n$k"; done; D='C:\Pinball\VPX-Physics\runs\2026-12-23-lead43\play'
+sed "/^\[Contact\]/a contact_dummy_l43 = 0$K" "/c/Pinball/VPX-Physics/tables/gorgar/Gorgar (Bally 1979) 1.1 New.physics.ini" | grep -v contact_dummy > play/$n.ini
+VPX_GROUP_STATS="$D\\$n.gs.txt" powershell -ExecutionPolicy Bypass -File 'C:\Pinball\VPX-Physics\runs\2026-11-01-roll-smooth\bench.ps1' -Name $n -Exe 'C:\Pinball\VPX-Physics\wt-bench-2\build-bgfx\Release\VPXBench_onegrip.exe' -Table 'C:\Pinball\VPX-Physics\runs\_tables\0859383532a766ff.vpx' -Ini "$D\\$n.ini" -Drive "$D\\drive_gcup.txt" -Dir "$D" -TimeoutS 100 | cut -c1-70

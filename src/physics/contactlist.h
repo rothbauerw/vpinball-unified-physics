@@ -24,6 +24,7 @@ namespace ContactList
       double d = 0.0, g = 1.0;
       V3 n, p;
       V3 nr;   // part_contacts (brief_hinges2): its normal in the frame of p (a hinge side's body frame; every other read: n itself, HitNodes)
+      int ring = 0;   /* TEMP ring1: a rim cell's node, or a celled ring span's own (Pressed::spans, Hit::sp): its curved feature + 1; 0 every other node */
    };
    // a pressed link of the read: nodes a and b (indices into its node list) touch on the surface (a hump and each of its two regions)
    struct Link
@@ -36,7 +37,9 @@ namespace ContactList
    {
       std::vector<Node> nodes;
       std::vector<Link> links;
+      std::vector<Node> spans;   /* TEMP ring1: Hit::sp for a read not writing the hit in place */
    };
+   constexpr int kSpanPush = 1 << 30; /* TEMP ring1: added to a celled span's piece id for its pushing contact: a span and a cell of one feature share RingPieceId's range, and no held link or patch piece names this one */
    inline Pressed &PressedNodes()
    {
       thread_local Pressed v;
@@ -251,6 +254,41 @@ namespace ContactList
                for (int s = 0; s < 3 && k0 != nullptr; s++)
                   ks[j][(size_t)s] += (*k0)[i][(size_t)s];
             }
+      static const bool oneGrip = []() { const char *const e = getenv("VPX_TEMP_ONEGRIP"); return e != nullptr && atoi(e) == 1; }(); /* TEMP onegrip (SimplicityCheck 3): one memory goes on in one contact, nothing is shared out */
+      if (oneGrip) /* TEMP onegrip: deepest contact first: it goes on with the stiffest one before that no other took, sharing a surface with it or, none, linked to it; else no stretch */
+      { /* TEMP onegrip */
+         std::vector<char> done(nc, 0); /* TEMP onegrip */
+         for (size_t r = 0; r < nc; r++) /* TEMP onegrip */
+         { /* TEMP onegrip */
+            size_t i = nc; /* TEMP onegrip */
+            for (size_t q = 0; q < nc; q++) /* TEMP onegrip */
+               if (!done[q] && (i == nc || cur[q].d > cur[i].d)) /* TEMP onegrip */
+                  i = q; /* TEMP onegrip */
+            done[i] = 1; /* TEMP onegrip */
+            Entry &e = cur[i]; /* TEMP onegrip */
+            int parents = 0, split = 0, best = -1; /* TEMP onegrip */
+            for (size_t j = 0; j < nb; j++) /* TEMP onegrip */
+            { /* TEMP onegrip */
+               const bool sh = Shares(e, before[j]); /* TEMP onegrip */
+               parents += sh ? 1 : 0; /* TEMP onegrip */
+               split = split || (sh && kids[j] > 1) ? 1 : 0; /* TEMP onegrip */
+               if (!given[j] && (sh || (kids[j] == 0 && Linked(e, before[j], links))) && (best < 0 || (sh && !Shares(e, before[(size_t)best])) || (sh == Shares(e, before[(size_t)best]) && before[j].kt > before[(size_t)best].kt))) /* TEMP onegrip */
+                  best = (int)j; /* TEMP onegrip */
+            } /* TEMP onegrip */
+            if (best >= 0) /* TEMP onegrip */
+            { /* TEMP onegrip */
+               take(e, before[(size_t)best]); /* TEMP onegrip */
+               given[(size_t)best] = 1; /* TEMP onegrip */
+            } /* TEMP onegrip */
+            else /* TEMP onegrip */
+               e.serial = next++; /* TEMP onegrip: (Form's: no stretch, no stiffness) */
+            e.how = parents > 1 ? 'J' : split ? 'S' : parents == 1 ? 'c' : best >= 0 ? 'p' : 'B'; /* TEMP onegrip: (the names the counts and the caller know) */
+            (parents > 1 ? n.join : split ? n.split : parents == 1 ? n.kept : best >= 0 ? n.point : n.born)++; /* TEMP onegrip */
+         } /* TEMP onegrip */
+         for (size_t j = 0; j < nb; j++) /* TEMP onegrip */
+            n.ended += kids[j] == 0 && !given[j] ? 1 : 0; /* TEMP onegrip */
+         return n; /* TEMP onegrip */
+      } /* TEMP onegrip */
       const auto share = [&](const size_t j, const size_t i, const int s) {   // contact i's share of contact j's stiffness s (0 shear, 1 rolling, 2 twist)
          return ks[j][(size_t)s] > 0.0 ? (*k0)[i][(size_t)s] / ks[j][(size_t)s] : 1.0 / kids[j];
       };

@@ -1,0 +1,8 @@
+# a ball settling in Gorgar's kicker cup sw15 (centre 69.75 778.25; starts as cuptest's, 2026-12-09-lead28), lead 43: x y z(bottom) vx vy vz R mass wx wy wz
+1000 ball C0 69.750 777.863 -14.373 0 0 0 25 1 0 0 0
+2500 destroy C0
+2510 ball C1 70.000 780.732 -15.767 0 0 0 25 1 0 0 40
+4010 destroy C1
+4020 ball C2 70.515 781.327 -18.996 -0.04244 -0.00691 -0.02553 25 1 30 0 0
+5520 destroy C2
+5530 end

@@ -8,6 +8,28 @@
 #include <cstdint>
 #include <intrin.h>
 #include <string>
+#include <vector> /* TEMP */
+
+inline std::vector<uint32_t> &TempLeanCand() /* TEMP lean: the game times (ms) of the cycles that met the lean condition at their start; written once as lean_cand.csv */
+{ /* TEMP */
+   static std::vector<uint32_t> v; /* TEMP */
+   return v; /* TEMP */
+} /* TEMP */
+inline std::vector<uint32_t> &TempAloneKept() /* TEMP alone: the game times (ms) of the kept ball's cycles; written once as alone_kept.csv */
+{ /* TEMP */
+   static std::vector<uint32_t> v; /* TEMP */
+   return v; /* TEMP */
+} /* TEMP */
+inline std::vector<uint32_t> &TempAloneHitCyc() /* TEMP score (hitcost's list): the game times (ms) of the cycles with an anyhit short step; written once as alone_hit.csv (C rows) */
+{ /* TEMP score */
+   static std::vector<uint32_t> v; /* TEMP score */
+   return v; /* TEMP score */
+} /* TEMP score */
+inline std::vector<uint32_t> &TempAloneHits() /* TEMP score (hitcost's list): per anyhit hit ended: start ms, end ms, steps (3 entries each); written once as alone_hit.csv (H rows) */
+{ /* TEMP score */
+   static std::vector<uint32_t> v; /* TEMP score */
+   return v; /* TEMP score */
+} /* TEMP score */
 
 namespace TestDriver
 {

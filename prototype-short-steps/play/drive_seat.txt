@@ -1,0 +1,12 @@
+# a ball settling in the stress table's KickerHole001 (centre 608.2 583.05), lead 43: x y z(bottom) vx vy vz R mass wx wy wz
+1000 ball S0 608.2 583.05 2 0 0 0 25 1 0 0 0
+3000 destroy S0
+3010 ball S1 608.2 583.05 0 0 0 0 25 1 0 0 40
+5010 destroy S1
+5020 ball S2 608.2 583.05 0 0 0 0 25 1 40 0 0
+7020 destroy S2
+7030 ball S3 560.0 583.05 0 0.25 0 0 25 1 0 18.5 0
+9530 destroy S3
+9540 ball S4 608.2 640.0 0 0 -0.5 0 25 1 37 0 0
+12040 destroy S4
+12050 end
