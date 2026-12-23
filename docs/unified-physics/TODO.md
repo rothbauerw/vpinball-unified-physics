@@ -18,7 +18,7 @@ Core next: ring out of hold. Later: rest friction at 1 ms (F4). Reads (ReadsDesi
 gs5 cost next: the pile round-per-contact cost (runs/2026-12-09-lead28/map3.md); parked for the user: undamped small bounces (landings lose bounce vs the 1 us ref, hittrace 11; flap swing, 76 B).
 Turn table test 4 (1.43, GapTurnDesign): faults (user 12-08: none allowed): open 1.68 (Newton at the friction kink).
 Static surfaces (1.64): P2c PARKED (84). Step list (StepListDesign 15): done to 9d4e8af78. lead39
-Cost (RoundCostDesign 7): kept ball in play 8.3 us vs stock 4.4, today 47; next: a near-list outside the kept state (RoundCostDesign 7.21).
+Cost (RoundCostDesign 8): state in 8.5. Now: SimplicityCheck.md pieces 7-10, then 8.3 step 1's rest. runs/2026-12-23-lead43/log.md
 Jet bumpers (section 4): ring overhaul (4.2) waits on the user. runs/2026-12-07-skirt-lead/log.md.
 Step halvings (1.42, 1.50): push_average still a switch on test (bca6c9925): its cost not run; rest 1.50 below.
 Drop targets: branch drop-axis (wt-drop-axis, not merged). PAUSED (user 11-22): hits 15-30x over 30 us. To be rewritten on the shared path to ModelStandards; drop-axis code not reused (user 11-22). DropTargetDesign 6 STATUS.

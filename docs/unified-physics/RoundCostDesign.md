@@ -171,3 +171,34 @@ The local hit (a solve) stays the fallback only if phase 1 fails its gate twice.
     +1 uJ real gain (max +2.7 mJ; the old +29 mJ was the book). Accuracy: 36 vs 10 over 1 mm. Cost in play, same cycles: hit cycles ~40 % MORE than today
     (contact 70 vs 51 us): the old machinery still runs round each hit. In the kept ball the same hits cost 13-17 us per cycle. So phase 1's cost gate cannot
     be met while the old machinery runs: open for the user.
+8.3 Phase 1 on the new core (AGREED by the user 2026-12-23), in this order, each step's check passed before the next; a check failed twice goes back to the user:
+    (1) short steps right, in the prototype (score.patch in wt-bench-2, never committed): the too-strong grip on ramps and walls, then the rubbers, then the hits
+    that gain energy. Check: the bench no worse than today, no hit gains energy. Then, once those pass (user 2026-12-23): each contact at its own pace: long steps
+    for the rubber, short ones inside them only for the stiff playfield's squash (as 7.13-7.16 did for a ball on the playfield alone; not tried with a rubber). Why
+    [meas, bench]: a rubber alone steps up to ~430 us, a rubber with the ball on the playfield ~20-30 us, the playfield's own. Same check, and fewer steps per hit.
+    (2) the light shape read: only what (1) shows a step needs, creases and corners
+    included. Check: same ball as the full read, much faster per read. (3) the list of what is near the ball, every fixed shape, refreshed as it moves. Check: no
+    touched surface ever missed. (4) all in the new core, written clean in the unified engine behind its own switch: flight, hits, rolling, resting. Check: the
+    bench, then cost in play against today and stock on the same computer. Facts: runs\2026-12-23-lead43\log.md.
+    SIMPLICITY CHECK (user 2026-12-23), after step (1) and before step (2) is designed: go through what the engine carries today and what the prototype added,
+    piece by piece: what physical behaviour each serves, how often it is needed [meas], whether it is needed at all, and the simplest form that keeps it. Nothing
+    goes into the core that has not passed it. Known so far [meas, full bench, l43r2]: under 1 % of pushes involve more than one place on an object or a round
+    edge. In the core a rubber ring is one true ring, never straight pieces (user 2026-12-23; RingTorusDesign, built 12-16, never merged).
+8.4 The grip and slide law for short steps (AGREED by the user 2026-12-23; replaces KinkDesign 4e's slip for them): a spring (with its damper) from the ball to a
+    rubbing pad on the surface. Trial force T = k x + c u (stretch x, contact point speed u). Gripping: the pad holds while |T| <= mu_grip N. Sliding (|T| over it):
+    the pad slips along T at s = (|T| - mu_slide N) / c, friction mu_slide N against it, the stretch moves by u - s (it stays loaded while sliding); grips again
+    when |T| <= mu_slide N. Losses: mu_slide N |s| (never below 0) and the damper's c |u - s|^2. mu_slide = ratio x mu_grip, one ratio per material, all 0.8 to
+    start: NOT MEASURED (rubber's real sliding friction also changes with speed). Today's mu values are labelled grip values; to be checked one by one.
+8.5 STATE 2026-12-23 (lead 43; log runs\2026-12-23-lead43\log.md). Prototype = frame.patch there (on a28e251d6, in wt-bench-2; VPXBench_frame.exe); run it with keys_core.txt and env
+    VPX_TEMP_ANYHIT=1, VPX_TEMP_PAD=1, VPX_TEMP_SEPC=1, VPX_TEMP_RING1TWO=1 (onegrip.patch adds VPX_TEMP_ONEGRIP=1). Judge with fastjudge.py against l43rfe0 (1 us, friction_edge 0).
+    Fixed: the slide law (8.4), the hand-over in slow rubber hits (local_hit_hold 60), one contact per pressed place, a round edge as one push, the grip's axes. Full bench, exit direction
+    over 2 deg of 748: short steps 5 (3 of them from the hit's start, not the steps), today 3; mean 0.12 / 0.15 deg. Step (1) NOT passed: 45 of ~8300 hits still gain over 1 uJ (largest
+    0.17 mJ; suspect: contacts born already pressed at a step's end), some lose up to 3 mJ unexplained; 0.8 slide ratio runs but has no reference; the prototype crashes with a ball seated
+    on a hole's edge. Then the split pace (8.3). The SIMPLICITY CHECK is SimplicityCheck.md: pieces 1-6 decided, 7-10 open (next: 8, twist, needs its own switch).
+    The laptop is ~4x slower than the desktop: no timing here compares with the older ones.
+8.2 Answered 2026-12-23: the new core (8.3). As it stood 12-21: the user asked 'or build this on the new core?' (EngineDesign 8: kept groups and contacts, its own switch, no hand-over
+    to today's engine, bench and play shots it covers only). Lead's answer: yes (the measured cost is the machinery; the kept ball is a small core). If agreed,
+    phase 1 = the core for one ball on fixed surfaces: a near-list of every kind with no kept requirement, short steps for every contact (anyhit's per-step
+    shape reads), write back only inside the core. Still to fix whichever way: 151 real energy gains (ramps 61, rubbers 40, playfield 32, walls 18; max 2.7 mJ,
+    the step not located) and 36 hits over 1 mm (today 10). Starting points: runs\2026-12-21-lead42\score.patch (= anyhit + scoreboard on a28e251d6),
+    scoreboard\README.md, the baselines it names; lead 42's log end.
